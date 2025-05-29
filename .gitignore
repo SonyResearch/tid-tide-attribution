@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+
+.venv/
+#.vscode/
+#slurm/
+
+cache
+data
+logs
+
+*.wav
+*.flac
+*.pt
+*.pdf
+*.png
