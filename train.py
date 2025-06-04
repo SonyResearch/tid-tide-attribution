@@ -3,8 +3,8 @@ from omegaconf import OmegaConf
 import torch, lightning, torchinfo
 import importlib
 
-from datasets import flexdataset
-from lib import augment, trainer_module
+# from datasets import flexdataset
+# from lib import augment, trainer_module
 from utils import pytorch_utils, print_utils
 
 ###############################################################################
@@ -46,7 +46,7 @@ fabric = lightning.Fabric(
 fabric.launch()
 
 # Print config
-fabric.print(print_utils.args_string(conf))
+fabric.print(print_utils.config_string(conf))
 
 sys.exit()
 
