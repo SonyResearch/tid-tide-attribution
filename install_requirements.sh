@@ -6,12 +6,12 @@
 python3 -m venv .venv
 source .venv/bin/activate
 
+# General utilities
+pip install icdiff==2.0.7
+
 # Pytorch basics
 pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 pip install lightning==2.5.1 tensorboard==2.19.0 einops==0.8.1
 
 # Pytorch utilities
 pip install torchinfo==1.8.0 omegaconf==2.3.0
-
-# General utilities
-pip install icdiff==2.0.7

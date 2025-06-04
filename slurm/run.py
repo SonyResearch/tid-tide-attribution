@@ -4,6 +4,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--jobname", type=str, required=True)
 parser.add_argument("--logpath", type=str, required=True)
 parser.add_argument("--pyfile", type=str, default=None, required=True)
+parser.add_argument("--code_backup", action="store_true")
 parser.add_argument("--partition", type=str, default="ds")
 parser.add_argument("--account", type=str, default="ds")
 parser.add_argument("--nnodes", type=int, default=1)
@@ -12,6 +13,22 @@ parser.add_argument("--ngpus", type=int, default=1)  # per node
 parser.add_argument("--requeue", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
 args, args_extra = parser.parse_known_args()
+
+# Check logpath
+if os.path.exists(args.logpath):
+    rem = input("Remove contents in " + args.logpath + "? [y/N] ")
+    if rem.lower() == "y":
+        print("Erasing " + args.logpath + "...")
+        os.system("rm -rf " + args.logpath)
+os.makedirs(args.logpath, exist_ok=True)
+
+# Code backup?
+if args.code_backup:
+    print("Code backup...")
+    os.system(
+        'rsync -qr --exclude=".*" --no-links . '
+        + os.path.join(args.logpath, "code_backup")
+    )
 
 # Define filenames
 fn_slurm_launch = os.path.join(args.logpath, "slurm-" + args.jobname + "-launch.sh")
@@ -41,8 +58,10 @@ if args.requeue:
 # Compose command
 command = "python " + args.pyfile
 command += " " + " ".join(args_extra)
-command += f" fabric.nnodes={args.nnodes}"
-command += f" fabric.ngpus={args.ngpus}"
+command += f" slurm.jobname={args.jobname}"
+command += f" slurm.logpath={args.logpath}"
+command += f" slurm.nnodes={args.nnodes}"
+command += f" slurm.ngpus={args.ngpus}"
 
 if not args.sbatch:
 

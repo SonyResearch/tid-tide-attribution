@@ -5,9 +5,10 @@ __pycache__/
 #.vscode/
 #slurm/
 
-cache
-data
-logs
+pointer_to/
+#cache
+#data
+#logs
 
 *.wav
 *.flac
