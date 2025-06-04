@@ -2,9 +2,9 @@ import sys, os, argparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--jobname", type=str, required=True)
-parser.add_argument("--logpath", type=str, required=True)
-parser.add_argument("--pyfile", type=str, default=None, required=True)
+parser.add_argument("--pyfile", type=str, required=True)
 parser.add_argument("--code_backup", action="store_true")
+parser.add_argument("--logpath", type=str, default="pointer_to/logs/")
 parser.add_argument("--partition", type=str, default="ds")
 parser.add_argument("--account", type=str, default="ds")
 parser.add_argument("--nnodes", type=int, default=1)
@@ -15,6 +15,13 @@ parser.add_argument("--sbatch", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Check logpath
+user_supplied = False
+for tmp in sys.argv:
+    if tmp.startswith("--logpath"):
+        user_supplied = True
+        break
+if not user_supplied:
+    args.logpath = os.path.join(args.logpath, args.jobname)
 if os.path.exists(args.logpath):
     rem = input("Remove contents in " + args.logpath + "? [y/N] ")
     if rem.lower() == "y":
@@ -31,9 +38,9 @@ if args.code_backup:
     )
 
 # Define filenames
-fn_slurm_launch = os.path.join(args.logpath, "slurm-" + args.jobname + "-launch.sh")
-fn_slurm_out = os.path.join(args.logpath, "slurm-" + args.jobname + "-out.txt")
-fn_slurm_err = os.path.join(args.logpath, "slurm-" + args.jobname + "-err.txt")
+fn_slurm_launch = os.path.join(args.logpath, "slurm-launch.sh")
+fn_slurm_out = os.path.join(args.logpath, "slurm-out.txt")
+fn_slurm_err = os.path.join(args.logpath, "slurm-err.txt")
 
 ###################################################################################################
 # Run

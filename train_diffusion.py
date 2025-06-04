@@ -1,0 +1,205 @@
+import sys, os, argparse
+from omegaconf import OmegaConf
+import torch, lightning, torchinfo
+import importlib
+
+from datasets import flexdataset
+from lib import augment, trainer_module
+from utils import pytorch_utils, print_utils
+
+###############################################################################
+# Arguments
+###############################################################################
+
+# Load arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("--conf", type=str, default=None, required=True)
+args, args_extra = parser.parse_known_args()
+
+# Load config
+conf = OmegaConf.load(args.conf)
+
+# Merge extra arguments into conf
+conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_extra))
+conf.path.logs = conf.slurm.logpath
+conf.data.path = conf.path.data
+
+###############################################################################
+# PyTorch/Fabric
+###############################################################################
+
+# Init pytorch
+torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
+torch.backends.cudnn.deterministic = False
+torch.set_float32_matmul_precision("medium")
+torch.autograd.set_detect_anomaly(False)
+
+# Init fabric
+fabric = lightning.Fabric(
+    accelerator="cuda",
+    devices=conf.slurm.ngpus,
+    num_nodes=conf.slurm.nnodes,
+    strategy=lightning.fabric.strategies.DDPStrategy(broadcast_buffers=False),
+    precision=conf.slurm.precision,
+    loggers=pytorch_utils.get_logger(conf.path.logs),
+)
+fabric.launch()
+
+# Print config
+fabric.print(print_utils.args_string(conf))
+
+sys.exit()
+
+###############################################################################
+# Data
+###############################################################################
+
+# Datasets
+fabric.print("Load data...")
+ds_train = flexdataset.Dataset(
+    conf.data,
+    conf.data.partition_train,
+    seed=conf.seed,
+    verbose=fabric.is_global_zero,
+)
+if hasattr(conf.data, "subsample_train") and conf.data.subsample_train is not None:
+    ds_train.set_num_datapoints(conf.data.subsample_train, seed=conf.seed)
+ds_valid = flexdataset.Dataset(
+    conf.data,
+    conf.data.partition_valid,
+    seed=conf.seed,
+    verbose=fabric.is_global_zero,
+)
+
+# Dataloaders
+dl_train = torch.utils.data.DataLoader(
+    ds_train,
+    batch_size=conf.training.batch_size,
+    shuffle=True,
+    num_workers=conf.data.num_workers,
+    drop_last=True,
+    persistent_workers=False,
+    pin_memory=True,
+)
+dl_valid = torch.utils.data.DataLoader(
+    ds_valid,
+    batch_size=conf.training.batch_size,
+    shuffle=False,
+    num_workers=conf.data.num_workers,
+    drop_last=False,
+    persistent_workers=False,
+    pin_memory=True,
+)
+dl_train, dl_valid = fabric.setup_dataloaders(dl_train, dl_valid)
+
+# Augmentations
+augmentations = augment.Augmentations(conf.augmentation)
+
+###############################################################################
+# Model + Optim + Sched
+###############################################################################
+
+# Save config & data info
+if fabric.is_global_zero:
+    with open(os.path.join(conf.path.logs, "configuration.yaml"), "w") as fh:
+        fh.write(OmegaConf.to_yaml(conf))
+    torch.save(ds_train.info, os.path.join(conf.path.logs, "datainfo.pt"))
+
+# Init model
+fabric.print("Init model...")
+model_module = importlib.import_module("models." + conf.model.name)
+with fabric.init_module():
+    model = model_module.Model(conf.model, ds_train.info)
+if fabric.is_global_zero:
+    torchinfo.summary(
+        model,
+        depth=1,
+        col_names=["num_params", "params_percent"],
+        col_width=20,
+        mode="train",
+    )
+model = fabric.setup(model)
+if conf.training.ema is not None and conf.training.ema > 0:
+    fabric.print("[Using EMA]")
+    ema = pytorch_utils.copy_model(model)
+else:
+    ema = None
+
+# Init optimizer & scheduler
+fabric.print("Init optimizer...")
+optim = pytorch_utils.get_optimizer(conf.training.optim, model)
+optim = fabric.setup_optimizers(optim)
+sched, _ = pytorch_utils.get_scheduler(
+    conf.training.optim,
+    optim,
+    epochs=conf.training.num_epochs,
+    mode=conf.training.monitor.mode,
+)
+
+###############################################################################
+# Checkpointing
+###############################################################################
+
+# Is there a previous checkpoint?
+fn_ckpt = None
+if conf.checkpoint is not None:
+    fn_ckpt = conf.checkpoint
+else:
+    fn_ckpt_last, _, _ = trainer_module.get_checkpoint_names(conf.path.logs)
+    if os.path.exists(fn_ckpt_last):
+        fn_ckpt = fn_ckpt_last
+
+# Restore
+if fn_ckpt is None:
+    start_epoch = 0
+    cost_best = None
+else:
+    fabric.print("Loading checkpoint...")
+    state = pytorch_utils.create_state(model=model, ema=ema)
+    fabric.load(fn_ckpt, state)
+    model, ema, optim, sched, conf, start_epoch, cost_best = (
+        pytorch_utils.retrieve_state(state)
+    )
+    fabric.print(f"  Loaded {fn_ckpt}")
+    fabric.print(f"  [epoch={start_epoch}, cost_best={cost_best:.3f}]")
+
+###############################################################################
+# Train loop
+###############################################################################
+
+# Re-seed with global_rank to have truly different augmentations per GPU
+fabric.print("Re-seed...")
+fabric.barrier()
+fabric.seed_everything(
+    (start_epoch + 1) * (conf.seed + fabric.global_rank), workers=True
+)
+
+# Trainer init
+fabric.print("Init trainer...")
+trainer = trainer_module.Trainer(
+    conf,
+    fabric,
+    model,
+    ema,
+    optim,
+    sched,
+    augment=augmentations,
+    limit_batches=conf.limit_batches,
+)
+
+# Trainer launch
+fabric.print("Train...")
+stop, _ = trainer.run(
+    dl_train,
+    dl_valid,
+    start_epoch=start_epoch,
+    cost_best=cost_best,
+)
+
+# Done
+if stop is None:
+    fabric.print("Done!")
+else:
+    fabric.print(stop + " Stop.")
+
+###############################################################################
