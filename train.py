@@ -29,7 +29,7 @@ conf.data.path = conf.path.data
 ###############################################################################
 
 # Init pytorch
-torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
+torch.backends.cudnn.benchmark = True
 torch.backends.cudnn.deterministic = False
 torch.set_float32_matmul_precision("medium")
 torch.autograd.set_detect_anomaly(False)

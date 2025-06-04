@@ -3,7 +3,6 @@ import sys, os, argparse
 parser = argparse.ArgumentParser()
 parser.add_argument("--jobname", type=str, required=True)
 parser.add_argument("--pyfile", type=str, required=True)
-parser.add_argument("--code_backup", action="store_true")
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/")
 parser.add_argument("--partition", type=str, default="ds")
 parser.add_argument("--account", type=str, default="ds")
@@ -12,6 +11,7 @@ parser.add_argument("--nodelist", type=str, default="")
 parser.add_argument("--ngpus", type=int, default=1)  # per node
 parser.add_argument("--requeue", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
+parser.add_argument("--no_code_backup", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Check logpath
@@ -30,7 +30,7 @@ if os.path.exists(args.logpath):
 os.makedirs(args.logpath, exist_ok=True)
 
 # Code backup?
-if args.code_backup:
+if not args.no_code_backup:
     print("Code backup...")
     os.system(
         'rsync -qr --exclude=".*" --no-links . '
