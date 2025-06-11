@@ -3,7 +3,8 @@ from omegaconf import OmegaConf
 import torch, lightning, torchinfo
 import importlib
 
-# from datasets import flexdataset
+from lib import flexdataset
+
 # from lib import augment, trainer_module
 from utils import pytorch_utils, print_utils
 
@@ -48,8 +49,6 @@ fabric.launch()
 # Print config
 fabric.print(print_utils.config_string(conf))
 
-sys.exit()
-
 ###############################################################################
 # Data
 ###############################################################################
@@ -63,7 +62,7 @@ ds_train = flexdataset.Dataset(
     verbose=fabric.is_global_zero,
 )
 if hasattr(conf.data, "subsample_train") and conf.data.subsample_train is not None:
-    ds_train.set_num_datapoints(conf.data.subsample_train, seed=conf.seed)
+    ds_train.set_num_datapoints(conf.data.subsample_train)
 ds_valid = flexdataset.Dataset(
     conf.data,
     conf.data.partition_valid,
@@ -91,6 +90,8 @@ dl_valid = torch.utils.data.DataLoader(
     pin_memory=True,
 )
 dl_train, dl_valid = fabric.setup_dataloaders(dl_train, dl_valid)
+
+sys.exit()
 
 # Augmentations
 augmentations = augment.Augmentations(conf.augmentation)

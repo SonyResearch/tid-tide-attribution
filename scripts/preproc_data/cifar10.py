@@ -91,8 +91,8 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
 image_sample = torch.stack(image_sample, dim=0)
 image_sample = image_sample.float() / 255
 metadata["image_size"] = image_sample.size()[1:]
-metadata["image_mean"] = image_sample.mean((0, 2, 3), keepdim=True)
-metadata["image_std"] = image_sample.std((0, 2, 3), keepdim=True)
+metadata["image_mean"] = image_sample.mean((0, 2, 3), keepdim=True).squeeze(0)
+metadata["image_std"] = image_sample.std((0, 2, 3), keepdim=True).squeeze(0)
 metadata["num_classes"] = max_label + 1
 
 # Save metadata

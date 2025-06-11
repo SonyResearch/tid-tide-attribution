@@ -11,13 +11,14 @@ slurm:
 
 path:
   cache: "pointer_to/cache/"
-  data: "pointer_to/data/"
+  data: "pointer_to/data/cifar10/"
   logs: "pointer_to/logs/"  # training script automatically updates this
 
 data:
   name: "cifar10"
   path: null            # training script automatically updates this
   partition_train: "orig-train"
+  subsample_train: null
   partition_valid: "orig-test"
   num_workers: 4
 
