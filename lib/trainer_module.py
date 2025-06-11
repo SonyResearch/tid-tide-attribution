@@ -179,10 +179,10 @@ class Trainer(object):
     def _batch_update(self, model, batch, logdict, training=False):
         # Prepare data
         if len(batch) == 2:
-            _, x = batch
+            idx, x = batch
             y = None
         elif len(batch) >= 3:
-            _, x, y = batch[:3]
+            idx, x, y = batch[:3]
         else:
             raise NotImplementedError
         a = None
