@@ -15,13 +15,12 @@ parser.add_argument("--images_folder", type=str, default="pt_files", required=Fa
 args, args_extra = parser.parse_known_args()
 
 args.dest_dir = os.path.abspath(args.dest_dir)
-args.dest_dir_images = os.path.join(args.dest_dir, args.images_folder)
 
 # Create folder structure
 if os.path.exists(args.dest_dir):
     print("Clean destination folder...")
     os.system("rm -rf " + args.dest_dir)
-os.makedirs(args.dest_dir_images)
+os.makedirs(args.dest_dir)
 
 # Get datasets
 print("Extracting data...")
@@ -81,9 +80,10 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
             max_label = y
         # Save
         idx_str = str(idx).zfill(strlen_idx)
-        fn = os.path.join(args.dest_dir_images, idx_str[-3:], idx_str + ".pt")
-        os.makedirs(os.path.split(fn)[0], exist_ok=True)
-        torch.save([idx, x, y], fn)
+        fn = os.path.join(args.images_folder, idx_str[-3:], idx_str + ".pt")
+        fullfn = os.path.join(args.dest_dir, fn)
+        os.makedirs(os.path.split(fullfn)[0], exist_ok=True)
+        torch.save([idx, x, y], fullfn)
         metadata["filenames"][split].append(fn)
         # Increase counter
         idx += 1
@@ -97,7 +97,7 @@ metadata["image_std"] = image_sample.std((0, 2, 3), keepdim=True).squeeze(0)
 metadata["label_len"] = max_label + 1
 
 # Save metadata
-fn = os.path.join(args.dest_dir, "metadata.pt")
-torch.save(metadata, fn)
+fullfn = os.path.join(args.dest_dir, "metadata.pt")
+torch.save(metadata, fullfn)
 
 print("Done!")
