@@ -43,6 +43,9 @@ class Dataset(torch.utils.data.Dataset):
             self.filenames = [filenames[i] for i in ids]
         else:
             raise NotImplementedError
+        # Expand path
+        for i in range(len(self.filenames)):
+            self.filenames[i] = os.path.join(conf.path, self.filenames[i])
         # Transform
         self.normalize = torchvision.transforms.Normalize(
             mean=self.meta["image_mean"],
@@ -85,15 +88,16 @@ class Dataset(torch.utils.data.Dataset):
             return i, x, y, c
         return i, x, y
 
-    def tensor_to_uint(self, x):
+    def denormalize(self, x, to_uint=False):
         assert x.ndim >= 3
-        mean = torch.tensor(self.meta["image_mean"], dtype=x.dtype, device=x.device)
-        std = torch.tensor(self.meta["image_std"], dtype=x.dtype, device=x.device)
+        mean = self.meta["image_mean"].to(dtype=x.dtype, device=x.device)
+        std = self.meta["image_std"].to(dtype=x.dtype, device=x.device)
         while mean.ndim < x.ndim:
             mean = mean.unsqueeze(0)
             std = std.unsqueeze(0)
         x = (x * std + mean).clamp(min=0, max=1)
-        x = (255.5 * x).to(torch.uint8)
+        if to_uint:
+            x = (255.5 * x).to(torch.uint8)
         return x
 
 
