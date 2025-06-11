@@ -7,7 +7,7 @@ slurm:
   logpath: null         # training script automatically updates this
   num_nodes: 1          # training script automatically updates this
   num_gpus: 1           # training script automatically updates this
-  precision: "32"       # bf16-true seems to have issues with the EMA op
+  precision: "32"       # bf16-true seems to have issues with the EMA op?
 
 path:
   cache: "pointer_to/cache/"
@@ -20,7 +20,7 @@ data:
   partition_train: "orig-train"
   subsample_train: null
   partition_valid: "orig-test"
-  num_workers: 4
+  num_workers: 8
 
 augmentation:
   prob: 0.1
