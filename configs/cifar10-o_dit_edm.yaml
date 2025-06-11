@@ -63,7 +63,7 @@ model:
     num_steps: 128
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 1.2
+    cfg: 1.3
     rho: 7
     S_churn: 0
     S_min: 0
@@ -74,8 +74,7 @@ training:
   ema: 0.9995             # set to null for no EMA
   batch_size: 256         # per GPU
   num_epochs: 100
-  num_epochs_warmup: 20
-  num_updates_train: 1000
+  num_updates_train: null
   num_updates_valid: null
   optim:
     name: "adamw"
