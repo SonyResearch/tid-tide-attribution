@@ -13,6 +13,7 @@ from utils import pytorch_utils, print_utils
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--conf", type=str, default=None, required=True)
+parser.add_argument("--use_scratch", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Load config
@@ -43,6 +44,16 @@ fabric = lightning.Fabric(
     loggers=pytorch_utils.get_logger(conf.path.logs),
 )
 fabric.launch()
+
+# Use scratch folder?
+if args.use_scratch:
+    fabric.print("Copying data to scratch folder...")
+    lastpath = os.path.basename(os.path.normpath(conf.path.data))
+    if fabric.is_global_zero:
+        os.system("cp -r " + conf.path.data + " " + os.environ["SLURM_SCRATCH"])
+    fabric.barrier()
+    conf.path.data = os.path.join(os.environ["SLURM_SCRATCH"], lastpath)
+    conf.data.path = conf.path.data
 
 # Print config
 fabric.print(print_utils.config_string(conf))
