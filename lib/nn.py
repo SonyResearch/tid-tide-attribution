@@ -325,13 +325,13 @@ class ConvBlock2d(torch.nn.Module):
         resample,
         down=True,
         kern=3,
-        factor=2,
+        hid_cha_factor=2,
         normtype="instance",
         bias=True,
     ):
         super().__init__()
         assert kern % 2 == 1
-        mid_cha = int(factor * max(in_cha, out_cha))
+        mid_cha = int(hid_cha_factor * max(in_cha, out_cha))
         if normtype is None or normtype == "none":
             self.norm1 = torch.nn.Identity()
             self.norm2 = torch.nn.Identity()
