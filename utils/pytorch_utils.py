@@ -127,7 +127,7 @@ class SequentialLR(torch.optim.lr_scheduler.SequentialLR):
 ###################################################################################################
 
 
-def compute_weights_avg_mag(
+def compute_weights_average(
     model,
     form="l1",
     considered_layers=(

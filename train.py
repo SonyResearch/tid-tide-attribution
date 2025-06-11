@@ -3,9 +3,7 @@ from omegaconf import OmegaConf
 import torch, lightning, torchinfo
 import importlib
 
-from lib import flexdataset
-
-# from lib import augment, trainer_module
+from lib import flexdataset, augment, trainer_module
 from utils import pytorch_utils, print_utils
 
 ###############################################################################
@@ -91,8 +89,6 @@ dl_valid = torch.utils.data.DataLoader(
 )
 dl_train, dl_valid = fabric.setup_dataloaders(dl_train, dl_valid)
 
-sys.exit()
-
 # Augmentations
 augmentations = augment.Augmentations(conf.augmentation)
 
@@ -100,17 +96,17 @@ augmentations = augment.Augmentations(conf.augmentation)
 # Model + Optim + Sched
 ###############################################################################
 
-# Save config & data info
+# Save config
+fabric.print("Save config...")
 if fabric.is_global_zero:
     with open(os.path.join(conf.path.logs, "configuration.yaml"), "w") as fh:
         fh.write(OmegaConf.to_yaml(conf))
-    torch.save(ds_train.info, os.path.join(conf.path.logs, "datainfo.pt"))
 
 # Init model
 fabric.print("Init model...")
 model_module = importlib.import_module("models." + conf.model.name)
 with fabric.init_module():
-    model = model_module.Model(conf.model, ds_train.info)
+    model = model_module.Model(conf.model, ds_train.meta)
 if fabric.is_global_zero:
     torchinfo.summary(
         model,
@@ -148,6 +144,7 @@ if conf.checkpoint is not None:
 else:
     fn_ckpt_last, _, _ = trainer_module.get_checkpoint_names(conf.path.logs)
     if os.path.exists(fn_ckpt_last):
+        fabric.print("Found last checkpoint")
         fn_ckpt = fn_ckpt_last
 
 # Restore

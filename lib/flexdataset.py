@@ -12,11 +12,13 @@ class Dataset(torch.utils.data.Dataset):
         split,
         seed=44,
         verbose=False,
+        return_caption=False,
     ):
         # Params
         self.split = split
-        self.verbose = verbose
         self.rng = torch.Generator("cpu").manual_seed(seed)
+        self.verbose = verbose
+        self.return_caption = return_caption
         # Load metadata
         self.meta = torch.load(
             os.path.join(conf.path, "metadata.pt"), weights_only=True, mmap="cpu"
@@ -71,10 +73,16 @@ class Dataset(torch.utils.data.Dataset):
             print(msg)
 
     def __getitem__(self, idx):
-        i, x, y = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
-        i = i.long()
+        tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
+        if len(tmp) == 3:
+            i, x, y = tmp
+        elif len(tmp) == 4:
+            i, x, y, c = tmp
+        else:
+            raise NotImplementedError
         x = self.normalize(x.float() / 255)
-        y = y.long()
+        if self.return_caption:
+            return i, x, y, c
         return i, x, y
 
     def tensor_to_uint(self, x):
