@@ -89,6 +89,18 @@ dl_valid = torch.utils.data.DataLoader(
 )
 dl_train, dl_valid = fabric.setup_dataloaders(dl_train, dl_valid)
 
+"""
+# Data viz
+import torchvision
+
+for batch in dl_train:
+    idx, x, y = batch
+    x = x[: 8 * 8]
+    xx = ds_train.denormalize(x)
+    torchvision.utils.save_image(xx, "sample_batch.png", nrow=8)
+    sys.exit()
+# """
+
 # Augmentations
 augmentations = augment.Augmentations(conf.augmentation)
 
