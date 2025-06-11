@@ -12,14 +12,14 @@ slurm:
 path:
   cache: "pointer_to/cache/"
   data: "pointer_to/data/cifar10/"
-  logs: "pointer_to/logs/"  # training script automatically updates this
+  logs: "(same as slurm.logpath)"  # training script automatically updates this
 
 data:
   name: "cifar10"
-  path: null            # training script automatically updates this
+  path: "(same as path.data)"  # training script automatically updates this
   partition_train: "orig-train"
-  subsample_train: null
   partition_valid: "orig-test"
+  subsample_train: null
   num_workers: 8
 
 augmentation:
@@ -74,7 +74,7 @@ training:
   ema: 0.9995             # set to null for no EMA
   batch_size: 256         # per GPU
   num_epochs: 100
-  num_updates_train: null
+  num_updates_train: 1000
   num_updates_valid: null
   optim:
     name: "adamw"
