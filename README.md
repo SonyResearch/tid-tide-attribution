@@ -17,7 +17,7 @@ By default, `slurm/run.py` will create a logs folder at `pointer_to/logs/<jobnam
 CIFAR10:
 
 ```bash
-python slurm/run.py --jobname=datapreproc --pyfile=scripts/preproc_data/cifar10.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
+python slurm/run.py --jobname=datapreproc --partition=ds_l40s --pyfile=scripts/preproc_data/cifar10.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
 
 ## Train
