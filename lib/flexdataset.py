@@ -12,13 +12,13 @@ class Dataset(torch.utils.data.Dataset):
         split,
         seed=44,
         verbose=False,
-        return_caption=False,
+        return_extra=False,
     ):
         # Params
         self.split = split
         self.rng = torch.Generator("cpu").manual_seed(seed)
         self.verbose = verbose
-        self.return_caption = return_caption
+        self.return_extra = return_extra
         # Load metadata
         self.meta = torch.load(
             os.path.join(conf.path, "metadata.pt"), weights_only=True, mmap="cpu"
@@ -60,32 +60,25 @@ class Dataset(torch.utils.data.Dataset):
         return len(self.filenames)
 
     def set_num_datapoints(self, n, seed=None):
-        if n <= len(self.filenames):
-            if seed is not None:
-                ids = torch.randperm(
-                    len(self.filenames), generator=torch.Generator().manual_seed(seed)
-                )
-            else:
-                ids = torch.randperm(len(self.filenames), generator=self.rng)
-            filenames = self.filenames[:]
-            self.filenames = [filenames[i] for i in ids[:n]]
-            msg = f"  Set dataset size to {n} (sampled data)"
+        if seed is not None:
+            rng = torch.Generator().manual_seed(seed)
         else:
-            msg = f"  With {n}>{len(self.filenames)} we keep the dataset a is"
+            rng = self.rng
+        ids = []
+        while len(ids) < n:
+            ids += torch.randperm(len(self.filenames), generator=rng).tolist()
+        ids = ids[:n]
+        tmp = self.filenames[:]
+        self.filenames = [tmp[i] for i in ids]
         if self.verbose:
-            print(msg)
+            print(f"  Set dataset size to {n} (sampled data)")
 
     def __getitem__(self, idx):
         tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
-        if len(tmp) == 3:
-            i, x, y = tmp
-        elif len(tmp) == 4:
-            i, x, y, c = tmp
-        else:
-            raise NotImplementedError
+        (i, x, y), extra = tmp[:3], tmp[3:]
         x = self.normalize(x.float() / 255)
-        if self.return_caption:
-            return i, x, y, c
+        if self.return_extra:
+            return i, x, y, extra
         return i, x, y
 
     def denormalize(self, x, to_uint=False):

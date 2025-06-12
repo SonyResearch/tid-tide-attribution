@@ -51,18 +51,11 @@ class Model(torch.nn.Module):
         self.s_embedder = nn.SigmaEmbedder(
             conf.arch.dit.num_channels_cond,
         )
-        if metadata["label_type"] == "class_single":
-            self.y_embedder = nn.LabelEmbedder(
-                metadata["label_len"],
-                conf.arch.dit.num_channels_cond,
-                possible_drop=True,
-            )
-        elif metadata["label_type"] == "class_multi":
-            raise NotImplementedError
-        elif metadata["label_type"] == "caption":
-            raise NotImplementedError
-        else:
-            raise NotImplementedError
+        self.y_embedder = nn.VectorEmbedder(
+            metadata["label_dim"],
+            conf.arch.dit.num_channels_cond,
+            possible_drop=True,
+        )
         self.a_embedder = nn.LabelEmbedder(
             2,
             conf.arch.dit.num_channels_cond,
@@ -104,9 +97,9 @@ class Model(torch.nn.Module):
         # Prepare
         assert sigma.ndim == 1
         if y is None:
-            y = -torch.ones_like(sigma).long()  # no cond
+            y = torch.zeros(len(x), 1, dtype=x.dtype, device=x.device)  # no cond
         else:
-            assert y.ndim == 1
+            assert y.ndim == 2
         if a is None:
             a = torch.zeros_like(sigma).long()  # no aug
         else:
@@ -206,8 +199,10 @@ class Model(torch.nn.Module):
         S_noise = self.sampler.S_noise if S_noise is None else S_noise
         # Prepare
         if y is None:
-            y = -torch.ones(1, device=self.last.device).long()  # no cond
+            y = torch.zeros(1, 1, dtype=torch.float, device=self.last.device)  # no cond
             cfg = 1
+        else:
+            assert y.ndim == 2
         if num_samples > 1:
             y = repeat(y, "b -> (b n)", n=num_samples)
         if rng is None:

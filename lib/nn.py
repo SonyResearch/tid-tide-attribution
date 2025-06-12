@@ -184,6 +184,31 @@ class LabelEmbedder(torch.nn.Module):
 ###############################################################################
 
 
+class VectorEmbedder(torch.nn.Module):
+
+    def __init__(self, dim_in, num_cha, std=1, possible_drop=False):
+        super().__init__()
+        self.possible_drop = possible_drop
+        if self.possible_drop:
+            self.xdrop = torch.nn.Parameter(torch.zeros(dim_in))
+        self.emb = torch.nn.Linear(dim_in, num_cha, bias=False)
+        torch.nn.init.normal_(self.emb.weight, std=std)
+
+    def forward(self, x, p_drop=0):
+        assert x.ndim == 2
+        if self.possible_drop:
+            m = torch.rand(len(x), 1, device=x.device) < p_drop
+            zeronorm = x.pow(2).sum(-1, keepdim=True) == 0
+            xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
+            x = torch.where(m | zeronorm, xdrop, x)
+        x = self.emb(x)
+        x = rearrange(x, "b c -> b 1 c")
+        return x
+
+
+###############################################################################
+
+
 class DiTBlock(torch.nn.Module):
     # Adapted from https://github.com/facebookresearch/DiT/blob/main/models.py
 
