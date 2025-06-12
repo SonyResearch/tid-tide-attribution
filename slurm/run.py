@@ -58,7 +58,7 @@ if args.nodelist != "":
 arguments += [f"--account {args.account}"]
 arguments += [f"--nodes {args.nnodes}"]
 arguments += [f"--gres gpu:{args.ngpus}"]
-arguments += [f"--ntasks-per-node {args.ngpus}"]
+arguments += [f"--ntasks-per-node {max(1,args.ngpus)}"]
 if args.requeue:
     arguments += [f"--requeue"]
 
