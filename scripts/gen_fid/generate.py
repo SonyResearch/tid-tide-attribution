@@ -2,6 +2,7 @@ import sys, os, argparse
 import importlib
 from omegaconf import OmegaConf
 import torch, lightning, torchvision
+import math
 
 sys.path.append(os.getcwd())
 from lib import flexdataset
@@ -20,7 +21,7 @@ parser.add_argument("--num_gen", type=int, default=50000, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=1024, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
-parser.add_argument("--num_examples", type=int, default=8 * 10, required=False)
+parser.add_argument("--num_examples", type=int, default=100, required=False)
 parser.add_argument("--seed", type=int, default=44, required=False)
 args, args_extra = parser.parse_known_args()
 log_path, _ = os.path.split(args.checkpoint)
@@ -196,8 +197,8 @@ with torch.inference_mode():
             ys = ys.half()
             torch.save([xs, ys], fn)
             fn = os.path.join(samples_path, suffix + "_examples.png")
-            xs = xs[: min(args.num_examples, len(xs))]
-            torchvision.utils.save_image(xs.float() / 255, fn)
+            xs = xs[: min(args.num_examples, len(xs))].float() / 255
+            torchvision.utils.save_image(xs, fn, nrow=math.ceil(args.num_examples**0.5))
 
 fabric.print("Done.")
 
