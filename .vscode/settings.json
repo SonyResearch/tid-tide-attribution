@@ -1,4 +1,4 @@
 {
     "search.followSymlinks": false,
-    "python.analysis.exclude": ["cache", "data", "logs", ".venv"],
+    "python.analysis.exclude": ["pointer_to", ".venv"],
 }
