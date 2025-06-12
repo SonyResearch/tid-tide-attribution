@@ -1,0 +1,204 @@
+import sys, os, argparse
+import importlib
+from omegaconf import OmegaConf
+import torch, lightning, torchvision
+
+sys.path.append(os.getcwd())
+from lib import flexdataset
+from utils import print_utils, pytorch_utils
+
+###############################################################################
+# Arguments
+###############################################################################
+
+# Load arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("--checkpoint", type=str, default=None, required=True)
+parser.add_argument("--model", type=str, default="ema", required=False)
+parser.add_argument("--folder_out", type=str, default="samples", required=False)
+parser.add_argument("--num_gen", type=int, default=50000, required=False)
+parser.add_argument("--split", type=str, default="orig-test", required=False)
+parser.add_argument("--batch_size", type=int, default=1024, required=False)
+parser.add_argument("--num_workers", type=int, default=8, required=False)
+parser.add_argument("--num_examples", type=int, default=8 * 10, required=False)
+parser.add_argument("--seed", type=int, default=44, required=False)
+args, args_extra = parser.parse_known_args()
+log_path, _ = os.path.split(args.checkpoint)
+
+# Load model config
+conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
+
+# Merge args into conf
+args_sampler = []
+args_other = []
+for ae in args_extra:
+    if ae.startswith("sampler."):
+        args_sampler.append(ae.replace("sampler.", ""))
+    else:
+        args_other.append(ae)
+conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_other))
+
+# Local variables
+sampler_pars = OmegaConf.merge(conf.model.sampler, OmegaConf.from_dotlist(args_sampler))
+samples_path = os.path.join(conf.path.logs, args.folder_out)
+
+###############################################################################
+# PyTorch/Fabric
+###############################################################################
+
+# Init pytorch
+torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
+torch.backends.cudnn.deterministic = False
+torch.set_float32_matmul_precision("medium")
+torch.autograd.set_detect_anomaly(False)
+
+# Init fabric
+fabric = lightning.Fabric(
+    accelerator="cuda",
+    devices=conf.slurm.ngpus,
+    num_nodes=conf.slurm.nnodes,
+    strategy=lightning.fabric.strategies.DDPStrategy(broadcast_buffers=False),
+    precision=conf.slurm.precision,
+)
+fabric.launch()
+fabric.seed_everything(args.seed, workers=True)  # common seed same model in all GPUs
+
+# Print config
+fabric.print(print_utils.config_string(args, bar="=-"))
+fabric.print(print_utils.config_string(sampler_pars, bar=" ="))
+
+# Clear destination folders
+if fabric.is_global_zero:
+    if os.path.exists(samples_path):
+        fabric.print("Clear samples folder...")
+        fabric.print(f"  [{samples_path}]")
+        os.system("rm -rf " + samples_path)
+    os.makedirs(samples_path, exist_ok=True)
+fabric.barrier()
+
+###############################################################################
+# Data
+###############################################################################
+
+# Datasets
+fabric.print("Load data...")
+dataset = flexdataset.Dataset(
+    conf.data,
+    args.split,
+    seed=conf.seed,
+    verbose=fabric.is_global_zero,
+)
+dataset.set_num_datapoints(args.num_gen)
+
+# Dataloaders
+dataloader = torch.utils.data.DataLoader(
+    dataset,
+    batch_size=args.batch_size,
+    shuffle=False,
+    num_workers=args.num_workers,
+    drop_last=False,
+    persistent_workers=False,
+    pin_memory=True,
+)
+
+# Setup
+dataloader = fabric.setup_dataloaders(dataloader)
+
+###############################################################################
+# Model
+###############################################################################
+
+# Init model
+fabric.print("Init model...")
+model_module = importlib.import_module("models." + conf.model.name)
+with fabric.init_module():
+    model = model_module.Model(conf.model, dataset.meta)
+model = fabric.setup(model)
+model.mark_forward_method("generate")
+fabric.print(f"  [{pytorch_utils.count_model_parameters(model)*1e-6:.1f}M parameters]")
+if conf.training.ema is not None and conf.training.ema > 0:
+    ema = pytorch_utils.copy_model(model)
+else:
+    ema = None
+
+# Load model
+fabric.print("Load checkpoint...")
+state = pytorch_utils.create_state(model=model, ema=ema)
+fabric.load(args.checkpoint, state)
+model, epoch, best = pytorch_utils.retrieve_state(state, [args.model, "epoch", "cost"])
+fabric.print(f"  [epoch={epoch}, cost_best={best:.3f}]")
+model.eval()
+
+###############################################################################
+# Generation
+###############################################################################
+
+# Inits
+progbar = lambda it, desc=None: print_utils.myprogbar(
+    it, desc=desc, leave=True, doit=fabric.is_global_zero
+)
+seeds = torch.arange((args.num_gen // fabric.world_size + 1) * fabric.world_size)
+seeds = seeds.view(-1, fabric.world_size)[:, fabric.global_rank]
+
+# Generate data
+fabric.print("Generating...")
+samp_ref_x, samp_ref_y = [], []
+samp_gen_x, samp_gen_y = [], []
+with torch.inference_mode():
+    fabric.barrier()
+    i = 0
+    for batch in progbar(dataloader, desc="Batches"):
+        _, x, y = batch
+        n = seeds[i : i + len(x)]
+        i += len(x)
+        # Real
+        xu = dataset.denormalize(x, to_uint=True).cpu()
+        yu = y.cpu()
+        samp_ref_x.append(xu)
+        samp_ref_y.append(yu)
+        # Generated
+        x = model.generate(
+            y=y,
+            rng=pytorch_utils.StackedRandomGenerator(seeds=n, device=x.device),
+            num_samples=1,
+            num_steps=sampler_pars.num_steps,
+            cfg=sampler_pars.cfg,
+            sigma_min=sampler_pars.sigma_min,
+            sigma_max=sampler_pars.sigma_max,
+            rho=sampler_pars.rho,
+            S_churn=sampler_pars.S_churn,
+            S_min=sampler_pars.S_min,
+            S_max=sampler_pars.S_max,
+            S_noise=sampler_pars.S_noise,
+        )
+        xu = dataset.denormalize(x, to_uint=True).cpu()
+        yu = y.cpu()
+        samp_gen_x.append(xu)
+        samp_gen_y.append(yu)
+    samp_ref_x = torch.cat(samp_ref_x, dim=0)
+    samp_ref_y = torch.cat(samp_ref_y, dim=0)
+    samp_gen_x = torch.cat(samp_gen_x, dim=0)
+    samp_gen_y = torch.cat(samp_gen_y, dim=0)
+    # Gather
+    fabric.print("Gather...")
+    fabric.barrier()
+    samp_ref_x = pytorch_utils.gather_and_cat(fabric, samp_ref_x)
+    samp_ref_y = pytorch_utils.gather_and_cat(fabric, samp_ref_y)
+    samp_gen_x = pytorch_utils.gather_and_cat(fabric, samp_gen_x)
+    samp_gen_y = pytorch_utils.gather_and_cat(fabric, samp_gen_y)
+    # Save
+    fabric.print("Save...")
+    if fabric.is_global_zero:
+        for suffix, xs, ys in zip(
+            ["ref", "gen"], [samp_ref_x, samp_gen_x], [samp_ref_y, samp_gen_y]
+        ):
+            fn = os.path.join(samples_path, suffix + ".pt")
+            ys = ys.half()
+            torch.save([xs, ys], fn)
+            fn = os.path.join(samples_path, suffix + "_examples.png")
+            xs = xs[: min(args.num_examples, len(xs))]
+            torchvision.utils.save_image(xs.float() / 255, fn)
+
+fabric.print("Done.")
+
+###############################################################################
