@@ -186,9 +186,10 @@ class LabelEmbedder(torch.nn.Module):
 
 class VectorEmbedder(torch.nn.Module):
 
-    def __init__(self, dim_in, num_cha, std=1, possible_drop=False):
+    def __init__(self, dim_in, num_cha, std=1, possible_drop=False, eps=1e-8):
         super().__init__()
         self.possible_drop = possible_drop
+        self.eps = eps
         if self.possible_drop:
             self.xdrop = torch.nn.Parameter(torch.zeros(dim_in))
         self.emb = torch.nn.Linear(dim_in, num_cha, bias=False)
@@ -198,7 +199,7 @@ class VectorEmbedder(torch.nn.Module):
         assert x.ndim == 2
         if self.possible_drop:
             m = torch.rand(len(x), 1, device=x.device) < p_drop
-            zeronorm = x.pow(2).sum(-1, keepdim=True) == 0
+            zeronorm = x.pow(2).sum(-1, keepdim=True) < self.eps
             xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
             x = torch.where(m | zeronorm, xdrop, x)
         x = self.emb(x)
