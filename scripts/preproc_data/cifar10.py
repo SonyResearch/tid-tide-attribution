@@ -12,7 +12,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--tmp_dir", type=str, default=None, required=True)
 parser.add_argument("--dest_dir", type=str, default=None, required=True)
 parser.add_argument("--images_folder", type=str, default="pt_files", required=False)
-parser.add_argument("--percent_sample", type=float, default=0.1, required=False)
+parser.add_argument("--max_sample", type=int, default=50000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
 args, args_extra = parser.parse_known_args()
 
@@ -77,7 +77,7 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
         y = torch.zeros(metadata["label_dim"], dtype=torch.float32)
         y[label] = 1  # in general, we want to ensure L2-normalized y
         # Sample
-        if split == "train" and torch.rand(1).item() < args.percent_sample:
+        if split == "train" and torch.rand(1).item() < args.max_sample / len(ds_train):
             image_sample.append(x)
         # Save
         idx_str = str(idx).zfill(strlen_idx)
