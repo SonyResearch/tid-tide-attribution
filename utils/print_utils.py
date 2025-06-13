@@ -30,7 +30,7 @@ def print_config(args, bar="--"):
 
 
 def config_string(args, bar="--"):
-    if bar is None:
+    if bar is None or bar == "":
         bar = "  "
     s = ""
     if bar[0] != " ":
