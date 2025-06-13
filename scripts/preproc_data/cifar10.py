@@ -55,6 +55,18 @@ metadata = {
         "test": [],
     },
 }
+classtext = {
+    0: "airplane",
+    1: "automobile",
+    2: "bird",
+    3: "cat",
+    4: "deer",
+    5: "dog",
+    6: "frog",
+    7: "horse",
+    8: "ship",
+    9: "truck",
+}
 
 # Loop dataloaders
 idx = 0
@@ -72,10 +84,11 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
     for x, label in tqdm(dataloader, desc=split, ascii=True, ncols=80):
         x = x[0]
         label = label[0].item()
-        # Images to uint8
+        # Process image and label/caption
         x = (x * 255).round().to(torch.uint8)
         y = torch.zeros(metadata["label_dim"], dtype=torch.float32)
         y[label] = 1  # in general, we want to ensure L2-normalized y
+        c = classtext[label]
         # Sample
         if split == "train" and torch.rand(1).item() < args.max_sample / len(ds_train):
             image_sample.append(x)
@@ -85,7 +98,7 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
         fullfn = os.path.join(args.dest_dir, fn)
         os.makedirs(os.path.split(fullfn)[0], exist_ok=True)
         torch.save(
-            [idx, x, y, label], fullfn
+            [idx, x, y, c], fullfn
         )  # Format should be always [i,x,y,extra0,extra1,...]
         metadata["filenames"][split].append(fn)
         # Increase counter
