@@ -18,10 +18,10 @@ parser.add_argument("--checkpoint", type=str, default=None, required=True)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--folder_out", type=str, default="samples", required=False)
 parser.add_argument("--num_gen", type=int, default=50000, required=False)
+parser.add_argument("--num_examples", type=int, default=64, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=1024, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
-parser.add_argument("--num_examples", type=int, default=100, required=False)
 parser.add_argument("--seed", type=int, default=44, required=False)
 args, args_extra = parser.parse_known_args()
 log_path, _ = os.path.split(args.checkpoint)
@@ -74,7 +74,16 @@ if fabric.is_global_zero:
         fabric.print("Clear samples folder...")
         fabric.print(f"  [{samples_path}]")
         os.system("rm -rf " + samples_path)
-    os.makedirs(samples_path, exist_ok=True)
+    os.makedirs(os.path.join(samples_path, "examples"), exist_ok=True)
+
+# Save config
+fabric.print("Save sampling parameters...")
+if fabric.is_global_zero:
+    with open(os.path.join(samples_path, "sampler_args.txt"), "w") as fh:
+        fh.write(print_utils.config_string(args, bar=None))
+    with open(os.path.join(samples_path, "sampler_pars.yaml"), "w") as fh:
+        fh.write(OmegaConf.to_yaml(sampler_pars))
+
 fabric.barrier()
 
 ###############################################################################
@@ -83,18 +92,36 @@ fabric.barrier()
 
 # Datasets
 fabric.print("Load data...")
-dataset = flexdataset.Dataset(
+ds_samples = flexdataset.Dataset(
     conf.data,
     args.split,
     seed=conf.seed,
+    return_extra=False,
     verbose=fabric.is_global_zero,
 )
-dataset.set_num_datapoints(args.num_gen)
+ds_samples.set_num_datapoints(args.num_gen, seed=args.seed)
+ds_examples = flexdataset.Dataset(
+    conf.data,
+    args.split,
+    seed=conf.seed,
+    return_extra=True,
+    verbose=fabric.is_global_zero,
+)
+ds_examples.set_num_datapoints(args.num_examples, seed=args.seed)
 
 # Dataloaders
-dataloader = torch.utils.data.DataLoader(
-    dataset,
+dl_samples = torch.utils.data.DataLoader(
+    ds_samples,
     batch_size=args.batch_size,
+    shuffle=False,
+    num_workers=args.num_workers,
+    drop_last=False,
+    persistent_workers=False,
+    pin_memory=True,
+)
+dl_examples = torch.utils.data.DataLoader(
+    ds_examples,
+    batch_size=1,
     shuffle=False,
     num_workers=args.num_workers,
     drop_last=False,
@@ -103,7 +130,7 @@ dataloader = torch.utils.data.DataLoader(
 )
 
 # Setup
-dataloader = fabric.setup_dataloaders(dataloader)
+dl_samples, dl_examples = fabric.setup_dataloaders(dl_samples, dl_examples)
 
 ###############################################################################
 # Model
@@ -113,7 +140,7 @@ dataloader = fabric.setup_dataloaders(dataloader)
 fabric.print("Init model...")
 model_module = importlib.import_module("models." + conf.model.name)
 with fabric.init_module():
-    model = model_module.Model(conf.model, dataset.meta)
+    model = model_module.Model(conf.model, ds_samples.meta)
 model = fabric.setup(model)
 model.mark_forward_method("generate")
 fabric.print(f"  [{pytorch_utils.count_model_parameters(model)*1e-6:.1f}M parameters]")
@@ -138,23 +165,66 @@ model.eval()
 progbar = lambda it, desc=None: print_utils.myprogbar(
     it, desc=desc, leave=True, doit=fabric.is_global_zero
 )
-seeds = torch.arange((args.num_gen // fabric.world_size + 1) * fabric.world_size)
+seeds = torch.arange(
+    (max(args.num_gen, args.num_examples) // fabric.world_size + 1) * fabric.world_size
+)
 seeds = seeds.view(-1, fabric.world_size)[:, fabric.global_rank]
 
 # Generate data
 fabric.print("Generating...")
-samp_ref_x, samp_ref_y = [], []
-samp_gen_x, samp_gen_y = [], []
 with torch.inference_mode():
+
+    # Examples generation
+    all_x = []
     fabric.barrier()
     i = 0
-    for batch in progbar(dataloader, desc="Batches"):
+    for batch in progbar(dl_examples, desc="Few examples"):
+        _, x, y, c = batch
+        c = c[0][0]
+        n = seeds[i : i + 1]
+        i += 1
+        # Generate
+        x = model.generate(
+            y=y,
+            rng=pytorch_utils.StackedRandomGenerator(seeds=n, device=x.device),
+            num_samples=1,
+            num_steps=sampler_pars.num_steps,
+            cfg=sampler_pars.cfg,
+            sigma_min=sampler_pars.sigma_min,
+            sigma_max=sampler_pars.sigma_max,
+            rho=sampler_pars.rho,
+            S_churn=sampler_pars.S_churn,
+            S_min=sampler_pars.S_min,
+            S_max=sampler_pars.S_max,
+            S_noise=sampler_pars.S_noise,
+        )
+        x = ds_samples.denormalize(x).cpu()
+        all_x.append(x)
+        fn = os.path.join(
+            samples_path,
+            "examples",
+            str(n[0].item()).zfill(len(str(args.num_examples))) + "__" + c + ".png",
+        )
+        torchvision.utils.save_image(x, fn)
+    all_x = torch.cat(all_x, dim=0)
+    fabric.barrier()
+    all_x = pytorch_utils.gather_and_cat(fabric, all_x)
+    if fabric.is_global_zero:
+        fn = os.path.join(samples_path, "examples", "__all.png")
+        torchvision.utils.save_image(all_x, fn, nrow=math.ceil(len(all_x) ** 0.5))
+
+    # Full bulk of samples generation
+    samp_ref_x, samp_ref_y = [], []
+    samp_gen_x, samp_gen_y = [], []
+    fabric.barrier()
+    i = 0
+    for batch in progbar(dl_samples, desc="Batches"):
         _, x, y = batch
         n = seeds[i : i + len(x)]
         i += len(x)
         # Real
-        xu = dataset.denormalize(x, to_uint=True).cpu()
-        yu = y.cpu()
+        xu = ds_samples.denormalize(x, to_uint=True).cpu()
+        yu = y.half().cpu()
         samp_ref_x.append(xu)
         samp_ref_y.append(yu)
         # Generated
@@ -172,8 +242,8 @@ with torch.inference_mode():
             S_max=sampler_pars.S_max,
             S_noise=sampler_pars.S_noise,
         )
-        xu = dataset.denormalize(x, to_uint=True).cpu()
-        yu = y.cpu()
+        xu = ds_samples.denormalize(x, to_uint=True).cpu()
+        yu = y.half().cpu()
         samp_gen_x.append(xu)
         samp_gen_y.append(yu)
     samp_ref_x = torch.cat(samp_ref_x, dim=0)
@@ -194,11 +264,7 @@ with torch.inference_mode():
             ["ref", "gen"], [samp_ref_x, samp_gen_x], [samp_ref_y, samp_gen_y]
         ):
             fn = os.path.join(samples_path, suffix + ".pt")
-            ys = ys.half()
             torch.save([xs, ys], fn)
-            fn = os.path.join(samples_path, suffix + "_examples.png")
-            xs = xs[: min(args.num_examples, len(xs))].float() / 255
-            torchvision.utils.save_image(xs, fn, nrow=math.ceil(args.num_examples**0.5))
 
 fabric.print("Done.")
 
