@@ -12,12 +12,14 @@ class Dataset(torch.utils.data.Dataset):
         split,
         seed=44,
         verbose=False,
+        znorm=True,
         return_extra=False,
     ):
         # Params
         self.split = split
         self.rng = torch.Generator("cpu").manual_seed(seed)
         self.verbose = verbose
+        self.znorm = znorm
         self.return_extra = return_extra
         # Load metadata
         self.meta = torch.load(
@@ -48,8 +50,8 @@ class Dataset(torch.utils.data.Dataset):
             self.filenames[i] = os.path.join(conf.path, self.filenames[i])
         # Transform
         self.normalize = torchvision.transforms.Normalize(
-            mean=self.meta["image_mean"],
-            std=self.meta["image_std"],
+            mean=self.meta["image_mean"] if self.znorm else 0.5,
+            std=self.meta["image_std"] if self.znorm else 0.5,
             inplace=True,
         )
         # Print
@@ -83,11 +85,15 @@ class Dataset(torch.utils.data.Dataset):
 
     def denormalize(self, x, to_uint=False):
         assert x.ndim >= 3
-        mean = self.meta["image_mean"].to(dtype=x.dtype, device=x.device)
-        std = self.meta["image_std"].to(dtype=x.dtype, device=x.device)
-        while mean.ndim < x.ndim:
-            mean = mean.unsqueeze(0)
-            std = std.unsqueeze(0)
+        if self.znorm:
+            mean = self.meta["image_mean"].to(dtype=x.dtype, device=x.device)
+            std = self.meta["image_std"].to(dtype=x.dtype, device=x.device)
+            while mean.ndim < x.ndim:
+                mean = mean.unsqueeze(0)
+                std = std.unsqueeze(0)
+        else:
+            mean = 0.5
+            std = 0.5
         x = (x * std + mean).clamp(min=0, max=1)
         if to_uint:
             x = (255.5 * x).to(torch.uint8)
