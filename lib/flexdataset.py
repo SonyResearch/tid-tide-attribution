@@ -12,7 +12,7 @@ class Dataset(torch.utils.data.Dataset):
         split,
         seed=44,
         verbose=False,
-        znorm=True,
+        znorm=False,
         return_extra=False,
     ):
         # Params
