@@ -70,7 +70,7 @@ ds_train = flexdataset.Dataset(
     seed=conf.seed,
     verbose=fabric.is_global_zero,
 )
-if hasattr(conf.data, "subsample_train") and conf.data.subsample_train is not None:
+if conf.data.subsample_train is not None:
     ds_train.set_num_datapoints(conf.data.subsample_train)
 ds_valid = flexdataset.Dataset(
     conf.data,
