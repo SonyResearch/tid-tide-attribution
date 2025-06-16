@@ -177,6 +177,7 @@ class Model(torch.nn.Module):
         S_min=None,
         S_max=None,
         S_noise=None,
+        return_extra=False,
     ):
         # Adapted from https://github.com/NVlabs/edm/blob/main/generate.py
         # Setup params
@@ -226,6 +227,10 @@ class Model(torch.nn.Module):
         t_steps = torch.cat([t_steps, torch.zeros_like(t_steps[:1])])  # t_N=0
         # Main sampling loop
         x_next = t_steps[0] * rng.randn([len(y)] + self.image_size)
+        if return_extra:
+            noised1, noised2 = [], []
+            expect1, expect2 = [], []
+            score1, score2 = [], []
         for i, (t_cur, t_next) in enumerate(zip(t_steps[:-1], t_steps[1:])):
             x_cur = x_next
             # Increase noise temporarily
@@ -239,12 +244,35 @@ class Model(torch.nn.Module):
                 t_hat = t_cur
                 x_hat = x_cur
             # Euler step (with CFG)
-            d_cur = (x_hat - denoise(x_hat, t_hat)) / t_hat
+            d_phi = denoise(x_hat, t_hat)
+            d_cur = (x_hat - d_phi) / t_hat
             x_next = x_hat + (t_next - t_hat) * d_cur
+            if return_extra:
+                noised1.append(x_hat.cpu())
+                expect1.append(d_phi.cpu())
+                score1.append(((t_next - t_hat) * d_cur).cpu())
             # 2nd order correction
             if i < num_steps - 1:
-                d_prime = (x_next - denoise(x_next, t_next)) / t_next
+                d_phi = denoise(x_next, t_next)
+                d_prime = (x_next - d_phi) / t_next
                 x_next = x_hat + (t_next - t_hat) * (0.5 * d_cur + 0.5 * d_prime)
+                if return_extra:
+                    noised2.append(x_next.cpu())
+                    expect2.append(d_phi.cpu())
+                    score2.append(
+                        ((t_next - t_hat) * (0.5 * d_cur + 0.5 * d_prime)).cpu()
+                    )
+        if return_extra:
+            extra = {
+                "t_steps": t_steps[:-1].cpu(),
+                "noised1": torch.stack(noised1, dim=0),
+                "noised2": torch.stack(noised2, dim=0),
+                "expect1": torch.stack(expect1, dim=0),
+                "expect2": torch.stack(expect2, dim=0),
+                "score1": torch.stack(score1, dim=0),
+                "score2": torch.stack(score2, dim=0),
+            }
+            return x_next, extra
         return x_next
 
 
