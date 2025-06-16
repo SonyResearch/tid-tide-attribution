@@ -22,8 +22,16 @@ python slurm/run.py --pyfile=scripts/preproc_data/cifar10.py --jobname=dataprepr
 
 ## Train
 
+Single train:
+
 ```bash
 python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml 
+```
+
+Multisize train:
+
+```bash
+python train_multisize.py --conf=configs/cifar10-a_dit_edm.yaml --sizes=1024,2048,4096
 ```
 
 ## Generate & Eval (FID)
