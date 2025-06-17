@@ -7,6 +7,7 @@ NCOLS = 80
 
 ###################################################################################################
 
+
 def myprogbar(iterator, desc=None, doit=True, ncols=NCOLS, ascii=True, leave=True):
     return tqdm(
         iterator,
@@ -50,7 +51,7 @@ def config_string(args, bar="--"):
 def report(
     dict,
     desc=None,
-    ncols=120,
+    ncols=125,
     fmt=None,
     fmt_default={
         "loss": ".3f",
