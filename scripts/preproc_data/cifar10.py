@@ -122,4 +122,8 @@ torchvision.utils.save_image(
     image_sample, fullfn, nrow=math.ceil(args.num_examples**0.5)
 )
 
+# Chmod
+print("chmod...")
+os.system("chmod -R 2777 " + args.dest_dir)
+
 print("Done!")

@@ -6,6 +6,7 @@ from tqdm import tqdm
 import math
 import open_clip
 import torch.nn.functional as F
+
 # from joblib import Parallel, delayed
 
 """
@@ -30,28 +31,42 @@ if os.path.exists(args.dest_dir):
     os.system("rm -rf " + args.dest_dir)
 os.makedirs(args.dest_dir)
 
-clip_model, _, preprocess = open_clip.create_model_and_transforms('ViT-L-14', pretrained='laion2b_s32b_b82k')  # 'laion2b_s32b_b79k' for ViT-H-14
+clip_model, _, preprocess = open_clip.create_model_and_transforms(
+    "ViT-L-14", pretrained="laion2b_s32b_b82k"
+)  # 'laion2b_s32b_b79k' for ViT-H-14
 clip_model.eval()  # model in train mode by default, impacts some models with BatchNorm or stochastic depth active
-tokenizer = open_clip.get_tokenizer('ViT-L-14')  # ViT-L-14 - 768 dim; ViT-H-14 - 1024 dim embeddings
-clip_model = clip_model.to(device='cuda')
+tokenizer = open_clip.get_tokenizer(
+    "ViT-L-14"
+)  # ViT-L-14 - 768 dim; ViT-H-14 - 1024 dim embeddings
+clip_model = clip_model.to(device="cuda")
 # print(clip_model.devi
 
-COCO_transforms = transforms.Compose([
-    transforms.Resize(128),     # Resize the shorter side to 128, preserves the aspect ratio of image
-    transforms.CenterCrop(128),     
-    transforms.ToTensor()
-])
+COCO_transforms = transforms.Compose(
+    [
+        transforms.Resize(
+            128
+        ),  # Resize the shorter side to 128, preserves the aspect ratio of image
+        transforms.CenterCrop(128),
+        transforms.ToTensor(),
+    ]
+)
 
 print("Extracting data...")
-ds_train = dset.CocoCaptions(root = '/group2/ds/data/COCO-2017/train2017/',
-                        annFile = '/group2/ds/data/COCO-2017/annotations/captions_train2017.json',
-                        transform=COCO_transforms)
+ds_train = dset.CocoCaptions(
+    root="/group2/ds/data/COCO-2017/train2017/",
+    annFile="/group2/ds/data/COCO-2017/annotations/captions_train2017.json",
+    transform=COCO_transforms,
+)
 
-ds_test = dset.CocoCaptions(root = '/group2/ds/data/COCO-2017/val2017/',
-                        annFile = '/group2/ds/data/COCO-2017/annotations/captions_val2017.json',
-                        transform=COCO_transforms)
+ds_test = dset.CocoCaptions(
+    root="/group2/ds/data/COCO-2017/val2017/",
+    annFile="/group2/ds/data/COCO-2017/annotations/captions_val2017.json",
+    transform=COCO_transforms,
+)
 
-print('Number of samples in train set: ', len(ds_train),'; test set: ', len(ds_test))  # train set: 118287 ; test set:  5000
+print(
+    "Number of samples in train set: ", len(ds_train), "; test set: ", len(ds_test)
+)  # train set: 118287 ; test set:  5000
 # img, target = ds_train[3] # load 4th sample
 
 
@@ -94,13 +109,15 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
             # print(label)
             c = label
             text = tokenizer(label)
-            text_features = clip_model.encode_text(text.to(device='cuda'))
+            text_features = clip_model.encode_text(text.to(device="cuda"))
             # # text_features /= text_features.norm(dim=-1, keepdim=True)
             text_features = F.normalize(text_features, dim=-1)
             y = text_features.cpu()
-            
+
             # Sample
-            if split == "train" and torch.rand(1).item() < args.max_sample / len(ds_train):
+            if split == "train" and torch.rand(1).item() < args.max_sample / len(
+                ds_train
+            ):
                 image_sample.append(x)
             # Save
             idx_str = str(idx).zfill(strlen_idx)
@@ -133,5 +150,9 @@ fullfn = os.path.join(args.dest_dir, "image_sample.png")
 torchvision.utils.save_image(
     image_sample, fullfn, nrow=math.ceil(args.num_examples**0.5)
 )
+
+# Chmod
+print("chmod...")
+os.system("chmod -R 2777 " + args.dest_dir)
 
 print("Done!")
