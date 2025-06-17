@@ -80,15 +80,20 @@ class Dataset(torch.utils.data.Dataset):
 
     def __getitem__(self, idx):
         tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
-        (i, x, y), extra = tmp[:3], tmp[3:]
+        i, x, y, c = tmp[:4]
         x = self.normalize(x.float() / 255)
         if y.ndim > 1:
             if self.augment:
-                y = y[torch.randint(len(y), (1,), gen=self.rng).item()]
+                r = torch.randint(len(y), (1,), gen=self.rng).item()
+                y = y[r]
+                c = c[r]
             else:
                 y = y[0]
+                c = c[0]
         if self.return_extra:
-            return i, x, y, extra
+            if len(tmp) > 4:
+                return i, x, y, c, tmp[4:]
+            return i, x, y, c
         return i, x, y
 
     def denormalize(self, x, to_uint=False):
