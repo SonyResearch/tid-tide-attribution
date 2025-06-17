@@ -20,4 +20,4 @@ pip install open_clip_torch==2.32.0
 pip install torch-fidelity==0.3.0
 
 # Pytorch utilities
-pip install torchinfo==1.8.0 omegaconf==2.3.0
+pip install torchinfo==1.8.0 omegaconf==2.3.0 matplotlib==3.10.3
