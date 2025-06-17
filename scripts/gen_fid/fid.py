@@ -53,7 +53,7 @@ with warnings.catch_warnings():
     ).to(args.device)
 if fe_path is None:
     os.system(
-        "cp "
+        "mv "
         + os.path.expanduser("~")
         + "/.cache/torch/hub/checkpoints/weights-inception-2015-12-05-6726825d.pth "
         + args.path_inception_weights
