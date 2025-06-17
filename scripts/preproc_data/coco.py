@@ -126,7 +126,7 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
             os.makedirs(os.path.split(fullfn)[0], exist_ok=True)
             torch.save(
                 [idx, x, y, c], fullfn
-            )  # Format should be always [i,x,y,extra0,extra1,...]
+            )  # Format should be always [i,x,y,c,extra0,extra1,...]
             metadata["filenames"][split].append(fn)
 
             # Increase counter
