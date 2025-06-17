@@ -13,6 +13,9 @@ pip install icdiff==2.0.7
 pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 pip install lightning==2.5.1 tensorboard==2.19.0 einops==0.8.1
 
+# For captions
+pip install open_clip_torch==2.32.0
+
 # For FID calculation
 pip install torch-fidelity==0.3.0
 
