@@ -6,7 +6,7 @@ import math
 
 sys.path.append(os.getcwd())
 from lib import flexdataset
-from utils import print_utils, pytorch_utils
+from utils import print_utils, pytorch_utils, image_utils
 
 ###############################################################################
 # Arguments
@@ -123,7 +123,7 @@ dl_samples = torch.utils.data.DataLoader(
 )
 dl_examples = torch.utils.data.DataLoader(
     ds_examples,
-    batch_size=1,
+    batch_size=8,
     shuffle=False,
     num_workers=args.num_workers,
     drop_last=False,
@@ -182,9 +182,8 @@ with torch.inference_mode():
     i = 0
     for batch in progbar(dl_examples, desc="Few examples"):
         _, x, y, c = batch
-        c = c[0][0]
-        n = seeds[i : i + 1]
-        i += 1
+        n = seeds[i : i + len(x)]
+        i += len(x)
         # Generate
         x = model.generate(
             y=y,
@@ -205,15 +204,18 @@ with torch.inference_mode():
         fn = os.path.join(
             samples_path,
             "examples",
-            str(n[0].item()).zfill(len(str(args.num_examples))) + "__" + c + ".png",
+            str(n[0].item()).zfill(len(str(args.num_examples)))
+            + "-"
+            + str(n[-1].item()).zfill(len(str(args.num_examples)))
+            + ".png",
         )
-        torchvision.utils.save_image(x, fn)
+        image_utils.save_image_caption_list(c, x, fn)
     all_x = torch.cat(all_x, dim=0)
     fabric.barrier()
     all_x = pytorch_utils.gather_and_cat(fabric, all_x)
     if fabric.is_global_zero:
-        fn = os.path.join(samples_path, "examples", "__all.png")
-        torchvision.utils.save_image(all_x, fn, nrow=math.ceil(len(all_x) ** 0.5))
+        fn = os.path.join(samples_path, "examples", "grid.png")
+        image_utils.save_image_grid(all_x, fn)
 
     # Full bulk of samples generation
     samp_ref_x, samp_ref_y = [], []
