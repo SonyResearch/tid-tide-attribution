@@ -216,13 +216,13 @@ class Trainer(object):
 
     ###########################################################################
 
-    def _print_losses(self, logdict, frequency=0.5, force=False):
+    def _print_losses(self, logdict, frequency=0.65, force=False):
         if self.fabric.is_global_zero:
             new_time = print_utils.get_time_base(frequency)
             if force or new_time != self.current_time:
                 losses = logdict.get("l_main")
                 self.fabric.print(
-                    f" [L*={losses[-1]:.3f}, L={losses.mean():.3f}] ", end=""
+                    f" [L*={losses[-1]:.3f}, L={losses.mean():.3f}] ", end="\r"
                 )
                 self.current_time = new_time
 
