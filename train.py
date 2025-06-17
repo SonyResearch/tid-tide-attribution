@@ -68,6 +68,7 @@ ds_train = flexdataset.Dataset(
     conf.data,
     conf.data.partition_train,
     seed=conf.seed,
+    augment=True,
     verbose=fabric.is_global_zero,
 )
 if conf.data.subsample_train is not None:
@@ -76,6 +77,7 @@ ds_valid = flexdataset.Dataset(
     conf.data,
     conf.data.partition_valid,
     seed=conf.seed,
+    augment=False,
     verbose=fabric.is_global_zero,
 )
 

@@ -96,6 +96,7 @@ ds_samples = flexdataset.Dataset(
     conf.data,
     args.split,
     seed=conf.seed,
+    augment=True,
     return_extra=False,
     verbose=fabric.is_global_zero,
 )
@@ -104,6 +105,7 @@ ds_examples = flexdataset.Dataset(
     conf.data,
     args.split,
     seed=conf.seed,
+    augment=False,
     return_extra=True,
     verbose=fabric.is_global_zero,
 )
