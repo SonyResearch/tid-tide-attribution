@@ -36,9 +36,9 @@ for n_str in args.sizes:
     # Generate with both checkpoints
     if not args.no_generation:
         for ck in ["best", "last"]:
-            cmd = f"rm -rf pointer_to/logs/generation"
+            cmd = f"rm -rf pointer_to/logs/gen_{jobname}"
             os.system(cmd)
-            cmd = f"python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=generation"
+            cmd = f"python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=gen_{jobname}"
             cmd += f" --partition=ds_l40s --ngpus={args.ngpu_gen}"
             cmd += f" --checkpoint=pointer_to/logs/{jobname}/checkpoint_{ck}.ckpt"
             cmd += f" --num_gen={args.num_gen} --folder_out=samples-{args.num_gen}-{ck}"
@@ -46,3 +46,5 @@ for n_str in args.sizes:
             print(cmd)
             print("*" * 80)
             os.system(cmd)
+        cmd = f"rm -rf pointer_to/logs/gen_{jobname}"
+        os.system(cmd)
