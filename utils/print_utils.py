@@ -7,7 +7,6 @@ NCOLS = 80
 
 ###################################################################################################
 
-
 def myprogbar(iterator, desc=None, doit=True, ncols=NCOLS, ascii=True, leave=True):
     return tqdm(
         iterator,

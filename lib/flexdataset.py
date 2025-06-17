@@ -1,5 +1,6 @@
 import sys, os
 import torch, torchvision
+import math
 
 ###################################################################################################
 
@@ -14,6 +15,7 @@ class Dataset(torch.utils.data.Dataset):
         verbose=False,
         znorm=False,
         return_extra=False,
+        augment=True
     ):
         # Params
         self.split = split
@@ -21,6 +23,7 @@ class Dataset(torch.utils.data.Dataset):
         self.verbose = verbose
         self.znorm = znorm
         self.return_extra = return_extra
+        self.augment = augment
         # Load metadata
         self.meta = torch.load(
             os.path.join(conf.path, "metadata.pt"), weights_only=True, mmap="cpu"
@@ -79,6 +82,12 @@ class Dataset(torch.utils.data.Dataset):
         tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
         (i, x, y), extra = tmp[:3], tmp[3:]
         x = self.normalize(x.float() / 255)
+        if len(y.shape) > 1:
+            if self.augment:
+                rand_y = math.floor(torch.rand(1, generator=self.rng).item()*5)
+                y = y[rand_y ]
+            else:
+                y = y[0]
         if self.return_extra:
             return i, x, y, extra
         return i, x, y
