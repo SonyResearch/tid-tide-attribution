@@ -21,6 +21,7 @@ parser.add_argument("--images_folder", type=str, default="pt_files", required=Fa
 parser.add_argument("--max_sample", type=int, default=50000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
 parser.add_argument("--njobs", type=int, default=-1)
+parser.add_argument("--path_clip_weights", type=str, default="pointer_to/cache/", required=False)
 args, args_extra = parser.parse_known_args()
 
 args.dest_dir = os.path.abspath(args.dest_dir)
@@ -32,14 +33,14 @@ if os.path.exists(args.dest_dir):
 os.makedirs(args.dest_dir)
 
 clip_model, _, preprocess = open_clip.create_model_and_transforms(
-    "ViT-L-14", pretrained="laion2b_s32b_b82k"
+    "ViT-L-14", pretrained="laion2b_s32b_b82k", cache_dir=args.path_clip_weights
 )  # 'laion2b_s32b_b79k' for ViT-H-14
 clip_model.eval()  # model in train mode by default, impacts some models with BatchNorm or stochastic depth active
 tokenizer = open_clip.get_tokenizer(
-    "ViT-L-14"
+    "ViT-L-14", cache_dir=args.path_clip_weights
 )  # ViT-L-14 - 768 dim; ViT-H-14 - 1024 dim embeddings
 clip_model = clip_model.to(device="cuda")
-# print(clip_model.devi
+print("CLIP Model loaded")
 
 COCO_transforms = transforms.Compose(
     [
