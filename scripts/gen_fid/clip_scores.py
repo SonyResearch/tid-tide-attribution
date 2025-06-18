@@ -71,15 +71,15 @@ with torch.no_grad():
 
             x = x.float().to(args.device)
             img_feats = clip_model.encode_image(x)
-            img_feats = F.normalize(img_feats, dim=1)
+            img_feats = F.normalize(img_feats, dim=-1)
             text_feats = y.float().to(device=args.device)
 
             # cosine similarity as logits
             logits_per_image = img_feats @ text_feats.t()
             if real:
-                clip_scores_real.append(logits_per_image.diagonal())
+                clip_scores_real.append(torch.clamp(logits_per_image.diagonal(), min=0.0))
             else:
-                clip_scores_gen.append(logits_per_image.diagonal())
+                clip_scores_gen.append(torch.clamp(logits_per_image.diagonal(), min=0.0))
 
 
 # Compute
