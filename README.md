@@ -19,6 +19,11 @@ CIFAR10:
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/cifar10.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
+COCO Captions 
+
+```bash
+python slurm/run.py --pyfile=scripts/preproc_data/coco.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco
+```
 
 ## Train
 
@@ -39,4 +44,5 @@ python train_multisize.py --conf=configs/cifar10-a_dit_edm.yaml --sizes=1024,204
 ```bash
 python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=generation --ngpus=8 --checkpoint=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt
 python slurm/run.py --pyfile=scripts/gen_fid/fid.py --jobname=fid_calc --folder=pointer_to/logs/cifar10_dit_edm/samples
+python slurm/run.py --pyfile=scripts/gen_fid/clip_scores.py --jobname=clip_score_calc --folder=pointer_to/logs/coco_dit_edm/samples
 ```
