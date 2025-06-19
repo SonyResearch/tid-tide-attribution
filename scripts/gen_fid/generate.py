@@ -18,7 +18,7 @@ parser.add_argument("--checkpoint", type=str, default=None, required=True)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--folder_out", type=str, default="samples", required=False)
 parser.add_argument("--num_gen", type=int, default=50000, required=False)
-parser.add_argument("--num_examples", type=int, default=64, required=False)
+parser.add_argument("--num_examp", type=int, default=64, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=1024, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
@@ -96,7 +96,7 @@ ds_samples = flexdataset.Dataset(
     conf.data,
     args.split,
     seed=conf.seed,
-    augment=True,
+    augment=False,
     return_extra=False,
     verbose=fabric.is_global_zero,
 )
@@ -109,7 +109,7 @@ ds_examples = flexdataset.Dataset(
     return_extra=True,
     verbose=fabric.is_global_zero,
 )
-ds_examples.set_num_datapoints(args.num_examples, seed=args.seed)
+ds_examples.set_num_datapoints(args.num_examp, seed=args.seed)
 
 # Dataloaders
 dl_samples = torch.utils.data.DataLoader(
@@ -167,10 +167,10 @@ model.eval()
 progbar = lambda it, desc=None: print_utils.myprogbar(
     it, desc=desc, leave=True, doit=fabric.is_global_zero
 )
-seeds = torch.arange(
-    (max(args.num_gen, args.num_examples) // fabric.world_size + 1) * fabric.world_size
-)
-seeds = seeds.view(-1, fabric.world_size)[:, fabric.global_rank]
+seeds_ex = torch.arange((args.num_examp // fabric.world_size + 1) * fabric.world_size)
+seeds_ex = seeds_ex.view(fabric.world_size, -1)[fabric.global_rank]
+seeds_gen = torch.arange((args.num_gen // fabric.world_size + 1) * fabric.world_size)
+seeds_gen = seeds_gen.view(fabric.world_size, -1)[fabric.global_rank]
 
 # Generate data
 fabric.print("Generating...")
@@ -180,9 +180,9 @@ with torch.inference_mode():
     all_x = []
     fabric.barrier()
     i = 0
-    for batch in progbar(dl_examples, desc="Few examples"):
+    for batch in progbar(dl_examples, desc="A few examples"):
         _, x, y, c = batch
-        n = seeds[i : i + len(x)]
+        n = seeds_ex[i : i + len(x)]
         i += len(x)
         # Generate
         x = model.generate(
@@ -204,9 +204,9 @@ with torch.inference_mode():
         fn = os.path.join(
             samples_path,
             "examples",
-            str(n[0].item()).zfill(len(str(args.num_examples)))
+            str(n[0].item()).zfill(len(str(args.num_examp)))
             + "-"
-            + str(n[-1].item()).zfill(len(str(args.num_examples)))
+            + str(n[-1].item()).zfill(len(str(args.num_examp)))
             + ".png",
         )
         image_utils.save_image_caption_list(c, x, fn)
@@ -222,9 +222,9 @@ with torch.inference_mode():
     samp_gen_x, samp_gen_y = [], []
     fabric.barrier()
     i = 0
-    for batch in progbar(dl_samples, desc="Batches"):
+    for batch in progbar(dl_samples, desc="Full set"):
         _, x, y = batch
-        n = seeds[i : i + len(x)]
+        n = seeds_gen[i : i + len(x)]
         i += len(x)
         # Real
         xu = ds_samples.denormalize(x, to_uint=True).cpu()
