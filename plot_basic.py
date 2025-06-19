@@ -18,7 +18,9 @@ parser.add_argument("--checkpoint2", type=str, default=None, required=True)
 parser.add_argument("--seed", type=int, default=44, required=True)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
-parser.add_argument("--fn_out", type=str, default="plot_basic.png", required=False)
+parser.add_argument(
+    "--fn_out", type=str, default="pointer_to/plots/plot_basic.png", required=False
+)
 parser.add_argument("--num_samples", type=int, default=10, required=False)
 # --- sampler
 parser.add_argument("--num_steps", type=int, default=128, required=False)

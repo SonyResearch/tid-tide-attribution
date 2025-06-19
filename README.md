@@ -6,6 +6,11 @@ Create a `pointer_to/` folder and then symlinks to cache/data/logs:
 pointer_to/cache -> /group2/ds/projects/rethinkattrib/joan_cache/
 pointer_to/data -> /group2/ds/projects/rethinkattrib/preproc_data/
 pointer_to/logs -> /group2/ds/projects/rethinkattrib/joan_logs/
+pointer_to/plots -> /group2/ds/projects/rethinkattrib/joan_plots/
+```
+```bash
+...
+ln -s /group2/ds/projects/rethinkattrib/joan_plots pointer_to/plots
 ```
 
 ## Slurm script
