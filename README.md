@@ -46,3 +46,9 @@ python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=generation --
 python slurm/run.py --pyfile=scripts/gen_fid/fid.py --jobname=fid_calc --folder=pointer_to/logs/cifar10_dit_edm/samples
 python slurm/run.py --pyfile=scripts/gen_fid/clip_scores.py --jobname=clip_score_calc --folder=pointer_to/logs/coco_dit_edm/samples
 ```
+
+## Plots
+
+```bash
+python slurm/run.py --pyfile=plot_basic.py --jobname=plotting --partition=ds_l40s --checkpoint1=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --checkpoint2=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --seed=0
+```
