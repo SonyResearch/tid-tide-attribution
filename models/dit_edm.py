@@ -265,12 +265,12 @@ class Model(torch.nn.Module):
         if return_extra:
             extra = {
                 "t_steps": t_steps[:-1].cpu(),
-                "noised1": torch.stack(noised1, dim=0),
-                "noised2": torch.stack(noised2, dim=0),
-                "expect1": torch.stack(expect1, dim=0),
-                "expect2": torch.stack(expect2, dim=0),
-                "score1": torch.stack(score1, dim=0),
-                "score2": torch.stack(score2, dim=0),
+                "noised1": torch.stack(noised1, dim=1),
+                "noised2": torch.stack(noised2, dim=1),
+                "expect1": torch.stack(expect1, dim=1),
+                "expect2": torch.stack(expect2, dim=1),
+                "score1": torch.stack(score1, dim=1),
+                "score2": torch.stack(score2, dim=1),
             }
             return x_next, extra
         return x_next
