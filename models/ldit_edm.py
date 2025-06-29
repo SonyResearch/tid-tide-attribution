@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 
 from lib import nn
 from utils import pytorch_utils
+import torch.nn.functional as F
 
 ###############################################################################
 """
@@ -59,6 +60,14 @@ class Model(torch.nn.Module):
         self.latent_channels = conf.latent.channels
         self.latent_magnitude = conf.latent.magnitude
         self.latent_shift = conf.latent.shift
+        if self.image_size[-1] == 512:    
+            self.upsample = 0
+            self.downsample = 0
+            print("Using images of size 512*512")
+        else:
+            self.upsample = 1
+            self.downsample = 1
+            print("Using images of size 128*128 and upsampling/downsampling them by bilinear interpolation")
 
         # TinyAutoencoder latent size - 4*64*64
         latent_size = [
@@ -195,6 +204,8 @@ class Model(torch.nn.Module):
         with torch.inference_mode():
             # Normalize x to [0,1] for Tiny Autoencoder -> assuming mean and std of 0.5 here
             x = (x * 0.5 + 0.5).clamp(min=0, max=1)
+            if self.upsample:
+                x = F.interpolate(x, size=(512, 512), mode='bilinear', align_corners=False)
             # Encoder
             x = self.encoder(x)
         x = x.clone()
@@ -324,7 +335,9 @@ class Model(torch.nn.Module):
         
         # Decoder -> decodes from latent space to pixel space
         x_next = self.decoder(x_next)
-        print("Using latent taesd decoder")
+        # print("Using latent taesd decoder")
+        if self.downsample:
+            x_next = F.interpolate(x_next, size=(128, 128), mode='bilinear', align_corners=False)
         # x_next = self.last(x_next)
         x_next = (x_next - 0.5)/0.5  # normalize the image to the range [-1, 1] to be compatible with the denormalize function in flexdataset
 
