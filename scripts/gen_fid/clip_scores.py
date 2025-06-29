@@ -62,7 +62,6 @@ with torch.no_grad():
             else:
                 x = samples[i : i + args.batch_size]
                 y = text_embs[i : i + args.batch_size]
-            print(x.shape)
 
             images = [to_pil(img) for img in x]  # list of PIL images
 
@@ -75,12 +74,11 @@ with torch.no_grad():
             text_feats = y.float().to(device=args.device)
 
             # cosine similarity as logits
-            logits_per_image = img_feats @ text_feats.t()
+            logits_per_image = (img_feats*text_feats).sum(dim=1)  # img_feats @ text_feats.t()
             if real:
-                clip_scores_real.append(torch.clamp(logits_per_image.diagonal(), min=0.0))
+                clip_scores_real.append(torch.clamp(logits_per_image, min=0.0))
             else:
-                clip_scores_gen.append(torch.clamp(logits_per_image.diagonal(), min=0.0))
-
+                clip_scores_gen.append(torch.clamp(logits_per_image, min=0.0))
 
 # Compute
 print("Compute...")
