@@ -18,9 +18,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--tmp_dir", type=str, default=None, required=True)
 parser.add_argument("--dest_dir", type=str, default=None, required=True)
 parser.add_argument("--images_folder", type=str, default="pt_files", required=False)
-parser.add_argument("--max_sample", type=int, default=50000, required=False)
+parser.add_argument("--max_sample", type=int, default=5000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
 parser.add_argument("--njobs", type=int, default=-1)
+parser.add_argument("--image_size", type=int, default=128, required=False)   # Use 512 for using VAE default size or 128 for latent EDM
 parser.add_argument("--path_clip_weights", type=str, default="pointer_to/cache/", required=False)
 args, args_extra = parser.parse_known_args()
 
@@ -45,9 +46,9 @@ print("CLIP Model loaded")
 COCO_transforms = transforms.Compose(
     [
         transforms.Resize(
-            128
-        ),  # Resize the shorter side to 128, preserves the aspect ratio of image
-        transforms.CenterCrop(128),
+            args.image_size
+        ),  # Resize the shorter side to 128/512, preserves the aspect ratio of image
+        transforms.CenterCrop(args.image_size),
         transforms.ToTensor(),
     ]
 )
