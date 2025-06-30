@@ -29,6 +29,10 @@ COCO Captions
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/coco.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco
 ```
+CUB200
+```bash
+python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
+```
 
 ## Train
 
