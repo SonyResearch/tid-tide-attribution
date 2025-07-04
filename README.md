@@ -52,7 +52,7 @@ Single train:
 python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml 
 ```
 
-Train after removing samples specified in a .pt file
+Train after removing datapoints specified in a .pt file
 
 ```bash
 python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_selected_datapoints=fn_samples_to_remove.pt
