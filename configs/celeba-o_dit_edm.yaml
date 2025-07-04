@@ -18,16 +18,16 @@ data:
   name: "celeba"
   path: "(same as path.data)"  # training script automatically updates this
   partition_train: "orig-train"
-  partition_valid: "orig-test"
-  subsample_train: null
+  partition_valid: "orig-valid"
   remove_selected_datapoints: null
+  subsample_train: null
   num_workers: 8
 
 augmentation:
   prob: 0.1
   types:
     xflip: 1            #1e8
-    yflip: 1            #1
+    yflip: 0            #1
     scale: 1            #1
     aniso: 1            #1
     rotate_int: 0       #0
