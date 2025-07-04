@@ -65,9 +65,8 @@ class Dataset(torch.utils.data.Dataset):
         return len(self.filenames)
 
     def remove_sample_ids(self, fn_ids):
-        # id_set = torch.load(fn_ids, weights_only=True, mmap="cpu")
-        # id_set = set(id_set.long().flatten().tolist())
-        id_set = set([1, 3, 5, 7, 9, 11])
+        tmp = torch.load(fn_ids, weights_only=True, mmap="cpu")
+        id_set = set(tmp.long().flatten().tolist())
         new_filenames = []
         for fullfn in self.filenames:
             fn = os.path.splitext(os.path.split(fullfn)[-1])[0]
