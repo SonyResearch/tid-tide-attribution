@@ -25,6 +25,12 @@ CIFAR10:
 python slurm/run.py --pyfile=scripts/preproc_data/cifar10.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
 
+CelebA:
+
+```bash
+python slurm/run.py --pyfile=scripts/preproc_data/celeba.py --jobname=datapreproc --partition=ds_l40s --source_dir=/group2/ds/data/CelebA/ --dest_dir=pointer_to/data/celeba
+```
+
 COCO Captions 
 
 ```bash
@@ -49,7 +55,7 @@ python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/c
 Train after removing samples specified in a .pt file
 
 ```bash
-python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_sample_ids=fn_samples_to_remove.pt
+python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_selected_datapoints=fn_samples_to_remove.pt
 ```
 
 ### More elaborated trainings
