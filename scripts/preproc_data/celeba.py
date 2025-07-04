@@ -14,9 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--source_dir", type=str, default=None, required=True)
 parser.add_argument("--dest_dir", type=str, default=None, required=True)
 parser.add_argument("--images_folder", type=str, default="pt_files", required=False)
-parser.add_argument(
-    "--image_size", type=int, default=128, required=False
-)  # 128 then interpolate to 512 for latent EDM
+parser.add_argument("--image_size", type=int, default=64, required=False)
 parser.add_argument("--max_sample", type=int, default=50000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
 args, args_extra = parser.parse_known_args()
@@ -33,9 +31,7 @@ os.makedirs(args.dest_dir)
 print("Extracting data...")
 transforms = torchvision.transforms.Compose(
     [
-        torchvision.transforms.Resize(
-            args.image_size
-        ),  # Resize the shorter side to 128/512, preserves the aspect ratio of image
+        torchvision.transforms.Resize(args.image_size),
         torchvision.transforms.CenterCrop(args.image_size),
         torchvision.transforms.ToTensor(),
     ]
