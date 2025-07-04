@@ -24,11 +24,13 @@ CIFAR10:
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/cifar10.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
+
 COCO Captions 
 
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/coco.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco
 ```
+
 CUB200
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
@@ -36,11 +38,21 @@ python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc -
 
 ## Train
 
+### Basic trainings
+
 Single train:
 
 ```bash
 python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml 
 ```
+
+Train after removing samples specified in a .pt file
+
+```bash
+python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_sample_ids=fn_samples_to_remove.pt
+```
+
+### More elaborated trainings
 
 Multisize train:
 

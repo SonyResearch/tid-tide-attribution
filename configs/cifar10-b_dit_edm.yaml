@@ -19,6 +19,7 @@ data:
   path: "(same as path.data)"  # training script automatically updates this
   partition_train: "half-b"
   partition_valid: "orig-test"
+  remove_sample_ids: null
   subsample_train: null
   num_workers: 8
 

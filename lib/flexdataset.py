@@ -64,6 +64,20 @@ class Dataset(torch.utils.data.Dataset):
     def __len__(self):
         return len(self.filenames)
 
+    def remove_sample_ids(self, fn_ids):
+        # id_set = torch.load(fn_ids, weights_only=True, mmap="cpu")
+        # id_set = set(id_set.long().flatten().tolist())
+        id_set = set([1, 3, 5, 7, 9, 11])
+        new_filenames = []
+        for fullfn in self.filenames:
+            fn = os.path.splitext(os.path.split(fullfn)[-1])[0]
+            idx = int(fn)
+            if idx not in id_set:
+                new_filenames.append(fullfn)
+        if self.verbose:
+            print(f"  Removed items ({len(self.filenames)}-->{len(new_filenames)})")
+        self.filenames = new_filenames[:]
+
     def set_num_datapoints(self, n, seed=None):
         if seed is not None:
             rng = torch.Generator().manual_seed(seed)

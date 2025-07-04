@@ -20,6 +20,7 @@ data:
   partition_train: "orig-train"
   partition_valid: "orig-test"
   subsample_train: null
+  remove_sample_ids: null
   num_workers: 8
 
 augmentation:
