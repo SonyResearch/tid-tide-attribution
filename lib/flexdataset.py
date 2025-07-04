@@ -64,7 +64,7 @@ class Dataset(torch.utils.data.Dataset):
     def __len__(self):
         return len(self.filenames)
 
-    def remove_sample_ids(self, fn_ids):
+    def remove_selected_datapoints(self, fn_ids):
         tmp = torch.load(fn_ids, weights_only=True, mmap="cpu")
         id_set = set(tmp.long().flatten().tolist())
         new_filenames = []

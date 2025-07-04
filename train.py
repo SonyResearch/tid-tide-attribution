@@ -73,8 +73,8 @@ ds_train = flexdataset.Dataset(
 )
 if conf.data.remove_sample_ids is not None:
     ds_train.remove_sample_ids(conf.data.remove_sample_ids)
-if conf.data.subsample_train is not None:
-    ds_train.set_num_datapoints(conf.data.subsample_train)
+if conf.data.remove_selected_datapoints is not None:
+    ds_train.remove_selected_datapoints(conf.data.remove_selected_datapoints)
 ds_valid = flexdataset.Dataset(
     conf.data,
     conf.data.partition_valid,
