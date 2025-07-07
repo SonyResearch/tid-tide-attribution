@@ -44,7 +44,7 @@ model:
   name: "dit_edm"
   arch:
     frontend:
-      channels: [4,8]
+      channels: [8,16]
       resample: [1,2]
       last_factor: 4
     dit:
@@ -55,7 +55,7 @@ model:
       num_heads: 16         # 6    12   16    16
       mlp_ratio: 4
       p_drop: 0.1
-      num_channels_cond: 256
+      num_channels_cond: 512
   loss:
     p_drop_cond: 0.1
     sigma_P: [-1.2,1.2]
@@ -74,7 +74,7 @@ model:
 training:
   ema: 0.9995             # set to null for no EMA
   batch_size: 120         # per GPU
-  num_epochs: 200
+  num_epochs: 400
   num_updates_train: 1000
   num_updates_valid: null
   optim:
