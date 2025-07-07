@@ -97,7 +97,7 @@ class Dataset(torch.utils.data.Dataset):
         x = self.normalize(x.float() / 255)
         if y.ndim > 1:
             if self.augment:
-                r = torch.randint(len(y), (1,), gen=self.rng).item()
+                r = torch.randint(len(y), (1,), generator=self.rng).item()
                 y = y[r]
                 c = c[r]
             else:
