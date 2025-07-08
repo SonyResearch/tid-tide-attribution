@@ -12,13 +12,13 @@ def get_optimizer(conf, model):
     if conf.name.lower() == "adam":
         optim = torch.optim.Adam(model.parameters(), lr=conf.lr)
     elif conf.name.lower().startswith("adam_"):
-        _, b1, b2 = conf.name.split("-")
+        _, b1, b2 = conf.name.split("_")
         b1, b2 = float(b1), float(b2)
         optim = torch.optim.Adam(model.parameters(), lr=conf.lr, betas=(b1, b2))
     elif conf.name.lower() == "adamw":
         optim = torch.optim.AdamW(model.parameters(), lr=conf.lr, weight_decay=conf.wd)
     elif conf.name.lower().startswith("adamw_"):
-        _, b1, b2 = conf.name.split("-")
+        _, b1, b2 = conf.name.split("_")
         b1, b2 = float(b1), float(b2)
         optim = torch.optim.AdamW(
             model.parameters(), lr=conf.lr, betas=(b1, b2), weight_decay=conf.wd
