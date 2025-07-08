@@ -11,13 +11,17 @@ import copy
 def get_optimizer(conf, model):
     if conf.name.lower() == "adam":
         optim = torch.optim.Adam(model.parameters(), lr=conf.lr)
-    elif conf.name.lower() == "adam-b":
-        optim = torch.optim.Adam(model.parameters(), lr=conf.lr, betas=(0.9, 0.95))
+    elif conf.name.lower().startswith("adam_"):
+        _, b1, b2 = conf.name.split("-")
+        b1, b2 = float(b1), float(b2)
+        optim = torch.optim.Adam(model.parameters(), lr=conf.lr, betas=(b1, b2))
     elif conf.name.lower() == "adamw":
         optim = torch.optim.AdamW(model.parameters(), lr=conf.lr, weight_decay=conf.wd)
-    elif conf.name.lower() == "adamw-b":
+    elif conf.name.lower().startswith("adamw_"):
+        _, b1, b2 = conf.name.split("-")
+        b1, b2 = float(b1), float(b2)
         optim = torch.optim.AdamW(
-            model.parameters(), lr=conf.lr, betas=(0.9, 0.95), weight_decay=conf.wd
+            model.parameters(), lr=conf.lr, betas=(b1, b2), weight_decay=conf.wd
         )
     elif conf.name.lower() == "sgd":
         optim = torch.optim.SGD(model.parameters(), lr=conf.lr, weight_decay=conf.wd)
