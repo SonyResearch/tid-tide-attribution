@@ -27,6 +27,7 @@ class Model(torch.nn.Module):
             self.image_size[0],
             conf.arch.frontend.channels,
             conf.arch.frontend.resample,
+            conf.arch.frontend.kern,
             last_factor=conf.arch.frontend.last_factor,
         )
         self.last = nn.Linear(

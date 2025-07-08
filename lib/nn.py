@@ -349,8 +349,8 @@ class ConvBlock2d(torch.nn.Module):
         in_cha,
         out_cha,
         resample,
+        kern,
         down=True,
-        kern=3,
         hid_cha_factor=2,
         normtype="instance",
         bias=True,
@@ -413,6 +413,7 @@ def get_Conv2dEncDec(
     in_cha,
     channels,
     resample,
+    kern,
     last_factor=1,
     bn_enc=False,
     bn_dec=False,
@@ -427,7 +428,7 @@ def get_Conv2dEncDec(
         c1 = c2
     blocks = []
     for c1, c2, r in args:
-        blocks.append(ConvBlock2d(c1, c2, r, down=True))
+        blocks.append(ConvBlock2d(c1, c2, r, kern, down=True))
     if bn_enc:
         blocks.append(torch.nn.BatchNorm2d(c2))
     encoder = torch.nn.Sequential(*blocks)
@@ -436,7 +437,7 @@ def get_Conv2dEncDec(
         blocks.append(torch.nn.BatchNorm2d(c2))
     args[0][0] *= last_factor
     for c1, c2, r in args[::-1]:
-        blocks.append(ConvBlock2d(c2, c1, r, down=False))
+        blocks.append(ConvBlock2d(c2, c1, r, kern, down=False))
     decoder = torch.nn.Sequential(*blocks)
     return encoder, decoder
 
