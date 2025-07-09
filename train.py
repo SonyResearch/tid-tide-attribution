@@ -180,7 +180,9 @@ if fn_ckpt is None:
     cost_best = None
 else:
     fabric.print("Loading checkpoint...")
-    state = pytorch_utils.create_state(model=model, ema=ema)
+    state = pytorch_utils.create_state(
+        model=model, ema=ema, optim=optim, sched=sched, conf=conf
+    )
     fabric.load(fn_ckpt, state)
     model, ema, optim, sched, conf, start_epoch, cost_best = (
         pytorch_utils.retrieve_state(state)
