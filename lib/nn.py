@@ -415,6 +415,7 @@ def get_Conv2dEncDec(
     resample,
     kern,
     last_factor=1,
+    normtype="instance",
     bn_enc=False,
     bn_dec=False,
 ):
@@ -428,7 +429,7 @@ def get_Conv2dEncDec(
         c1 = c2
     blocks = []
     for c1, c2, r in args:
-        blocks.append(ConvBlock2d(c1, c2, r, kern, down=True))
+        blocks.append(ConvBlock2d(c1, c2, r, kern, down=True, normtype=normtype))
     if bn_enc:
         blocks.append(torch.nn.BatchNorm2d(c2))
     encoder = torch.nn.Sequential(*blocks)
@@ -437,8 +438,42 @@ def get_Conv2dEncDec(
         blocks.append(torch.nn.BatchNorm2d(c2))
     args[0][0] *= last_factor
     for c1, c2, r in args[::-1]:
-        blocks.append(ConvBlock2d(c2, c1, r, kern, down=False))
+        blocks.append(ConvBlock2d(c2, c1, r, kern, down=False, normtype=normtype))
     decoder = torch.nn.Sequential(*blocks)
+    return encoder, decoder
+
+
+def get_Conv2dEncDecU(
+    in_cha,
+    channels,
+    resample,
+    kern,
+    last_factor=1,
+    normtype="none",
+    bn_enc=False,
+    bn_dec=False,
+):
+    assert len(channels) == len(resample)
+    if len(channels) == 0:
+        return torch.nn.Identity(), torch.nn.Identity()
+    args = []
+    c1 = in_cha
+    for c2, r in zip(channels, resample):
+        args.append([c1, c2, r])
+        c1 = c2
+    blocks = []
+    for c1, c2, r in args:
+        blocks.append(ConvBlock2d(c1, c2, r, kern, down=True, normtype=normtype))
+    if bn_enc:
+        blocks.append(torch.nn.BatchNorm2d(c2))
+    encoder = torch.nn.ModuleList(blocks)
+    blocks = []
+    if bn_dec:
+        blocks.append(torch.nn.BatchNorm2d(c2))
+    args[0][0] *= last_factor
+    for c1, c2, r in args[::-1]:
+        blocks.append(ConvBlock2d(2 * c2, c1, r, kern, down=False, normtype=normtype))
+    decoder = torch.nn.ModuleList(blocks)
     return encoder, decoder
 
 
