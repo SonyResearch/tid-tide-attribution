@@ -243,7 +243,9 @@ class DiTBlock(torch.nn.Module):
 
         self.apply(_basic_init)
         #"""
-        self.adapter = ConditionAdapter(num_cha_cond, num_cha, expand=6, bias=bias)
+        self.adapter = ConditionAdapter(
+            num_cha_cond, num_cha, expand=6, p_drop=p_drop, bias=bias
+        )
 
     def forward(self, x, c):
         g1, s1, b1, g2, s2, b2 = self.adapter(c).chunk(6, dim=-1)
@@ -255,12 +257,14 @@ class DiTBlock(torch.nn.Module):
 class DiTFinal(torch.nn.Module):
     # Adapted from https://github.com/facebookresearch/DiT/blob/main/models.py
 
-    def __init__(self, num_cha, num_cha_cond=None, bias=True):
+    def __init__(self, num_cha, num_cha_cond=None, bias=True, p_drop=0):
         super().__init__()
         if num_cha_cond is None:
             num_cha_cond = num_cha
         self.norm = torch.nn.LayerNorm(num_cha, elementwise_affine=False)
-        self.adapter = ConditionAdapter(num_cha_cond, num_cha, expand=2, bias=bias)
+        self.adapter = ConditionAdapter(
+            num_cha_cond, num_cha, expand=2, p_drop=p_drop, bias=bias
+        )
 
     def forward(self, x, c):
         s, b = self.adapter(c).chunk(2, dim=-1)
@@ -270,10 +274,11 @@ class DiTFinal(torch.nn.Module):
 
 class ConditionAdapter(torch.nn.Module):
 
-    def __init__(self, num_in, num_out, expand=2, bias=True, zero_init=True):
+    def __init__(self, num_in, num_out, expand=2, p_drop=0, bias=True, zero_init=True):
         super().__init__()
         self.adapter = torch.nn.Sequential(
             torch.nn.SiLU(),
+            torch.nn.Dropout(p_drop),
             torch.nn.Linear(num_in, expand * num_out, bias=bias),
         )
         if zero_init:

@@ -78,6 +78,7 @@ class Model(torch.nn.Module):
         self.dit_final = nn.DiTFinal(
             conf.arch.dit.num_channels,
             num_cha_cond=conf.arch.dit.num_channels_cond,
+            p_drop=conf.arch.dit.p_drop,
         )
         # Unpatchify
         self.unpatchify = nn.PatchRecoverer(
