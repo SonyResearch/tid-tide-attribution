@@ -58,6 +58,21 @@ Train after removing datapoints specified in a .pt file
 python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_selected_datapoints=fn_samples_to_remove.pt
 ```
 
+To run the full pipeline (for example, cifar10-o_dit_edm using CLIP based attribution):
+```
+bash pipeline.sh cifar10-o_dit_edm clip
+```
+
+To generate the samples for attribution and reference set:
+```
+python slurm/run.py --pyfile=generate.py --jobname=generation --ngpus=1 --checkpoint=pointer_to/logs/cifar10-o_dit_edm/checkpoint_best.ckpt
+```
+
+To perform attribution based on a specific method:
+```
+python slurm/run.py --pyfile=attrib.py --jobname=attribution --ngpus=1 --checkpoint=pointer_to/logs/cifar10-o_dit_edm/checkpoint_best.ckpt --method=clip
+```
+
 ### More elaborated trainings
 
 Multisize train:
