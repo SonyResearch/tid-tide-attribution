@@ -101,7 +101,7 @@ def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples
     """
     Collect EDM loss for each training sample.
     IMPORTANT: Fix batch_size, time_samples, and init_random_seed to retain same random noise for each train point.
-    :param model: DDPM model
+    :param model: model
     :param data_loader: data loader
     :param noise_scheduler: noise scheduler
     :param batch_size: batch size
@@ -114,12 +114,6 @@ def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples
     small_bs = batch_size // time_samples  # batch_size = time_samples * data_loader.batch_size
     # print(small_bs)
     assert data_loader.batch_size == small_bs
-
-    # precompute timesteps needed for forward pass
-    # total_timesteps = noise_scheduler.num_train_timesteps
-    # stride = total_timesteps // time_samples
-    # timesteps = torch.arange(0, total_timesteps, stride, device=device)
-    # timesteps = timesteps.unsqueeze(0).expand(small_bs, -1).reshape(-1)
 
     step_indices = torch.arange(time_samples, device=device)
     sigma_max = 10 #model_configs.sampler.sigma_max
@@ -175,7 +169,7 @@ def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples
             if avg_timesteps:
                 loss = loss.mean(axis=1)
             loss = loss.cpu().numpy()
-            print("Loss values: ",loss)
+            # print("Loss values: ",loss)
         losses.append(loss)
         # print("Loss nans: ",torch.isnan(xhat).any())
 
