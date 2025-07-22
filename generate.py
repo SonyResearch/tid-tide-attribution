@@ -78,6 +78,7 @@ if fabric.is_global_zero:
         fabric.print("Clear samples folder...")
         fabric.print(f"  [{samples_path}]")
         os.system("rm -rf " + samples_path)
+    os.makedirs(samples_path, exist_ok=True)
 
 # Save config
 fabric.print("Save sampling parameters...")
