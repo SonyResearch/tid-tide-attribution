@@ -1,0 +1,123 @@
+import sys, os, argparse
+import time
+
+# Load arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("--what", type=str, default=None, required=True)
+parser.add_argument("--job", type=str, default=None, required=True)
+parser.add_argument("--attrib", type=str, default=None, required=True)
+parser.add_argument("--use_last_ckpt", action="store_true")
+args, args_extra = parser.parse_known_args()
+args.what = args.what.split(",")
+
+# Path check
+logpath_pre = os.path.join("pointer_to/logs/", args.job + "__pre")
+logpath_post = os.path.join("pointer_to/logs/", args.job + "__post-" + args.attrib)
+remove_pre = False
+remove_post = False
+if "t1" in args.what and os.path.exists(logpath_pre):
+    remove_pre = True
+if "t2" in args.what and os.path.exists(logpath_post):
+    remove_post = True
+if remove_pre or remove_post:
+    print("Hey!\nWill remove data in:")
+    if remove_pre:
+        print(f"  {logpath_pre}")
+    if remove_post:
+        print(f"  {logpath_post}")
+    ans = input("Continue? [y/N] ")
+    if ans.lower() != "y":
+        print("[Abort]")
+        sys.exit()
+    print("Remove old stuff...")
+    if remove_pre:
+        os.system(f"rm -rf {logpath_pre}")
+    if remove_post:
+        os.system(f"rm -rf {logpath_post}")
+
+
+# Execution func
+def execute(call):
+    for ae in args_extra:
+        call += " " + ae
+    print("\n" + call + "\n")
+    try:
+        os.system(call)
+    except KeyboardInterrupt:
+        print()
+        sys.exit()
+
+
+def get_topk_arg():
+    if "cifar10" in args.job:
+        return " --top_k_attrib=50"
+    elif "celeba" in args.job:
+        return " --top_k_attrib=150"
+    elif "coco" in args.job:
+        return " --top_k_attrib=100"
+    else:
+        raise NotImplementedError
+
+
+# Execute args
+for instruct in args.what:
+
+    # Train 1st model
+    if instruct == "t1":
+        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__pre --conf=configs/{args.job}.yaml"
+        if "coco" in args.job:
+            call += " --ngpus=2"
+        execute(call)
+
+    # 1st generation
+    if instruct == "g1":
+        call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
+        if args.use_last_ckpt:
+            call += f" --checkpoint={logpath_pre}/checkpoint_last.ckpt"
+        else:
+            call += f" --checkpoint={logpath_pre}/checkpoint_best.ckpt"
+        call += f" --fn_out={logpath_pre}/samples.pt"
+        os.system("rm -rf pointer_to/logs/generate")
+        execute(call)
+
+    # Attribution
+    if instruct == "a":
+        call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute --method={args.attrib}"
+        if args.use_last_ckpt:
+            call += f" --checkpoint={logpath_pre}/checkpoint_last.ckpt"
+        else:
+            call += f" --checkpoint={logpath_pre}/checkpoint_best.ckpt"
+        call += f" --fn_samples={logpath_pre}/samples.pt"
+        call += f" --fn_out={logpath_pre}/attrib/{args.attrib}_indices.pt"
+        call += get_topk_arg()
+        os.makedirs(os.path.join(logpath_pre, "attrib"), exist_ok=True)
+        os.system("rm -rf pointer_to/logs/attribute")
+        execute(call)
+
+    # Train 2nd model
+    if instruct == "t2":
+        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib} --conf=configs/{args.job}.yaml"
+        if "coco" in args.job:
+            call += " --ngpus=2"
+        call += f" data.remove_selected_datapoints={logpath_pre}/attrib/{args.attrib}_indices.pt"
+        execute(call)
+
+    # 2nd generation
+    if instruct == "g2":
+        call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
+        if args.use_last_ckpt:
+            call += f" --checkpoint={logpath_post}/checkpoint_last.ckpt"
+        else:
+            call += f" --checkpoint={logpath_post}/checkpoint_best.ckpt"
+        call += f" --fn_out={logpath_post}/samples.pt"
+        os.system("rm -rf pointer_to/logs/generate")
+        execute(call)
+
+    # Evaluation
+    if instruct == "e":
+        call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
+        call += f" --fn_pre={logpath_pre}/samples.pt"
+        call += f" --fn_post={logpath_post}/samples.pt"
+        call += get_topk_arg()
+        os.system("rm -rf pointer_to/logs/evaluate")
+        execute(call)

@@ -1,0 +1,123 @@
+import sys, os, argparse
+import torch, lightning
+
+# import open_clip, torchvision
+from einops import rearrange
+
+from utils import print_utils
+
+###############################################################################
+# Arguments
+###############################################################################
+
+# Load arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("--fn_pre", type=str, default=None, required=True)
+parser.add_argument("--fn_post", type=str, default=None, required=True)
+parser.add_argument("--top_k_attrib", type=int, default=100, required=False)
+# parser.add_argument(
+#     "--path_clip_weights", type=str, default="pointer_to/cache/", required=False
+# )
+parser.add_argument("--device", type=str, default="cuda", required=False)
+args, args_extra = parser.parse_known_args()
+print_utils.print_config(args, bar="==")
+k = args.top_k_attrib
+
+###############################################################################
+# PyTorch/Fabric
+###############################################################################
+
+# Init pytorch
+torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
+torch.backends.cudnn.deterministic = False
+torch.set_float32_matmul_precision("medium")
+torch.autograd.set_detect_anomaly(False)
+
+# Init fabric
+fabric = lightning.Fabric(
+    accelerator=args.device,
+    devices=1,
+    num_nodes=1,
+    strategy=lightning.fabric.strategies.DDPStrategy(broadcast_buffers=False),
+    precision="32",
+)
+fabric.launch()
+
+###############################################################################
+# Data
+###############################################################################
+
+fabric.print("Load generated data...")
+idx_pre, x_pre, y_pre, xgen_pre = torch.load(
+    args.fn_pre, weights_only=True, map_location=fabric.device
+)
+fabric.print(f"  {xgen_pre.size()}")
+idx_post, x_post, y_post, xgen_post = torch.load(
+    args.fn_post, weights_only=True, map_location=fabric.device
+)
+fabric.print(f"  {xgen_post.size()}")
+for i in range(len(idx_pre)):
+    assert idx_pre[i] == idx_post[i], "ERROR: sample indices do not match"
+    assert (
+        y_pre[i] - y_post[i]
+    ).abs().sum() < 1e-4, "ERROR: sample conditions do not match"
+
+###############################################################################
+# Load CLIP model
+###############################################################################
+
+# fabric.print("Load CLIP model...")
+# clip_model, _, clip_preprocess = open_clip.create_model_and_transforms(
+#     "ViT-L-14", pretrained="laion2b_s32b_b82k", cache_dir=args.path_clip_weights
+# )
+# clip_model.eval()  # model in train mode by default, impacts some models with BatchNorm or stochastic depth active
+# tokenizer = open_clip.get_tokenizer(
+#     "ViT-L-14", cache_dir=args.path_clip_weights
+# )  # ViT-L-14 - 768 dim embeddings
+# clip_model = clip_model.to(device=fabric.device)
+
+# to_pil = torchvision.transforms.ToPILImage()
+
+
+# def get_clip_feats_image(x):
+#     # Do denormalization manually because we do not want to load a dataset just for that
+#     x = (x * 0.5 + 0.5).clamp(0, 1)
+#     x = (255.5 * x).to(torch.uint8).cpu()
+#     # Peprocess list of PIL images
+#     images = [to_pil(img) for img in x]
+#     x = torch.stack([clip_preprocess(img) for img in images])
+#     x = x.float().to(fabric.device)
+#     # Encode and return
+#     feats = clip_model.encode_image(x)
+#     return torch.nn.functional.normalize(feats, dim=-1)
+
+
+###############################################################################
+# Compute measures
+###############################################################################
+
+fabric.print()
+fabric.print("Results")
+fabric.print("=" * 100)
+
+# Normalize
+xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
+xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
+xy1 = torch.nn.functional.normalize(xy1, dim=-1)
+xy2 = torch.nn.functional.normalize(xy2, dim=-1)
+
+# Similarities
+x1, y1 = xy1[:k], xy1[k:]
+x2, y2 = xy2[:k], xy2[k:]
+sim1 = (x1 * x2).sum(-1)
+sim2 = (y1 * y2).sum(-1)
+mu1 = sim1.mean()
+mu2 = sim2.mean()
+ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
+ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
+fabric.print(f"Similarity = {mu1:.3f} +- {ci1:.3f} / {mu2:.3f} +- {ci2:.3f}")
+
+# Done
+fabric.print("=" * 100)
+fabric.print()
+fabric.print("Done!")

@@ -1,10 +1,9 @@
 import sys, os, argparse
 import importlib
 from omegaconf import OmegaConf
-import torch, lightning, torchvision
-import math
+import torch, lightning
+from einops import rearrange
 
-sys.path.append(os.getcwd())
 from lib import flexdataset
 from utils import print_utils, pytorch_utils, image_utils
 
@@ -15,17 +14,16 @@ from utils import print_utils, pytorch_utils, image_utils
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", type=str, default=None, required=True)
+parser.add_argument("--fn_out", type=str, default=None, required=True)
 parser.add_argument("--model", type=str, default="ema", required=False)
-parser.add_argument("--folder_out", type=str, default="attrib", required=False)
-parser.add_argument("--num_examp", type=int, default=1000, required=False)
 parser.add_argument("--num_gen", type=int, default=1000, required=False)
+parser.add_argument("--num_viz", type=int, default=10, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
-parser.add_argument("--batch_size", type=int, default=128, required=False)
+parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
 parser.add_argument("--seed", type=int, default=44, required=False)
-# parser.add_argument("--cfg", type=float, default=2.0, required=False)
-# parser.add_argument("--num_steps", type=int, default=128, required=False)
 args, args_extra = parser.parse_known_args()
+assert 2 * (args.num_viz**2) <= args.num_gen
 log_path, _ = os.path.split(args.checkpoint)
 
 # Load model config
@@ -43,9 +41,6 @@ conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_other))
 
 # Local variables
 sampler_pars = OmegaConf.merge(conf.model.sampler, OmegaConf.from_dotlist(args_sampler))
-samples_path = os.path.join(conf.path.logs, args.folder_out)
-# sampler_pars.cfg = args.cfg
-# sampler_pars.num_steps = args.num_steps
 
 ###############################################################################
 # PyTorch/Fabric
@@ -67,28 +62,11 @@ fabric = lightning.Fabric(
 )
 fabric.launch()
 fabric.seed_everything(args.seed, workers=True)  # common seed same model in all GPUs
+fabric.barrier()
 
 # Print config
 fabric.print(print_utils.config_string(args, bar="=-"))
 fabric.print(print_utils.config_string(sampler_pars, bar=" ="))
-
-# Clear destination folders
-if fabric.is_global_zero:
-    if os.path.exists(samples_path):
-        fabric.print("Clear samples folder...")
-        fabric.print(f"  [{samples_path}]")
-        os.system("rm -rf " + samples_path)
-    os.makedirs(samples_path, exist_ok=True)
-
-# Save config
-fabric.print("Save sampling parameters...")
-if fabric.is_global_zero:
-    with open(os.path.join(samples_path, "sampler_args.txt"), "w") as fh:
-        fh.write(print_utils.config_string(args, bar=None))
-    with open(os.path.join(samples_path, "sampler_pars.yaml"), "w") as fh:
-        fh.write(OmegaConf.to_yaml(sampler_pars))
-
-fabric.barrier()
 
 ###############################################################################
 # Data
@@ -154,32 +132,22 @@ progbar = lambda it, desc=None: print_utils.myprogbar(
     it, desc=desc, leave=True, doit=fabric.is_global_zero
 )
 
-# for CIFAR10 now
-labels = torch.arange(10)
-labels = labels.repeat(1,100)[0]
-targets = []
-for ly in labels:
-    y = torch.zeros(10, dtype=torch.float32)
-    y[ly] = 1
-    targets.append(y)
-    
-targets = torch.stack(targets)
-# print(targets, targets.shape) 
-
 # Generate data
 fabric.print("Generating...")
 with torch.inference_mode():
     # Examples generation
+    all_idx = []
     all_x = []
+    all_xgen = []
+    all_y = []
     fabric.barrier()
-    # Generate
-    bs = 100
-    for q in range(0, len(targets), bs):
-        y_ = targets[q:q+bs]
-        seeds_ = torch.arange(q,q+bs)
-        x = model.generate(
-            y=y_,
-            rng=pytorch_utils.StackedRandomGenerator(seeds=seeds_, device="cuda"),
+    # Loop data
+    for batch in progbar(dl_samples, desc="Batches"):
+        idx, x, y = batch
+        # Generate
+        xgen = model.generate(
+            y=y,
+            rng=pytorch_utils.StackedRandomGenerator(seeds=idx, device=x.device),
             num_samples=1,
             num_steps=sampler_pars.num_steps,
             cfg=sampler_pars.cfg,
@@ -191,22 +159,37 @@ with torch.inference_mode():
             S_max=sampler_pars.S_max,
             S_noise=sampler_pars.S_noise,
         )
-        x = ds_samples.denormalize(x).cpu()
-        all_x.append(x)
+        # Append
+        all_idx.append(idx.cpu())
+        all_x.append(x.cpu())
+        all_xgen.append(xgen.cpu())
+        all_y.append(y.cpu())
+    all_idx = torch.cat(all_idx, dim=0)
     all_x = torch.cat(all_x, dim=0)
+    all_xgen = torch.cat(all_xgen, dim=0)
+    all_y = torch.cat(all_y, dim=0)
+    # Gather
+    fabric.print("Gather...")
     fabric.barrier()
+    all_idx = pytorch_utils.gather_and_cat(fabric, all_idx)
     all_x = pytorch_utils.gather_and_cat(fabric, all_x)
-    
+    all_xgen = pytorch_utils.gather_and_cat(fabric, all_xgen)
+    all_y = pytorch_utils.gather_and_cat(fabric, all_y)
+    # Save
+    fabric.print("Save...")
     if fabric.is_global_zero:
-        fn = os.path.join(samples_path, "grid_attrib.png")
-        image_utils.save_image_grid(all_x[:100], fn)
-        fn2 = os.path.join(samples_path, "grid_ref.png")
-        image_utils.save_image_grid(all_x[100:], fn2)
+        # pt
+        torch.save([all_idx, all_x, all_y, all_xgen], args.fn_out)
+        # png
+        fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
+        n = args.num_viz**2
+        tmp = ds_samples.denormalize(all_xgen)
+        tmp = torch.stack([tmp[:n], tmp[-n:]], dim=0)
+        a, b, c, h, w = tmp.size()
+        tmp = tmp.view(a, -1, args.num_viz, c, h, w)
+        tmp = rearrange(tmp, "a b v c h w -> (v a b) c h w")
+        image_utils.save_image_grid(tmp, fn, ncols=args.num_viz * 2)
 
-        fn3 = os.path.join(samples_path, "gen_samples_attrib.pt")
-        torch.save((all_x[:100],targets[:100]), fn3)
-        fn4 = os.path.join(samples_path, "gen_samples_ref.pt")
-        torch.save((all_x[100:],targets[100:]), fn4)
 
 fabric.print("Done.")
 
