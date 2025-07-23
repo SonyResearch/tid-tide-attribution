@@ -126,7 +126,9 @@ augmentations = augment.Augmentations(conf.augmentation)
 # Save config
 fabric.print("Save config...")
 if fabric.is_global_zero:
-    with open(os.path.join(conf.path.logs, "configuration.yaml"), "w") as fh:
+    fn = os.path.join(conf.path.logs, "configuration.yaml")
+    print("  " + fn)
+    with open(fn, "w") as fh:
         fh.write(OmegaConf.to_yaml(conf))
 
 # Init model
