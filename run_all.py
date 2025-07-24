@@ -36,7 +36,11 @@ if remove_pre or remove_post:
         os.system(f"rm -rf {logpath_post}")
 
 
-# Execution func
+###############################################################################
+# Helper functions
+###############################################################################
+
+
 def execute(call):
     for ae in args_extra:
         call += " " + ae
@@ -48,7 +52,20 @@ def execute(call):
         sys.exit()
 
 
-def get_topk_arg():
+def get_arg_checkpoint(preorpost):
+    if preorpost == "pre":
+        logpath = logpath_pre
+    elif preorpost == "post":
+        logpath = logpath_post
+    else:
+        raise NotImplementedError
+    if args.use_last_ckpt:
+        return f" --checkpoint={logpath}/checkpoint_last.ckpt"
+    else:
+        return f" --checkpoint={logpath}/checkpoint_best.ckpt"
+
+
+def get_arg_topk():
     if "cifar10" in args.job:
         return " --top_k_attrib=50"
     elif "celeba" in args.job:
@@ -57,6 +74,9 @@ def get_topk_arg():
         return " --top_k_attrib=100"
     else:
         raise NotImplementedError
+
+
+###############################################################################
 
 
 # Execute args
@@ -72,10 +92,7 @@ for instruct in args.what:
     # 1st generation
     if instruct == "g1":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
-        if args.use_last_ckpt:
-            call += f" --checkpoint={logpath_pre}/checkpoint_last.ckpt"
-        else:
-            call += f" --checkpoint={logpath_pre}/checkpoint_best.ckpt"
+        call += get_arg_checkpoint("pre")
         call += f" --fn_out={logpath_pre}/samples.pt"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
@@ -83,13 +100,10 @@ for instruct in args.what:
     # Attribution
     if instruct == "a":
         call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute --method={args.attrib}"
-        if args.use_last_ckpt:
-            call += f" --checkpoint={logpath_pre}/checkpoint_last.ckpt"
-        else:
-            call += f" --checkpoint={logpath_pre}/checkpoint_best.ckpt"
+        call += get_arg_checkpoint("pre")
         call += f" --fn_samples={logpath_pre}/samples.pt"
         call += f" --fn_out={logpath_pre}/attrib/{args.attrib}_indices.pt"
-        call += get_topk_arg()
+        call += get_arg_topk()
         os.makedirs(os.path.join(logpath_pre, "attrib"), exist_ok=True)
         os.system("rm -rf pointer_to/logs/attribute")
         execute(call)
@@ -105,10 +119,7 @@ for instruct in args.what:
     # 2nd generation
     if instruct == "g2":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
-        if args.use_last_ckpt:
-            call += f" --checkpoint={logpath_post}/checkpoint_last.ckpt"
-        else:
-            call += f" --checkpoint={logpath_post}/checkpoint_best.ckpt"
+        call += get_arg_checkpoint("post")
         call += f" --fn_out={logpath_post}/samples.pt"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
@@ -118,6 +129,6 @@ for instruct in args.what:
         call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
         call += f" --fn_pre={logpath_pre}/samples.pt"
         call += f" --fn_post={logpath_post}/samples.pt"
-        call += get_topk_arg()
+        call += get_arg_topk()
         os.system("rm -rf pointer_to/logs/evaluate")
         execute(call)
