@@ -1,0 +1,11 @@
+# Results
+
+Cell format is (see evaluation script for details):
+* First row = Similarity
+* Second row = p-val (threshold we should aim: p<0.01)
+* Third row = Ref p-vals (threshold we should aim: p>0.1)
+
+| Who ran it    | Method                | CIFAR-10 (32x32)       | CelebA (64x64)        | COCO (128x128)           |
+| :---          | :---                  | :----:                 | :----:                | :----:                   |
+| joan          | Random                | <pre> 0.969 +- 0.007 / 0.973 +- 0.002 <br> 0.090764 <br> 0.000000 / 0.000000 </pre> | <pre> 0.938 +- 0.008 / 0.934 +- 0.004 <br> 0.767193 <br> 0.000000 / 0.000000 </pre> | <pre> <br> <br> </pre> |
+| ...           | ...                   | <pre> <br> <br> </pre> | <pre> <br> <br> </pre> | <pre> <br> <br> </pre> |

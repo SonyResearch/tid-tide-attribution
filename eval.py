@@ -1,8 +1,9 @@
 import sys, os, argparse
 import torch, lightning
+from einops import rearrange
+from scipy import stats
 
 # import open_clip, torchvision
-from einops import rearrange
 
 from utils import print_utils
 
@@ -98,6 +99,8 @@ for i in range(len(idx_pre)):
 
 fabric.print()
 fabric.print("Results")
+fabric.print("  " + args.fn_pre)
+fabric.print("  " + args.fn_post)
 fabric.print("=" * 100)
 
 # Normalize
@@ -116,6 +119,25 @@ mu2 = sim2.mean()
 ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
 ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
 fabric.print(f"Similarity = {mu1:.3f} +- {ci1:.3f} / {mu2:.3f} +- {ci2:.3f}")
+
+# p-value - 1 vs 2
+res = stats.mannwhitneyu(sim1.cpu().numpy(), sim2.cpu().numpy(), alternative="less")
+fabric.print(
+    f"p-value A vs B (A is stochastichally less than B; lower is better) = {res.pvalue:.6f}"
+)
+
+# p-value - 1 vs seed
+simref = torch.matmul(x1, x1.T)
+simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
+res1 = stats.mannwhitneyu(
+    sim1.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
+)
+res2 = stats.mannwhitneyu(
+    sim2.cpu().numpy(), simref.cpu().numpy(), alternative="two-sided"
+)
+fabric.print(
+    f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.6f} / {res2.pvalue:.6f}"
+)
 
 # Done
 fabric.print("=" * 100)
