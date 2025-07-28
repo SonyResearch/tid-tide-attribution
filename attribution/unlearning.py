@@ -31,10 +31,10 @@ class Attributor(object):
         batch_size=20,
         loss_batch_size=400,
         loss_time_samples=20,
-        unlearn_lr=0.0005,
-        unlearn_steps=20,
-        unlearn_batch_size=100,
-        unlearn_grad_accum_steps=10,
+        unlearn_lr=0.001,
+        unlearn_steps=50,
+        unlearn_batch_size=1,
+        unlearn_grad_accum_steps=1,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -49,20 +49,18 @@ class Attributor(object):
         self.unlearn_batch_size = unlearn_batch_size
         self.unlearn_grad_accum_steps = unlearn_grad_accum_steps
 
+
     def run(
         self,
         dl_train,
         samp_gen_attrib_x,
         samp_gen_attrib_y,
+        extra,
         top_k_attrib,
     ):
-        ds_train = dl_train.dataset
 
-        # top_k_attrib = self.conf.attribution.top_k_attrib
-        top_k_attrib = top_k_attrib * len(samp_gen_attrib_x)
-
-        model_copy = copy.deepcopy(
-            self.model
+        self.model_copy = copy.deepcopy(
+            self.model.module
         )  # need this bcoz the model p.grad becomes none while computing fisher
         self.model.to(self.device).eval()
 
@@ -77,17 +75,17 @@ class Attributor(object):
                 "Computing the fisher information matrix for all samples in training set before unlearning"
             )
             # collect fisher information
-            fisher_matrix = estimate_fisher(
+            self.fisher_matrix = estimate_fisher(
                 self.model, dl_train, self.conf.model.loss, num_epochs=5
             )
 
             # save fisher information
-            torch.save(fisher_matrix, fisher_path)
+            torch.save(self.fisher_matrix, fisher_path)
         else:
             self.fabric.print(
                 "Loading the fisher information matrix from ", fisher_path
             )
-            fisher_matrix = torch.load(
+            self.fisher_matrix = torch.load(
                 fisher_path, map_location=self.device, weights_only=True
             )
 
@@ -97,14 +95,14 @@ class Attributor(object):
 
         # Computing loss for the training set before Unlearning
         initial_loss_path = os.path.join(
-            self.method_path, "unlearning_initial-loss-1.npy"
+            self.method_path, "unlearning_initial-loss.npy"
         )
         if not os.path.exists(initial_loss_path):
             self.fabric.print(
                 "Computing loss for all samples in training set before unlearning"
             )
-            with torch.no_grad():
-                initial_training_loss = collect_loss(
+            with torch.inference_mode():
+                self.initial_training_loss = collect_loss(
                     self.model,
                     dl_train,
                     self.conf.model,
@@ -114,69 +112,93 @@ class Attributor(object):
                     init_random_seed=0,
                     device=self.device,
                 )
-            np.save(initial_loss_path, initial_training_loss)
+            np.save(initial_loss_path, self.initial_training_loss)
         else:
             self.fabric.print(
                 "Loading loss already computed for all samples in training set before unlearning"
             )
-            initial_training_loss = np.load(initial_loss_path)
+            self.initial_training_loss = np.load(initial_loss_path)
 
         ds_gen_n = GenDataset(
             samp_gen_attrib_x, samp_gen_attrib_y
         )  # Note now images are normalized as after the data loader
-        # ds_gen_m = GenDataset(samp_gen_ref_x, samp_gen_ref_y)
-        ds_gen = torch.utils.data.ConcatDataset(
-            [ds_gen_n, ds_gen_m]
-        )  # TODO: Dipam, why?
-        dl_gen = torch.utils.data.DataLoader(ds_gen, batch_size=20, shuffle=False)
+        dl_gen = torch.utils.data.DataLoader(ds_gen_n, batch_size=20, shuffle=False)
 
         initial_loss_gen_path = os.path.join(
-            self.method_path, "unlearning_initial-loss-gen-samples-1.npy"
+            self.method_path, "unlearning_initial-loss-gen-samples.npy"
         )
         if not os.path.exists(initial_loss_gen_path):
             self.fabric.print(
-                "Computing loss for generated samples from attrib set and ref set before unlearning"
+                "Computing loss for generated samples from attrib set before unlearning"
             )
-            with torch.no_grad():
-                initial_gen_loss = collect_loss(
+            with torch.inference_mode():
+                self.initial_gen_loss = collect_loss(
                     self.model,
                     dl_gen,
                     self.conf.model,
-                    batch_size=400,
+                    batch_size=self.loss_batch_size,
                     time_samples=self.loss_time_samples,
                     avg_timesteps=True,
                     init_random_seed=0,
                     device=self.device,
                 )
-            np.save(initial_loss_gen_path, initial_gen_loss)
+            np.save(initial_loss_gen_path, self.initial_gen_loss)
         else:
             self.fabric.print(
-                "Loading loss already computed for generated samples from attrib set and ref set before unlearning"
+                "Loading loss already computed for generated samples from attrib set before unlearning"
             )
-            initial_gen_loss = np.load(initial_loss_gen_path)
+            self.initial_gen_loss = np.load(initial_loss_gen_path)
 
         ###############################################################################
         # Performing Unlearning step - updating the full model
         ###############################################################################
 
-        self.model = model_copy.to(self.device)  # restoring the initial model
+        self.model = self.model_copy.to(self.device)  # restoring the initial model
+        attrib_idx = []
+        for idx, (sample_x, sample_y) in enumerate(zip(samp_gen_attrib_x, samp_gen_attrib_y)):
+            print(idx, sample_x.shape, sample_y.shape)
+            att = self.run_attrib_per_sample(idx, sample_x, sample_y, dl_gen, dl_train, top_k_attrib)
+            attrib_idx.append(att)
+        
+        attrib_idx = torch.stack(attrib_idx)
+        print(attrib_idx.shape)
+        return attrib_idx
+
+
+    def run_attrib_per_sample(self,
+        idx,
+        sample_x,
+        sample_y,
+        dl_gen,
+        dl_train,
+        top_k_attrib,
+        save_ckpt=False
+    ):
+
+        ds_train = dl_train.dataset
+        len_dataset = len(ds_train)
+
+        model = copy.deepcopy(
+            self.model
+        )
+        # model = self.model
 
         fn_unlearn = os.path.join(
-            self.method_path, "unlearning_checkpoint-unlearn-1.ckpt"
+            self.method_path, f"unlearning_checkpoint-unlearn-{idx}.ckpt"
         )
         if not os.path.exists(fn_unlearn):
-            for p in self.model.parameters():
+            for p in model.parameters():
                 p.requires_grad_(True)
-            self.model.train()
-            optimizer = torch.optim.SGD(self.model.parameters(), lr=0, weight_decay=0)
+            model.train()
+            optimizer = torch.optim.SGD(model.parameters(), lr=0, weight_decay=0)
             optimizer = self.fabric.setup_optimizers(optimizer)
 
-            print_param_info(self.model)
-            len_dataset = len(ds_train)
-            print("Length of dataset: ", len_dataset)
+            print_param_info(model)
 
             sigma_P_mean, sigma_P_std = self.conf.model.loss.sigma_P
             sigma_data = self.conf.model.loss.sigma_data
+            sample_x = sample_x.repeat(self.unlearn_batch_size, 1, 1, 1)
+            sample_y = sample_y.repeat(self.unlearn_batch_size, 1)
 
             # run unlearning
             print("Running unlearning...")
@@ -192,35 +214,36 @@ class Attributor(object):
 
                     # Sample a random sigma for each image
                     s = torch.randn(
-                        [len(samp_gen_attrib_x), 1, 1, 1],
-                        device=samp_gen_attrib_x.device,
+                        [len(sample_x), 1, 1, 1],
+                        device=sample_x.device,
                         generator=generator,
                     )
                     sigma = (sigma_P_std * s + sigma_P_mean).exp()
                     # noise = sigma * torch.randn_like(x)
                     noise = sigma * torch.randn(
-                        samp_gen_attrib_x.shape,
-                        device=samp_gen_attrib_x.device,
-                        dtype=samp_gen_attrib_x.dtype,
+                        sample_x.shape,
+                        device=sample_x.device,
+                        dtype=sample_x.dtype,
                         generator=generator,
                     )
-                    noisy_x = samp_gen_attrib_x + noise
+                    noisy_x = sample_x + noise
 
-                    xhat = self.model(noisy_x, sigma.view(-1), samp_gen_attrib_y)
+                    xhat = model(noisy_x, sigma.view(-1), sample_y)
                     weight = (sigma**2 + sigma_data**2) / (sigma * sigma_data) ** 2
-                    loss = (weight * (xhat - samp_gen_attrib_x).pow(2)).mean()
+                    loss = (weight * (xhat - sample_x).pow(2)).mean()
                     # loss.backward()
                     self.fabric.backward(loss)
                     torch.nn.utils.clip_grad_norm_(
-                        self.model.parameters(), max_norm=1.0
+                        model.parameters(), max_norm=1.0
                     )
-
+                # print(self.fisher_matrix.keys())
                 with torch.no_grad():
-                    for n, p in self.model.named_parameters():
+                    for n, p in model.named_parameters():
+                        n = "_forward_module.module."+n
                         update_p = (
                             self.unlearn_lr
                             * p.grad.double()
-                            / (fisher_matrix[n] * len_dataset)
+                            / (self.fisher_matrix[n] * len_dataset)
                             / self.unlearn_grad_accum_steps
                         )
                         # torch.nn.utils.clip_grad_norm_(update_p, max_norm=1.0)
@@ -232,30 +255,30 @@ class Attributor(object):
             optimizer.zero_grad()
             print("Unlearning done.")
 
-            state = pytorch_utils.create_state(model=self.model)
-            self.fabric.save(fn_unlearn, state)
+            if save_ckpt:
+                state = pytorch_utils.create_state(model=model)
+                self.fabric.save(fn_unlearn, state)
         else:
             self.fabric.print("Loading unlearned model checkpoint...")
-            state = pytorch_utils.create_state(model=self.model)
+            state = pytorch_utils.create_state(model=model)
             self.fabric.load(fn_unlearn, state)
-            self.model, _, _, _, _, _, _ = pytorch_utils.retrieve_state(state)
+            model, _, _, _, _, _, _ = pytorch_utils.retrieve_state(state)
             self.fabric.print(f"  Loaded {fn_unlearn}")
 
         ###############################################################################
         # Computing loss for all samples in training set after unlearning
         ###############################################################################
 
-        self.model.eval()
+        model.eval()
 
-        # Computing loss for the training set before Unlearning
-        final_loss_path = os.path.join(self.method_path, "unlearning_final-loss-1.npy")
+        final_loss_path = os.path.join(self.method_path, f"unlearning_final-loss-{idx}.npy")
         if not os.path.exists(final_loss_path):
             self.fabric.print(
                 "Computing loss for all samples in training set after unlearning"
             )
-            with torch.no_grad():
+            with torch.inference_mode():
                 final_training_loss = collect_loss(
-                    self.model,
+                    model,
                     dl_train,
                     self.conf.model,
                     batch_size=self.loss_batch_size,
@@ -264,7 +287,8 @@ class Attributor(object):
                     init_random_seed=0,
                     device=self.device,
                 )
-            np.save(final_loss_path, final_training_loss)
+            if save_ckpt:
+                np.save(final_loss_path, final_training_loss)
         else:
             self.fabric.print(
                 "Loading loss already computed for all samples in training set after unlearning"
@@ -272,45 +296,47 @@ class Attributor(object):
             final_training_loss = np.load(final_loss_path)
 
         final_loss_gen_path = os.path.join(
-            self.method_path, "unlearning_final-loss-gen-samples-1.npy"
+            self.method_path, f"unlearning_final-loss-gen-samples-{idx}.npy"
         )
         if not os.path.exists(final_loss_gen_path):
             self.fabric.print(
-                "Computing loss for generated samples from set N and M after unlearning"
+                "Computing loss for generated samples from attrib set after unlearning"
             )
-            with torch.no_grad():
+            with torch.inference_mode():
                 final_gen_loss = collect_loss(
-                    self.model,
+                    model,
                     dl_gen,
                     self.conf.model,
-                    batch_size=400,
+                    batch_size=self.loss_batch_size,
                     time_samples=self.loss_time_samples,
                     avg_timesteps=True,
                     init_random_seed=0,
                     device=self.device,
                 )
-            np.save(final_loss_gen_path, final_gen_loss)
+            if save_ckpt:
+                np.save(final_loss_gen_path, final_gen_loss)
         else:
             self.fabric.print(
-                "Loading loss already computed for generated samples from set N and M after unlearning"
+                "Loading loss already computed for generated samples from attrib set after unlearning"
             )
             final_gen_loss = np.load(final_loss_gen_path)
 
-        train_influence = final_training_loss - initial_training_loss
-        train_len = len(train_influence)
-        print(initial_training_loss)
-        print(train_len)
-        print(final_training_loss)
+        train_influence = final_training_loss - self.initial_training_loss
+        print("Initial Loss: ",self.initial_training_loss)
+        print("Final Loss: ",final_training_loss)
 
         influence_sorted = -np.sort(-train_influence)
         rank_idx = torch.tensor(np.argsort(-train_influence))
-        print("Most influential loss values: ", influence_sorted[:50])
+        print("Most influential loss values: ", influence_sorted[:top_k_attrib])
 
         rank_idx = rank_idx[:top_k_attrib]
+        print("Final gen loss: ", final_gen_loss)
+        # print("Final gen loss for sample_x: ", final_gen_loss_x)
 
-        train_influence_gen = final_gen_loss - initial_gen_loss
+
+        train_influence_gen = final_gen_loss - self.initial_gen_loss
         print(
-            "Loss difference of samples from generated sets N and M: ",
+            "Loss difference of samples from generated attrib set: ",
             train_influence_gen,
         )
 
