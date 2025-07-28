@@ -9,6 +9,10 @@ parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--use_last_ckpt", action="store_true")
 args, args_extra = parser.parse_known_args()
 args.what = args.what.split(",")
+for aux in args.what:
+    if aux not in ("t1", "g1", "a", "t2", "g2", "e"):
+        print("ERROR: Unknown instruction " + aux)
+        sys.exit()
 
 # Path check
 logpath_pre = os.path.join("pointer_to/logs/", args.job + "__pre")
