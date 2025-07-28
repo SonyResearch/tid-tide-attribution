@@ -103,13 +103,11 @@ fabric.print("  " + args.fn_pre)
 fabric.print("  " + args.fn_post)
 fabric.print("=" * 100)
 
-# Normalize
+# Similarities
 xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
 xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
 xy1 = torch.nn.functional.normalize(xy1, dim=-1)
 xy2 = torch.nn.functional.normalize(xy2, dim=-1)
-
-# Similarities
 x1, y1 = xy1[:k], xy1[k:]
 x2, y2 = xy2[:k], xy2[k:]
 sim1 = (x1 * x2).sum(-1)
@@ -119,25 +117,40 @@ mu2 = sim2.mean()
 ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
 ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
 fabric.print(f"Similarity = {mu1:.3f} +- {ci1:.3f} / {mu2:.3f} +- {ci2:.3f}")
+ratio = mu1 / (mu2 + 1e-6)
+fabric.print(f"Similarity ratio = {ratio:.3f}")
 
-# p-value - 1 vs 2
-res = stats.mannwhitneyu(sim1.cpu().numpy(), sim2.cpu().numpy(), alternative="less")
-fabric.print(
-    f"p-value A vs B (A is stochastichally less than B; lower is better) = {res.pvalue:.6f}"
-)
+# # p-value - 1 vs 2
+# res = stats.mannwhitneyu(sim1.cpu().numpy(), sim2.cpu().numpy(), alternative="less")
+# fabric.print(
+#     f"p-value A vs B (A is stochastichally less than B; lower is better) = {res.pvalue:.6f}"
+# )
 
 # p-value - 1 vs seed
-simref = torch.matmul(x1, x1.T)
+simref = torch.matmul(xy1, xy1.T)
 simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
 res1 = stats.mannwhitneyu(
     sim1.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
 )
 res2 = stats.mannwhitneyu(
-    sim2.cpu().numpy(), simref.cpu().numpy(), alternative="two-sided"
+    sim2.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
 )
 fabric.print(
-    f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.6f} / {res2.pvalue:.6f}"
+    f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.1e} / {res2.pvalue:.1e}"
 )
+
+# MSE
+xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
+xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
+x1, y1 = xy1[:k], xy1[k:]
+x2, y2 = xy2[:k], xy2[k:]
+mse1 = (x1 - x2).pow(2).mean(-1)
+mse2 = (x1 - x2).pow(2).mean(-1)
+mu1 = mse1.mean()
+mu2 = mse2.mean()
+ci1 = 1.96 * mse1.std() / (len(mse1) ** 0.5)
+ci2 = 1.96 * mse2.std() / (len(mse2) ** 0.5)
+fabric.print(f"MSE = {mu1:.1e} +- {ci1:.1e} / {mu2:.1e} +- {ci2:.1e}")
 
 # Done
 fabric.print("=" * 100)
