@@ -26,6 +26,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         ds_train = dl_train.dataset
-        vals = torch.rand(len(samp_gen_attrib_x), len(ds_train))
-        ids = torch.argsort(vals, dim=-1, descending=True)
+        with torch.inference_mode():
+            vals = torch.rand(len(samp_gen_attrib_x), len(ds_train))
+            ids = torch.argsort(vals, dim=-1, descending=True)
         return ids[:, :top_k_attrib]

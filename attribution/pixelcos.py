@@ -32,25 +32,26 @@ class Attributor(object):
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
-        xgen = rearrange(samp_gen_attrib_x, "b c h w -> b (c h w)")
-        xgen = torch.nn.functional.normalize(xgen, dim=-1)
-        sim = None
+        with torch.inference_mode():
+            xgen = rearrange(samp_gen_attrib_x, "b c h w -> b (c h w)")
+            xgen = torch.nn.functional.normalize(xgen, dim=-1)
+            sim = None
 
-        for batch in progbar(dl_train):
-            if len(batch) == 2:
-                idx, x = batch
-                y = None
-            elif len(batch) >= 3:
-                idx, x, y = batch[:3]
-            else:
-                raise NotImplementedError
-            x = rearrange(x, "b c h w -> b (c h w)")
-            x = torch.nn.functional.normalize(x, dim=-1)
-            s = torch.matmul(xgen, x.T)
-            if sim is None:
-                sim = s.cpu()
-            else:
-                sim = torch.cat([sim, s.cpu()], dim=1)
+            for batch in progbar(dl_train):
+                if len(batch) == 2:
+                    idx, x = batch
+                    y = None
+                elif len(batch) >= 3:
+                    idx, x, y = batch[:3]
+                else:
+                    raise NotImplementedError
+                x = rearrange(x, "b c h w -> b (c h w)")
+                x = torch.nn.functional.normalize(x, dim=-1)
+                s = torch.matmul(xgen, x.T)
+                if sim is None:
+                    sim = s.cpu()
+                else:
+                    sim = torch.cat([sim, s.cpu()], dim=1)
 
-        ids = torch.argsort(sim, dim=-1, descending=True)
+            ids = torch.argsort(sim, dim=-1, descending=True)
         return ids[:, :top_k_attrib]
