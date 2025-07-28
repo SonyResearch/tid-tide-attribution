@@ -75,11 +75,11 @@ def get_arg_checkpoint(preorpost):
 
 def get_arg_topk():
     if "cifar10" in args.job:
-        return " --top_k_attrib=50"
-    elif "celeba" in args.job:
-        return " --top_k_attrib=150"
-    elif "coco" in args.job:
         return " --top_k_attrib=100"
+    elif "celeba" in args.job:
+        return " --top_k_attrib=300"
+    elif "coco" in args.job:
+        return " --top_k_attrib=200"
     else:
         raise NotImplementedError
 
