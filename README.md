@@ -46,14 +46,14 @@ python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc -
 
 To run the full pipeline, do:
 ```bash
-python run_all.py --what=t1,g1,a,t2,g2,e --job=cifar10-o_dit_edm --attrib=random
+python run_all.py --what=tpre,gpre,a,tpost,gpost,e --job=cifar10-o_dit_edm --attrib=random
 ```
 where:
-* `t1` means training of the first model
-* `g1` means generation for the first model
+* `tpre` means training of the first model
+* `gpre` means generation for the first model
 * `a` means compute attribution
-* `t2` means training of the second model
-* `g2` means generation for the second model
+* `tpost` means training of the second model
+* `gpost` means generation for the second model
 * `e` means evaluation
 
 ## Train

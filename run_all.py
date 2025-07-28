@@ -9,24 +9,28 @@ parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--use_last_ckpt", action="store_true")
 args, args_extra = parser.parse_known_args()
 args.what = args.what.split(",")
-for aux in args.what:
-    if aux not in ("t1", "g1", "a", "t2", "g2", "e"):
+for i, aux in enumerate(args.what):
+    if aux not in ("tpre", "gpre", "a", "tpost", "gpost", "e"):
         print("ERROR: Unknown instruction " + aux)
         sys.exit()
+    if aux == "tpre" and i > 0:
+        input("Are you sure you want to train pre? ")
+    elif aux == "gpre" and i > 1:
+        input("Are you sure you want to generate pre? ")
 
 # Path check
 logpath_pre = os.path.join("pointer_to/logs/", args.job + "__pre")
 logpath_post = os.path.join("pointer_to/logs/", args.job + "__post-" + args.attrib)
 remove_pre = False
 remove_post = False
-if "t1" in args.what and os.path.exists(logpath_pre):
+if "tpre" in args.what and os.path.exists(logpath_pre):
     remove_pre = True
-if "t2" in args.what and os.path.exists(logpath_post):
+if "tpost" in args.what and os.path.exists(logpath_post):
     remove_post = True
 if remove_pre or remove_post:
     print("Hey!\nWill remove data in:")
     if remove_pre:
-        print(f"  {logpath_pre}")
+        print(f"  {logpath_pre}  -->  tpre!")
     if remove_post:
         print(f"  {logpath_post}")
     ans = input("Continue? [y/N] ")
@@ -87,14 +91,14 @@ def get_arg_topk():
 for instruct in args.what:
 
     # Train 1st model
-    if instruct == "t1":
+    if instruct == "tpre":
         call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__pre --conf=configs/{args.job}.yaml"
         if "coco" in args.job:
             call += " --ngpus=2"
         execute(call)
 
     # 1st generation
-    if instruct == "g1":
+    if instruct == "gpre":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("pre")
         call += f" --fn_out={logpath_pre}/samples.pt"
@@ -113,7 +117,7 @@ for instruct in args.what:
         execute(call)
 
     # Train 2nd model
-    if instruct == "t2":
+    if instruct == "tpost":
         call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib} --conf=configs/{args.job}.yaml"
         if "coco" in args.job:
             call += " --ngpus=2"
@@ -121,7 +125,7 @@ for instruct in args.what:
         execute(call)
 
     # 2nd generation
-    if instruct == "g2":
+    if instruct == "gpost":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("post")
         call += f" --fn_out={logpath_post}/samples.pt"
