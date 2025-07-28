@@ -140,12 +140,18 @@ with torch.inference_mode():
     all_x = []
     all_xgen = []
     all_y = []
+    all_extra = {
+        "t_steps": [],
+        "expect1": [],
+        "noised2": [],
+    }  # Include all the keywords we want to export
+    #    they should be (at least) tensors of ndim=2, first dim being the batch one
     fabric.barrier()
     # Loop data
     for batch in progbar(dl_samples, desc="Batches"):
         idx, x, y = batch
         # Generate
-        xgen = model.generate(
+        xgen, extra = model.generate(
             y=y,
             rng=pytorch_utils.StackedRandomGenerator(seeds=idx, device=x.device),
             num_samples=1,
@@ -158,16 +164,21 @@ with torch.inference_mode():
             S_min=sampler_pars.S_min,
             S_max=sampler_pars.S_max,
             S_noise=sampler_pars.S_noise,
+            return_extra=True,
         )
         # Append
         all_idx.append(idx.cpu())
         all_x.append(x.cpu())
         all_xgen.append(xgen.cpu())
         all_y.append(y.cpu())
+        for key in all_extra.keys():
+            all_extra[key].append(extra[key].cpu())
     all_idx = torch.cat(all_idx, dim=0)
     all_x = torch.cat(all_x, dim=0)
     all_xgen = torch.cat(all_xgen, dim=0)
     all_y = torch.cat(all_y, dim=0)
+    for key in all_extra.keys():
+        all_extra[key] = torch.cat(all_extra[key], dim=0)
     # Gather
     fabric.print("Gather...")
     fabric.barrier()
@@ -175,11 +186,13 @@ with torch.inference_mode():
     all_x = pytorch_utils.gather_and_cat(fabric, all_x)
     all_xgen = pytorch_utils.gather_and_cat(fabric, all_xgen)
     all_y = pytorch_utils.gather_and_cat(fabric, all_y)
+    for key in all_extra.keys():
+        all_extra[key] = pytorch_utils.gather_and_cat(fabric, all_extra[key])
     # Save
     fabric.print("Save...")
     if fabric.is_global_zero:
         # pt
-        torch.save([all_idx, all_x, all_y, all_xgen], args.fn_out)
+        torch.save([all_idx, all_x, all_y, all_xgen, all_extra], args.fn_out)
         # png
         fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
         n = args.num_viz**2

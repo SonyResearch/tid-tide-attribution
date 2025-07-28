@@ -61,7 +61,7 @@ fabric.barrier()
 ###############################################################################
 
 fabric.print("Load generated data...")
-idx, x, y, xgen = torch.load(
+idx, x, y, xgen, extra = torch.load(
     args.fn_samples, weights_only=True, map_location=fabric.device
 )
 fabric.print(f"  {xgen.size()}")
@@ -125,7 +125,16 @@ attrib = attrib_module.Attributor(
 fabric.print("Run attribution...")
 x_attrib = xgen[: args.num_attrib]
 y_attrib = y[: args.num_attrib]
-top_attribute_indices = attrib.run(dl_train, x_attrib, y_attrib, args.top_k_attrib)
+e_attrib = {}
+for key in extra.keys():
+    e_attrib[key] = extra[key][: args.num_attrib]
+top_attribute_indices = attrib.run(
+    dl_train,
+    x_attrib,
+    y_attrib,
+    e_attrib,
+    args.top_k_attrib,
+)
 top_attribute_indices = top_attribute_indices.cpu().long()
 
 ###############################################################################

@@ -266,7 +266,9 @@ class Model(torch.nn.Module):
                     )
         if return_extra:
             extra = {
-                "t_steps": t_steps[:-1].cpu(),
+                "t_steps": repeat(
+                    t_steps[:-1].unsqueeze(0), "1 n -> b n", b=len(noised2)
+                ).cpu(),
                 "noised1": torch.stack(noised1, dim=1),
                 "noised2": torch.stack(noised2, dim=1),
                 "expect1": torch.stack(expect1, dim=1),

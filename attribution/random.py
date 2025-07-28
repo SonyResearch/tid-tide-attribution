@@ -23,6 +23,7 @@ class Attributor(object):
         dl_train,
         samp_gen_attrib_x,
         samp_gen_attrib_y,
+        extra,
         top_k_attrib,
     ):
         ds_train = dl_train.dataset
