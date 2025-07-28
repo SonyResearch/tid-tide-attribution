@@ -49,11 +49,11 @@ fabric.launch()
 ###############################################################################
 
 fabric.print("Load generated data...")
-idx_pre, x_pre, y_pre, xgen_pre = torch.load(
+idx_pre, x_pre, y_pre, xgen_pre, extra_pre = torch.load(
     args.fn_pre, weights_only=True, map_location=fabric.device
 )
 fabric.print(f"  {xgen_pre.size()}")
-idx_post, x_post, y_post, xgen_post = torch.load(
+idx_post, x_post, y_post, xgen_post, extra_post = torch.load(
     args.fn_post, weights_only=True, map_location=fabric.device
 )
 fabric.print(f"  {xgen_post.size()}")
@@ -132,11 +132,9 @@ simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
 res1 = stats.mannwhitneyu(
     sim1.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
 )
-res2 = stats.mannwhitneyu(
-    sim2.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
-)
+res2 = stats.mannwhitneyu(sim2.cpu().numpy(), simref.cpu().numpy(), alternative="less")
 fabric.print(
-    f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.1e} / {res2.pvalue:.1e}"
+    f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.6f} / {res2.pvalue:.6f}"
 )
 
 # MSE
