@@ -143,7 +143,7 @@ res2 = stats.mannwhitneyu(sim2.cpu().numpy(), simref.cpu().numpy(), alternative=
 #     f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.6f} / {res2.pvalue:.6f}"
 # )
 geomean = (res1.pvalue * res2.pvalue) ** 0.5
-fabric.print(f"p-balance (0..1; higher better) = {geomean:.6f}")
+fabric.print(f"p-balance (0..1; higher better) = {geomean:.2e}")
 
 # MSE
 xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
