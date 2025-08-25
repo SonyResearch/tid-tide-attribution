@@ -6,6 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tqdm import tqdm
 from torch.func import vmap
+from trak.utils import is_not_buffer
 
 
 # compute loss for a single sample at a time
@@ -97,26 +98,21 @@ def estimate_fisher(model, data_loader, loss_configs, num_epochs=5):
 
 
 
-def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples=20, avg_timesteps=False, init_random_seed=0, device='cuda'):
+def collect_loss(model, data_loader, model_configs, time_samples=20, avg_timesteps=False, init_random_seed=0, device='cuda'):
     """
     Collect EDM loss for each training sample.
     IMPORTANT: Fix batch_size, time_samples, and init_random_seed to retain same random noise for each train point.
     :param model: model
     :param data_loader: data loader
     :param noise_scheduler: noise scheduler
-    :param batch_size: batch size
     :param time_samples: number to uniform subsample the timesteps
     :param avg_timesteps: whether to average over timesteps
     :param random_seed: random seed
     :return: loss for each training sample (shape: [num_train, time_samples] or [num_train])
     """
-    assert batch_size % time_samples == 0
-    small_bs = batch_size // time_samples  # batch_size = time_samples * data_loader.batch_size
-    # print(small_bs)
-    assert data_loader.batch_size == small_bs
 
     step_indices = torch.arange(time_samples, device=device)
-    sigma_max = 10 #model_configs.sampler.sigma_max
+    sigma_max = model_configs.sampler.sigma_max
     sigma_min = model_configs.sampler.sigma_min
     rho = model_configs.sampler.rho
     sigma_data = model_configs.loss.sigma_data
@@ -131,31 +127,32 @@ def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples
 
     losses = []
     batch_id = 0
-    for batch in tqdm(data_loader):
-        if len(batch) == 2:
-            idx, x = batch
-            y = None
-        elif len(batch) >= 3:
-            idx, x, y = batch[:3]
-        else:
-            raise NotImplementedError
-        
-        x = x.to(device)
-        current_bs = x.shape[0]
-        x = x.unsqueeze(1).expand(-1, time_samples, -1, -1, -1).reshape(-1, *x.shape[-3:])
-        # print("Input min/max:", x.min().item(), x.max().item())
+    with torch.inference_mode():
+        for batch in tqdm(data_loader):
+            if len(batch) == 2:
+                idx, x = batch
+                y = None
+            elif len(batch) >= 3:
+                idx, x, y = batch[:3]
+            else:
+                raise NotImplementedError
+            
+            x = x.to(device)
+            current_bs = x.shape[0]
+            x = x.unsqueeze(1).expand(-1, time_samples, -1, -1, -1).reshape(-1, *x.shape[-3:])
+            # print("Input min/max:", x.min().item(), x.max().item())
 
-        y = y.to(device)
-        y = y.unsqueeze(1).expand(-1, time_samples, -1).reshape(-1, *y.shape[-1:])
+            y = y.to(device)
+            y = y.unsqueeze(1).expand(-1, time_samples, -1).reshape(-1, *y.shape[-1:])
 
-        noise_seed = init_random_seed + batch_id
-        generator = torch.Generator(device='cuda')
-        generator.manual_seed(noise_seed)
+            noise_seed = init_random_seed + batch_id
+            generator = torch.Generator(device='cuda')
+            generator.manual_seed(noise_seed)
 
-        with torch.no_grad():
+            # with torch.no_grad():
             # multiple values of sigma for each sample in every batch
-            sigma = timesteps.unsqueeze(0).T.repeat(1, small_bs).view(-1)
-            sigma = sigma.reshape(small_bs*time_samples, 1, 1, 1)  
+            sigma = timesteps.unsqueeze(0).T.repeat(1, current_bs).view(-1)
+            sigma = sigma.reshape(current_bs*time_samples, 1, 1, 1)  
             noise = sigma * torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator)
             noisy_x = x+noise
 
@@ -170,10 +167,10 @@ def collect_loss(model, data_loader, model_configs, batch_size=400, time_samples
                 loss = loss.mean(axis=1)
             loss = loss.cpu().numpy()
             # print("Loss values: ",loss)
-        losses.append(loss)
-        # print("Loss nans: ",torch.isnan(xhat).any())
+            losses.append(loss)
+            # print("Loss nans: ",torch.isnan(xhat).any())
 
-        batch_id += 1
+            batch_id += 1
 
     losses = np.concatenate(losses, axis=0)
     return losses
@@ -220,3 +217,28 @@ class GenDataset(torch.utils.data.Dataset):
     def __getitem__(self, idx):
         return idx, self.samples[idx], self.labels[idx]
     
+
+def count_parameters(model):
+    return sum(p.numel() for p in model.parameters()) # if p.requires_grad)
+
+
+
+def vectorize_and_ignore_buffers(g, params_dict=None):
+    """
+    gradients are given as a tuple :code:`(grad_w0, grad_w1, ... grad_wp)` where
+    :code:`p` is the number of weight matrices. each :code:`grad_wi` has shape
+    :code:`[batch_size, ...]` this function flattens :code:`g` to have shape
+    :code:`[batch_size, num_params]`.
+    """
+    # print(g)
+    batch_size = len(g[0])
+    # print("batch size ", batch_size)
+    out = []
+    if params_dict is not None:
+        for b in range(batch_size):
+            out.append(torch.cat([x[b].flatten() for i, x in enumerate(g) if is_not_buffer(i, params_dict)]))
+    else:
+        for b in range(batch_size):
+            out.append(torch.cat([x[b].flatten() for x in g]))
+    return torch.stack(out)
+
