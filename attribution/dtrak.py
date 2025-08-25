@@ -24,8 +24,8 @@ from torch.func import vmap, grad
 conda install nvidia/label/cuda-12.1.0::cuda-toolkit -c nvidia/label/cuda-12.1.0
 conda install -c conda-forge compilers
 export CUDA_HOME=$CONDA_PREFIX
-pip install fast-jl==0.1.3
-pip install traker==0.1.3
+pip install traker
+pip install fast-jl
 '''
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
