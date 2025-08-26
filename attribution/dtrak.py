@@ -1,16 +1,10 @@
 import sys, os, argparse
 import numpy as np
-from omegaconf import OmegaConf
 from tqdm import tqdm
 import torch, lightning, torchinfo, torchvision
-import importlib
-import copy
 import torch.nn.functional as F
-from torchvision.transforms import ToPILImage
 
 sys.path.append(os.getcwd())
-from lib import flexdataset, augment, trainer_module
-from utils import pytorch_utils, print_utils
 from attribution.attrib_utils import (
     print_param_info,
     GenDataset,
@@ -51,10 +45,10 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=8,
+        batch_size=32,  # 8 for COCO
         num_workers=8,
         loss_time_samples=10,
-        proj_dim=4096
+        proj_dim=32768   # faster when using 4096 dims for COCO 
     ):
         self.conf = conf
         self.fabric = fabric
