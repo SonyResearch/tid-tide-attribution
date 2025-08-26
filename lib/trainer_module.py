@@ -186,6 +186,8 @@ class Trainer(object):
         else:
             raise NotImplementedError
         a = None
+        if not training:
+            idx = None
         # Augmentations
         if training:
             if self.augment is not None and self.augment.prob > 0:
@@ -193,7 +195,7 @@ class Trainer(object):
                     x, a = self.augment(x)
                 x, a = x.clone(), a.clone()
         # Loss
-        loss, logdict_iter = model.loss(x, y=y, a=a)
+        loss, logdict_iter = model.loss(x, y=y, a=a, idx=idx)
         # Backward
         if training:
             self.optim.zero_grad(set_to_none=True)
