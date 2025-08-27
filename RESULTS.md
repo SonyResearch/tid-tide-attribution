@@ -29,5 +29,5 @@ Results with K = 200 (CIFAR), 600 (CelebA), and 400 (COCO).
 | dipam          | CLIP                | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
 | dipam          | Unlearning                | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
 | dipam          | DTRAK                | <pre>  <br>  <br>  <br>  </pre> | <pre> 0.964 +- 0.005 / 0.966 +- 0.004 <br> 0.002 +- 0.007 <br> 3.31e-99 <br> 2.33e-02 +- 3.24e-03 / 2.04e-02 +- 1.83e-03 </pre> | <pre>  <br>  <br>  <br>  </pre> |
-| dipam          | Classifier (ours)         | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
+| dipam          | Classifier (ours)         | <pre> 0.952 +- 0.009 / 0.968 +- 0.002 <br> 0.016 +- 0.010 <br> 4.17e-34 <br> 2.22e-02 +- 4.43e-03 / 1.57e-02 +- 1.03e-03 </pre> | <pre> 0.954 +- 0.007 / 0.959 +- 0.004 <br> 0.006 +- 0.009 <br> 5.59e-99 <br> 3.04e-02 +- 4.43e-03 / 2.66e-02 +- 2.31e-03 </pre> | <pre>  <br>  <br>  <br>  </pre> |
 
