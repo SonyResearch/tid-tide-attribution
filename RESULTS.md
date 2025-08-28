@@ -25,9 +25,9 @@ Results with K = 100 (CIFAR), 300 (CelebA), and 200 (COCO).
 Results with K = 200 (CIFAR), 600 (CelebA), and 400 (COCO).
 | Who ran it    | Method                | CIFAR-10 (32x32)       | CelebA (64x64)        | COCO (128x128)           |
 | :---          | :---                  | :----:                 | :----:                | :----:                   |
-| dipam          | Random                | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
-| dipam          | CLIP                | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
+| dipam          | Random                | <pre> 0.965 +- 0.007 / 0.968 +- 0.002 <br> 0.003 +- 0.008 <br> 4.15e-34 <br> 1.81e-02 +- 4.74e-03 / 1.65e-02 +- 1.28e-03 </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
+| dipam          | CLIP                | <pre> 0.959 +- 0.006 / 0.963 +- 0.002 <br> 0.004 +- 0.007 <br> 4.13e-34 <br> 1.99e-02 +- 3.57e-03 / 1.95e-02 +- 1.48e-03 </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
 | dipam          | Unlearning                | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> | <pre>  <br>  <br>  <br>  </pre> |
-| dipam          | DTRAK                | <pre>  <br>  <br>  <br>  </pre> | <pre> 0.964 +- 0.005 / 0.966 +- 0.004 <br> 0.002 +- 0.007 <br> 3.31e-99 <br> 2.33e-02 +- 3.24e-03 / 2.04e-02 +- 1.83e-03 </pre> | <pre> 0.835 +- 0.014 / 0.864 +- 0.006 <br> 0.030 +- 0.016 <br> 1.50e-66 <br> 1.17e-01 +- 1.02e-02 / 9.83e-02 +- 4.54e-03 </pre> |
+| dipam          | DTRAK                | <pre> 0.948 +- 0.008 / 0.959 +- 0.002 <br> 0.012 +- 0.008 <br> 4.14e-34 <br> 2.84e-02 +- 5.28e-03 / 2.12e-02 +- 1.69e-03 </pre> | <pre> 0.964 +- 0.005 / 0.966 +- 0.004 <br> 0.002 +- 0.007 <br> 3.31e-99 <br> 2.33e-02 +- 3.24e-03 / 2.04e-02 +- 1.83e-03 </pre> | <pre> 0.835 +- 0.014 / 0.864 +- 0.006 <br> 0.030 +- 0.016 <br> 1.50e-66 <br> 1.17e-01 +- 1.02e-02 / 9.83e-02 +- 4.54e-03 </pre> |
 | dipam          | Classifier (ours)         | <pre> 0.952 +- 0.009 / 0.968 +- 0.002 <br> 0.016 +- 0.010 <br> 4.17e-34 <br> 2.22e-02 +- 4.43e-03 / 1.57e-02 +- 1.03e-03 </pre> | <pre> 0.954 +- 0.007 / 0.959 +- 0.004 <br> 0.006 +- 0.009 <br> 5.59e-99 <br> 3.04e-02 +- 4.43e-03 / 2.66e-02 +- 2.31e-03 </pre> | <pre>  <br>  <br>  <br>  </pre> |
 
