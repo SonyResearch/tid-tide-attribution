@@ -1,7 +1,5 @@
 # Results
 
-Results with K = 100 (CIFAR), 300 (CelebA), and 200 (COCO).
-
 Cell format is (see evaluation script for details):
 * First row = Similarities (lower/stable better)
 * Second row = Similarity ratio (lower better)
