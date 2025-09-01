@@ -1,10 +1,11 @@
 # Results
 
 Cell format is (see evaluation script for details):
-* First row = Similarities (lower/stable better)
-* Second row = Similarity ratio (lower better)
-* Third row = Ref p-vals (higher/higher better)
-* Fourth row = MSE (higher/higher better)
+* First row = Similarities - (lower/stable better)
+* Second row = Similarity ratio - (lower better)
+* Third row = Ref p-vals - (higher/higher better)
+* Fourth row = MSE - (higher/higher better)
+* Fifth row = Hit ratio when Pixel Cosine Similarities < T (number of samples with significant changes) - (higher/lower better)
 
 Results with K = 100 (CIFAR), 300 (CelebA), and 200 (COCO).
 
