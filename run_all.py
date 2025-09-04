@@ -6,6 +6,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
+parser.add_argument("--top_k_attrib", type=int, default=1, required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
 args, args_extra = parser.parse_known_args()
 args.what = args.what.split(",")
@@ -18,9 +19,16 @@ for i, aux in enumerate(args.what):
     elif aux == "gpre" and i > 1:
         input("Are you sure you want to generate pre? ")
 
+if "cifar10" in args.job:
+    args.top_k_attrib = 100 * args.top_k_attrib
+elif "celeba" in args.job:
+    args.top_k_attrib = 300 * args.top_k_attrib
+elif "coco" in args.job:
+    args.top_k_attrib = 200 * args.top_k_attrib
+
 # Path check
 logpath_pre = os.path.join("pointer_to/logs/", args.job + "__pre")
-logpath_post = os.path.join("pointer_to/logs/", args.job + "__post-" + args.attrib)
+logpath_post = os.path.join("pointer_to/logs/", args.job + "__post-" + args.attrib + "_top" + str(args.top_k_attrib))
 remove_pre = False
 remove_post = False
 if "tpre" in args.what and os.path.exists(logpath_pre):
@@ -75,11 +83,11 @@ def get_arg_checkpoint(preorpost):
 
 def get_arg_topk():
     if "cifar10" in args.job:
-        return " --top_k_attrib=100"
+        return f" --top_k_attrib={args.top_k_attrib}"
     elif "celeba" in args.job:
-        return " --top_k_attrib=300"
+        return f" --top_k_attrib={args.top_k_attrib}"
     elif "coco" in args.job:
-        return " --top_k_attrib=200"
+        return f" --top_k_attrib={args.top_k_attrib}"
     else:
         raise NotImplementedError
 
@@ -110,7 +118,7 @@ for instruct in args.what:
         call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute --method={args.attrib}"
         call += get_arg_checkpoint("pre")
         call += f" --fn_samples={logpath_pre}/samples.pt"
-        call += f" --fn_out={logpath_pre}/attrib/{args.attrib}_indices.pt"
+        call += f" --fn_out={logpath_pre}/attrib/{args.attrib}_indices_top{args.top_k_attrib}.pt"
         call += get_arg_topk()
         os.makedirs(os.path.join(logpath_pre, "attrib"), exist_ok=True)
         os.system("rm -rf pointer_to/logs/attribute")
@@ -118,16 +126,17 @@ for instruct in args.what:
 
     # Train 2nd model
     if instruct == "tpost":
-        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib} --conf=configs/{args.job}.yaml"
+        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib}_top{args.top_k_attrib} --conf=configs/{args.job}.yaml"
         if "coco" in args.job:
             call += " --ngpus=2"
-        call += f" data.remove_selected_datapoints={logpath_pre}/attrib/{args.attrib}_indices.pt"
+        call += f" data.remove_selected_datapoints={logpath_pre}/attrib/{args.attrib}_indices_top{args.top_k_attrib}.pt"
         execute(call)
 
     # 2nd generation
     if instruct == "gpost":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("post")
+        call += f" --pre_seeds={logpath_pre}/samples.pt"
         call += f" --fn_out={logpath_post}/samples.pt"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
@@ -137,6 +146,5 @@ for instruct in args.what:
         call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
         call += f" --fn_pre={logpath_pre}/samples.pt"
         call += f" --fn_post={logpath_post}/samples.pt"
-        call += get_arg_topk()
         os.system("rm -rf pointer_to/logs/evaluate")
         execute(call)
