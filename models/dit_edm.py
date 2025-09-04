@@ -141,7 +141,7 @@ class Model(torch.nn.Module):
 
     ######################################################################
 
-    def loss(self, x, y=None, a=None, rng=None):
+    def loss(self, x, y=None, a=None, idx=None, rng=None):
         # Noise
         if rng is None:
             s = torch.randn([len(x), 1, 1, 1], device=x.device)
