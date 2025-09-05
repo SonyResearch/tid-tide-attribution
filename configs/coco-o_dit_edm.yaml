@@ -75,14 +75,14 @@ model:
 training:
   ema: 0.9996             # set to null for no EMA
   batch_size: 128         # per GPU
-  num_epochs: 200
+  num_epochs: 250
   num_updates_train: 1000
   num_updates_valid: null
   optim:
     name: "adamw_0.9_0.99"
     lr: 1e-4
     wd: 0.05
-    sched: "warmctt_10"
+    sched: "wsd_10_20"
     min_lr: null          # only used when sched is plateau_xxx
   monitor:
     quantity: "l_main"
