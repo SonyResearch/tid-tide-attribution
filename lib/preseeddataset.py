@@ -1,6 +1,7 @@
 import torch
 
-class PreSeedDataset(torch.utils.data.Dataset):
+
+class Dataset(torch.utils.data.Dataset):
     def __init__(self, seeds, samples, labels):
         self.seeds = seeds
         self.samples = samples

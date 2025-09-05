@@ -63,11 +63,14 @@ for i in range(len(idx_pre)):
         y_pre[i] - y_post[i]
     ).abs().sum() < 1e-4, "ERROR: sample conditions do not match"
 
+# Just for informative purposes
 fn = os.path.splitext(args.fn_pre)[0] + "_cross_seed_sim.pt"
 cross_seed_sim, sim_max, sim_mean, sim_std = torch.load(
     fn, weights_only=True, map_location=fabric.device
 )
-fabric.print(f"Cross seed sim max: {sim_max}, mean: {sim_mean}, std: {sim_std}")
+fabric.print(
+    f"  Cross seed sim: max={sim_max:.2f}, mean={sim_mean:.2f}, std={sim_std:.2f}"
+)
 
 ###############################################################################
 # Load CLIP model
@@ -118,53 +121,22 @@ x1, y1 = xy1[:k], xy1[k:]
 x2, y2 = xy2[:k], xy2[k:]
 sim1 = (x1 * x2).sum(-1)
 sim2 = (y1 * y2).sum(-1)
-simref = torch.matmul(xy1, xy1.T)
-simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
+# simref = torch.matmul(xy1, xy1.T)
+# simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
 mu1 = sim1.mean()
 mu2 = sim2.mean()
 ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
 ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
-fabric.print(f"Similarity = {mu1:.3f} +- {ci1:.3f} / {mu2:.3f} +- {ci2:.3f}")
-fabric.print(f"             (ref similarity = {simref.mean():.3f})")
+fabric.print("Average similarity:")
+fabric.print(f"  Target seeds  = {mu1:.3f}+-{ci1:.3f}")
+fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
 
-# Similarity delta
-# rsim1 = sim1 / (1 - simref.mean())
-# rsim2 = sim2 / (1 - simref.mean())
-# delta = rsim2.mean() - rsim1.mean()
-# ci = 1.96 * (rsim1.var() / len(rsim1) + rsim2.var() / len(rsim2) + 1e-10).sqrt()
-# fabric.print(f"Delta ratio (0..1; higher better) = {delta:.3f} +- {ci:.3f}")
+# Similarity lift
+lift = mu1 - mu2
+lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
+fabric.print(f"Similarity lift = {lift:.3f}+-{lift_ci:.3f}")
 
-# # p-value - 1 vs 2
-# res = stats.mannwhitneyu(sim1.cpu().numpy(), sim2.cpu().numpy(), alternative="less")
-# fabric.print(
-#     f"p-value A vs B (A is stochastichally less than B; lower is better) = {res.pvalue:.6f}"
-# )
-
-# p-value - 1 vs seed
-# res1 = stats.mannwhitneyu(
-#     sim1.cpu().numpy(), simref.cpu().numpy(), alternative="greater"
-# )
-# res2 = stats.mannwhitneyu(sim2.cpu().numpy(), simref.cpu().numpy(), alternative="less")
-# # fabric.print(
-# #     f"p-value A/B vs R (A/B are stochastically similar to R; higher is better) = {res1.pvalue:.6f} / {res2.pvalue:.6f}"
-# # )
-# geomean = (res1.pvalue * res2.pvalue) ** 0.5
-# fabric.print(f"p-balance (0..1; higher better) = {geomean:.2e}")
-
-# MSE
-# xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
-# xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
-# x1, y1 = xy1[:k], xy1[k:]
-# x2, y2 = xy2[:k], xy2[k:]
-# mse1 = (x1 - x2).pow(2).mean(-1)
-# mse2 = (y1 - y2).pow(2).mean(-1)
-# mu1 = mse1.mean()
-# mu2 = mse2.mean()
-# ci1 = 1.96 * mse1.std() / (len(mse1) ** 0.5)
-# ci2 = 1.96 * mse2.std() / (len(mse2) ** 0.5)
-# fabric.print(f"MSE = {mu1:.2e} +- {ci1:.2e} / {mu2:.2e} +- {ci2:.2e}")
-
-# Hit ratio 
+# Hit rate
 # xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
 # xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
 # xy1 = torch.nn.functional.normalize(xy1, dim=-1)
@@ -173,23 +145,47 @@ fabric.print(f"             (ref similarity = {simref.mean():.3f})")
 # x2, y2 = xy2[:k], xy2[k:]
 # sim1 = (x1 * x2).sum(-1)
 # sim2 = (y1 * y2).sum(-1)
-threshold = 0.7
-hit1 = sim1 < threshold
-hit2 = sim2 < threshold
-r1 = hit1.float().sum()/len(sim1)
-r2 = hit2.float().sum()/len(sim2)
-fabric.print(f"Hit ratio of pixel cosine similarity < {threshold} = {r1:.3f} ({hit1.float().sum()}) / {r2:.3f} ({hit2.float().sum()})")
+hr = {}
+for thres in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
+    hit1 = sim1 < thres
+    hit2 = sim2 < thres
+    mu1 = hit1.float().mean() * 100
+    mu2 = hit2.float().mean() * 100
+    ci1 = 1.96 * hit1.float().std() / (len(sim1) ** 0.5)
+    ci2 = 1.96 * hit2.float().std() / (len(sim2) ** 0.5)
+    hr[str(thres)] = [mu1, ci1, mu2, ci2]
+fabric.print("Change rate (%) for threshold ", end="")
+for thres in hr.keys():
+    fabric.print(f"  {thres}  ", end="")
+fabric.print()
+fabric.print("  Target seeds  =  ", end="")
+for thres in hr.keys():
+    mu1, ci1, mu2, ci2 = hr[thres]
+    fabric.print(f"{mu1:5.2f}+-{ci1:4.2f} ", end="")
+fabric.print()
+fabric.print("  Control seeds =  ", end="")
+for thres in hr.keys():
+    mu1, ci1, mu2, ci2 = hr[thres]
+    fabric.print(f"{mu2:5.2f}+-{ci2:4.2f} ", end="")
+fabric.print()
 
-fn = os.path.splitext(args.fn_post)[0] + "_same_seed_sim.pt"
-torch.save([sim1, sim2], fn)
+fabric.print("=" * 100)
 
-fn = os.path.splitext(args.fn_post)[0] + f"_T-{threshold}.png"
-pre_post_attrib = torch.cat([xgen_pre[:k][hit1], xgen_post[:k][hit1]], dim=0)
-# fabric.print(pre_post_attrib.shape)  # [16, 3, 64, 64]
-pre_post_attrib = (pre_post_attrib * 0.5 + 0.5).clamp(min=0, max=1)
-image_utils.save_image_grid(pre_post_attrib, fn, ncols=int(pre_post_attrib.shape[0]/2))
+###############################################################################
+# Finish
+###############################################################################
+
+# # Save
+# fabric.print("Save stuff...")
+# fn = os.path.splitext(args.fn_post)[0] + "_same_seed_sim.pt"
+# torch.save([sim1, sim2], fn)
+# fn = os.path.splitext(args.fn_post)[0] + f"_T-{threshold}.png"
+# pre_post_attrib = torch.cat([xgen_pre[:k][hit1], xgen_post[:k][hit1]], dim=0)
+# # fabric.print(pre_post_attrib.shape)  # [16, 3, 64, 64]
+# pre_post_attrib = (pre_post_attrib * 0.5 + 0.5).clamp(min=0, max=1)
+# image_utils.save_image_grid(
+#     pre_post_attrib, fn, ncols=int(pre_post_attrib.shape[0] / 2)
+# )
 
 # Done
-fabric.print("=" * 100)
-fabric.print()
 fabric.print("Done!")
