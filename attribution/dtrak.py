@@ -11,7 +11,7 @@ from attribution.attrib_utils import (
     count_parameters,
     vectorize_and_ignore_buffers
 )
-from trak.projectors import ProjectionType, AbstractProjector, CudaProjector, BasicProjector
+from trak.projectors import ProjectionType, CudaProjector, BasicProjector
 from torch.func import vmap, grad
 
 '''
@@ -27,6 +27,7 @@ import trak
 trak.test_install(use_fast_jl=False)
 trak.test_install(use_fast_jl=True)
 
+# Checking fast-jl installation to make sure CudaProjector gives non-zero outputs
 # print(torch.__version__, torch.version.cuda)
 
 # x = torch.randn(2, 1024, device='cuda', dtype=torch.float32)
@@ -155,21 +156,21 @@ class Attributor(object):
             kernel = train_dstore_keys.T@train_dstore_keys
             print("Kernel shape: ",kernel.shape)
 
-            lamb_list = [5e3]  # expected to work better than TRAK based on results from D-TRAK paper (Figs 9, 10)
-            for lamb in lamb_list:
-                kernel_ = kernel + lamb*torch.eye(kernel.shape[0]).cuda()
+            lamb = 5e3  # expected to work better than TRAK based on results from D-TRAK paper (Figs 9, 10)
 
-                kernel_ = torch.linalg.inv(kernel_)  
+            kernel_ = kernel + lamb*torch.eye(kernel.shape[0]).cuda()
 
-                print(kernel_.shape)  # torch.Size([4096, 4096])
-                print(torch.mean(kernel_.diagonal()))
+            kernel_ = torch.linalg.inv(kernel_)  
 
-                scores = gen_dstore_keys@((train_dstore_keys@kernel_).T)
+            print(kernel_.shape)  # torch.Size([4096, 4096])
+            print(torch.mean(kernel_.diagonal()))
 
-                print(scores.size())  # torch.Size([100, 50000])
-                scores = scores.cpu().numpy()
-            
-            scores = torch.tensor(scores)
+            scores = gen_dstore_keys@((train_dstore_keys@kernel_).T)
+
+            print(scores.size())  # torch.Size([100, 50000])
+            scores = scores.cpu().numpy()
+        
+        scores = torch.tensor(scores)
         print(scores.shape)  # torch.Size([100, 50000])
 
         ids = torch.argsort(scores, dim=-1, descending=True)
