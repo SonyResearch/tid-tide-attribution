@@ -2,7 +2,6 @@ import torch
 
 from einops import rearrange
 from tqdm import tqdm
-from attribution.attrib_utils import GenDataset
 
 
 class Attributor(object):
@@ -63,7 +62,7 @@ class Attributor(object):
         with torch.no_grad():
             for id, (sample_x, sample_y) in enumerate(zip(xgen, samp_gen_attrib_y)):
                 
-                # torch.cuda.empty_cache()
+                torch.cuda.empty_cache()
                 dist_q, theta, all_y = [], [], []
                 for batch in tqdm(dl_train, total=len(dl_train), desc=f"Computing distance for attrib sample {id}"):
                     
@@ -85,7 +84,7 @@ class Attributor(object):
                     dist = x - noised1[id]
                     dist_q.append(torch.abs(torch.norm(dist, dim=-1) - radius))  # [bs, 32]
                     
-                    dist2 = x - expect1[id]
+                    dist2 = (expect1[id] - noised1[id]).unsqueeze(0).expand(bsz, -1, -1)
                     dist = torch.nn.functional.normalize(dist, dim=-1)
                     dist2 = torch.nn.functional.normalize(dist2, dim=-1)
                     cos_sim = (dist*dist2).sum(dim=-1)
@@ -98,9 +97,9 @@ class Attributor(object):
                 sample_y_ = sample_y.repeat(all_y.shape[0], all_y.shape[1], 1).to(self.device)
                 y1 = torch.nn.functional.normalize(sample_y_, dim=-1)
                 y2 = torch.nn.functional.normalize(all_y, dim=-1)
-                cos_sim = (y1*y2).sum(dim=-1)  # [bs, 32]
+                cos_sim2 = (y1*y2).sum(dim=-1)  # [bs, 32]
 
-                S_cond = torch.maximum(torch.tensor(0), cos_sim)  
+                S_cond = torch.maximum(torch.tensor(0), cos_sim2)  
                 S_img = torch.exp(-dist_q)*theta 
                 sim = S_cond*S_img
 
