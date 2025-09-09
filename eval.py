@@ -121,8 +121,6 @@ x1, y1 = xy1[:k], xy1[k:]
 x2, y2 = xy2[:k], xy2[k:]
 sim1 = (x1 * x2).sum(-1)
 sim2 = (y1 * y2).sum(-1)
-# simref = torch.matmul(xy1, xy1.T)
-# simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
 mu1 = sim1.mean()
 mu2 = sim2.mean()
 ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
@@ -134,9 +132,15 @@ fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
 # Similarity lift
 lift = mu1 - mu2
 lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
-fabric.print(f"Similarity lift = {lift:.3f}+-{lift_ci:.3f}")
+fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
 
 # Hit rate
+xy = rearrange(x_pre, "b c h w -> b (c h w)")
+xy = torch.nn.functional.normalize(xy, dim=-1)
+simref = torch.matmul(xy, xy.T)
+simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
+# fabric.print(f"[Training data mean={simref.mean():.2f}, std={simref.std():.2f}]")
+refthres = simref.mean() + 3 * simref.std()
 # xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
 # xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
 # xy1 = torch.nn.functional.normalize(xy1, dim=-1)
@@ -145,28 +149,38 @@ fabric.print(f"Similarity lift = {lift:.3f}+-{lift_ci:.3f}")
 # x2, y2 = xy2[:k], xy2[k:]
 # sim1 = (x1 * x2).sum(-1)
 # sim2 = (y1 * y2).sum(-1)
+mu1 = (sim1 < refthres).float().mean()
+mu2 = (sim2 < refthres).float().mean()
+ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
+ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
+mu1, ci1, mu2, ci2 = 100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2
+fabric.print(f"Change rate (%) @ 3*sigma_traindata ({refthres:.2f}):")
+fabric.print(f"  Target seeds  = {mu1:4.1f}+-{ci1:4.1f}")
+fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
+
 hr = {}
 for thres in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
     hit1 = sim1 < thres
     hit2 = sim2 < thres
-    mu1 = hit1.float().mean() * 100
-    mu2 = hit2.float().mean() * 100
-    ci1 = 1.96 * hit1.float().std() / (len(sim1) ** 0.5)
-    ci2 = 1.96 * hit2.float().std() / (len(sim2) ** 0.5)
-    hr[str(thres)] = [mu1, ci1, mu2, ci2]
-fabric.print("Change rate (%) for threshold ", end="")
+    mu1 = hit1.float().mean()
+    mu2 = hit2.float().mean()
+    ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
+    ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
+    hr[str(thres)] = [100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2]
+fabric.print("Change rate (%) for threshold: ")
+fabric.print("                   ", end="")
 for thres in hr.keys():
-    fabric.print(f"  {thres}  ", end="")
+    fabric.print(f"   {float(thres):4.2f}    ", end="")
 fabric.print()
 fabric.print("  Target seeds  =  ", end="")
 for thres in hr.keys():
     mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu1:5.2f}+-{ci1:4.2f} ", end="")
+    fabric.print(f"{mu1:4.1f}+-{ci1:4.1f} ", end="")
 fabric.print()
 fabric.print("  Control seeds =  ", end="")
 for thres in hr.keys():
     mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu2:5.2f}+-{ci2:4.2f} ", end="")
+    fabric.print(f"{mu2:4.1f}+-{ci2:4.1f} ", end="")
 fabric.print()
 
 fabric.print("=" * 100)
