@@ -135,12 +135,13 @@ lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
 fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
 
 # Hit rate
-xy = rearrange(x_pre, "b c h w -> b (c h w)")
-xy = torch.nn.functional.normalize(xy, dim=-1)
-simref = torch.matmul(xy, xy.T)
-simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
-# fabric.print(f"[Training data mean={simref.mean():.2f}, std={simref.std():.2f}]")
-refthres = simref.mean() + 3 * simref.std()
+# xy = rearrange(x_pre, "b c h w -> b (c h w)")
+# xy = torch.nn.functional.normalize(xy, dim=-1)
+# simref = torch.matmul(xy, xy.T)
+# simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
+# # fabric.print(f"[Training data mean={simref.mean():.2f}, std={simref.std():.2f}]")
+# refthres = simref.mean() + 3 * simref.std()
+
 # xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
 # xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
 # xy1 = torch.nn.functional.normalize(xy1, dim=-1)
@@ -149,14 +150,15 @@ refthres = simref.mean() + 3 * simref.std()
 # x2, y2 = xy2[:k], xy2[k:]
 # sim1 = (x1 * x2).sum(-1)
 # sim2 = (y1 * y2).sum(-1)
-mu1 = (sim1 < refthres).float().mean()
-mu2 = (sim2 < refthres).float().mean()
-ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
-ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
-mu1, ci1, mu2, ci2 = 100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2
-fabric.print(f"Change rate (%) @ 3*sigma_traindata ({refthres:.2f}):")
-fabric.print(f"  Target seeds  = {mu1:4.1f}+-{ci1:4.1f}")
-fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
+
+# mu1 = (sim1 < refthres).float().mean()
+# mu2 = (sim2 < refthres).float().mean()
+# ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
+# ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
+# mu1, ci1, mu2, ci2 = 100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2
+# fabric.print(f"Change rate (%) @ 3*sigma_traindata ({refthres:.2f}):")
+# fabric.print(f"  Target seeds  = {mu1:4.1f}+-{ci1:4.1f}")
+# fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
 
 hr = {}
 for thres in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
