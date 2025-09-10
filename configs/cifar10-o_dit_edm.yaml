@@ -82,7 +82,7 @@ training:
     name: "adamw_0.9_0.99"
     lr: 1e-4
     wd: 0.05
-    sched: "wsd_10_20"
+    sched: "wsd_10_50"
     min_lr: null          # only used when sched is plateau_xxx
   monitor:
     quantity: "l_main"

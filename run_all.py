@@ -7,7 +7,7 @@ parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=100, required=False)
-parser.add_argument("--control_factor", type=float, default=2.0, required=False)
+parser.add_argument("--control_factor", type=float, default=10.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
@@ -25,7 +25,7 @@ for i, aux in enumerate(args.what):
 if "cifar10" in args.job:
     args.num_removal = int(100 * args.topk_factor)
 elif "celeba" in args.job:
-    args.num_removal = int(300 * args.topk_factor)
+    args.num_removal = int(250 * args.topk_factor)
 elif "coco" in args.job:
     args.num_removal = int(200 * args.topk_factor)
 else:
@@ -96,8 +96,6 @@ for instruct in args.what:
     # Train 1st model
     if instruct == "tpre":
         call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__pre --conf=configs/{args.job}.yaml"
-        if "coco" in args.job:
-            call += " --ngpus=2"
         execute(call)
 
     # 1st generation
@@ -123,8 +121,6 @@ for instruct in args.what:
     # Train 2nd model
     if instruct == "tpost":
         call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib} --conf=configs/{args.job}.yaml"
-        if "coco" in args.job:
-            call += " --ngpus=2"
         call += (
             f" data.remove_selected_datapoints={logpath_pre}/attrib/{args.attrib}.pt"
         )
