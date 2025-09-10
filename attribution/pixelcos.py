@@ -3,6 +3,7 @@ import torch
 from einops import rearrange
 
 from utils import print_utils
+from lib import tensor_ops as tops
 
 
 class Attributor(object):
@@ -35,8 +36,8 @@ class Attributor(object):
 
         with torch.inference_mode():
             xgen = rearrange(samp_gen_attrib_x, "b c h w -> b (c h w)")
-            xgen = torch.nn.functional.normalize(xgen, dim=-1)
-            sim = None
+            all_idx = []
+            sim = []
 
             for batch in progbar(dl_train):
                 if len(batch) == 2:
@@ -47,12 +48,17 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 x = rearrange(x, "b c h w -> b (c h w)")
-                x = torch.nn.functional.normalize(x, dim=-1)
-                s = torch.matmul(xgen, x.T)
-                if sim is None:
-                    sim = s.cpu()
-                else:
-                    sim = torch.cat([sim, s.cpu()], dim=1)
+                s = tops.pairwise_distance_matrix(xgen, x, mode="cossim")
+                all_idx.append(idx)
+                sim.append(s)
+            all_idx = torch.cat(all_idx, dim=0)
+            sim = torch.cat(sim, dim=-1)
 
+            # Sort and get correct indices
             ids = torch.argsort(sim, dim=-1, descending=True)
-        return ids[:, :top_k_attrib]
+            ids = ids[:, :top_k_attrib]
+            ret_idx = []
+            for i in range(len(ids)):
+                ret_idx.append(all_idx[ids[i]])
+            ret_idx = torch.stack(ret_idx, dim=0)
+        return ret_idx

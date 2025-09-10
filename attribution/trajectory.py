@@ -35,9 +35,9 @@ class Attributor(object):
         t_steps, noised1, expect1 = extra["t_steps"], extra["noised1"], extra["expect1"]
         print(t_steps.shape, noised1.shape, expect1.shape)
         dims = samp_gen_attrib_x[0].view(-1).shape[0]
-        print("Dims for computing radius: ",dims)
+        print("Dims for computing radius: ", dims)
 
-        radius = t_steps[0][:-1]*torch.sqrt(torch.tensor(dims))
+        radius = t_steps[0][:-1] * torch.sqrt(torch.tensor(dims))
         radius = radius.to(self.device)
         print(radius.shape)
 
@@ -61,11 +61,15 @@ class Attributor(object):
         attrib_idx = []
         with torch.no_grad():
             for id, (sample_x, sample_y) in enumerate(zip(xgen, samp_gen_attrib_y)):
-                
+
                 torch.cuda.empty_cache()
-                dist_q, theta, all_y = [], [], []
-                for batch in tqdm(dl_train, total=len(dl_train), desc=f"Computing distance for attrib sample {id}"):
-                    
+                all_idx, dist_q, theta, all_y = [], [], [], []
+                for batch in tqdm(
+                    dl_train,
+                    total=len(dl_train),
+                    desc=f"Computing distance for attrib sample {id}",
+                ):
+
                     if len(batch) == 2:
                         idx, x = batch
                         y = None
@@ -73,45 +77,52 @@ class Attributor(object):
                         idx, x, y = batch[:3]
                     else:
                         raise NotImplementedError
-                    
+
                     bsz = x.shape[0]
                     x = rearrange(x, "b c h w -> b (c h w)")
-                    x = x.unsqueeze(1).expand(-1, noised1.shape[1], -1).to(self.device)  # [128, 32, 3072]
-                    y = y.unsqueeze(1).expand(-1, noised1.shape[1], -1).to(self.device)  # [128, 32, 10]
+                    x = (
+                        x.unsqueeze(1).expand(-1, noised1.shape[1], -1).to(self.device)
+                    )  # [128, 32, 3072]
+                    y = (
+                        y.unsqueeze(1).expand(-1, noised1.shape[1], -1).to(self.device)
+                    )  # [128, 32, 10]
 
+                    all_idx.append(idx)
                     all_y.append(y)
 
                     dist = x - noised1[id]
-                    dist_q.append(torch.abs(torch.norm(dist, dim=-1) - radius))  # [bs, 32]
-                    
+                    dist_q.append(
+                        torch.abs(torch.norm(dist, dim=-1) - radius)
+                    )  # [bs, 32]
+
                     dist2 = (expect1[id] - noised1[id]).unsqueeze(0).expand(bsz, -1, -1)
                     dist = torch.nn.functional.normalize(dist, dim=-1)
                     dist2 = torch.nn.functional.normalize(dist2, dim=-1)
-                    cos_sim = (dist*dist2).sum(dim=-1)
+                    cos_sim = (dist * dist2).sum(dim=-1)
                     theta.append(cos_sim)  # [bs, 32]
 
                 dist_q = torch.cat(dist_q, dim=0)  # [50k,32]
                 theta = torch.cat(theta, dim=0)  # [50k,32]
                 all_y = torch.cat(all_y, dim=0)  # [50k,32,10]
+                all_idx = torch.cat(all_idx, dim=0)
 
-                sample_y_ = sample_y.repeat(all_y.shape[0], all_y.shape[1], 1).to(self.device)
+                sample_y_ = sample_y.repeat(all_y.shape[0], all_y.shape[1], 1).to(
+                    self.device
+                )
                 y1 = torch.nn.functional.normalize(sample_y_, dim=-1)
                 y2 = torch.nn.functional.normalize(all_y, dim=-1)
-                cos_sim2 = (y1*y2).sum(dim=-1)  # [bs, 32]
+                cos_sim2 = (y1 * y2).sum(dim=-1)  # [bs, 32]
 
-                S_cond = torch.maximum(torch.tensor(0), cos_sim2)  
-                S_img = torch.exp(-dist_q)*theta 
-                sim = S_cond*S_img
+                S_cond = torch.maximum(torch.tensor(0), cos_sim2)
+                S_img = torch.exp(-dist_q) * theta
+                sim = S_cond * S_img
 
-                sim = sim.mean(dim=1)   # mean across timesteps
+                sim = sim.mean(dim=1)  # mean across timesteps
                 ids = torch.argsort(sim, dim=-1, descending=True)
+                ids = ids[:top_k_attrib]
 
-                attrib_idx.append(ids[:top_k_attrib])
+                attrib_idx.append(all_idx[ids])
 
         attrib_idx = torch.stack(attrib_idx)
         print(attrib_idx.shape)
         return attrib_idx
-
-
-
-

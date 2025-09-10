@@ -33,13 +33,20 @@ class Attributor(object):
         )
         self.model.mark_forward_method("attribute")
         self.model.eval()
-        idx = torch.tensor(len(samp_gen_attrib_x)).to(self.device)
+        idx = torch.tensor(len(samp_gen_attrib_x)).to(
+            self.device
+        )  # WARNING: These may not be the real image ids!
 
         with torch.inference_mode():
             scores = self.model.attribute(samp_gen_attrib_x, samp_gen_attrib_y, idx)
             print(scores.shape)
             # print(torch.sort(scores[0], dim=-1, descending=True)[:100])
 
+            # Sort and get correct indices
             ids = torch.argsort(scores, dim=-1, descending=True)
-        return ids[:, :top_k_attrib]
-      
+            ids = ids[:, :top_k_attrib]
+            ret_idx = []
+            for i in range(len(ids)):
+                ret_idx.append(idx[ids[i]])
+            ret_idx = torch.stack(ret_idx, dim=0)
+        return ret_idx

@@ -28,7 +28,7 @@ class Attributor(object):
         self.batch_size = batch_size
 
         # CLIP model
-        print("Loading CLIP Model...")
+        print("  [Loading CLIP Model]")
         self.clip_model, _, self.preprocess = open_clip.create_model_and_transforms(
             "ViT-L-14", pretrained="laion2b_s32b_b82k", cache_dir=path_clip_weights
         )
@@ -53,48 +53,37 @@ class Attributor(object):
 
         # top_k_attrib = self.conf.attribution.top_k_attrib  # to be done later
         to_pil = ToPILImage()
-        if not os.path.exists(os.path.join(self.method_path, "clip_feats-train.pt")):
+        with torch.no_grad():
             all_clip_feats = []
             all_clip_idx = []
-            with torch.no_grad():
-                for batch in progbar(dl_train):
-                    if len(batch) == 2:
-                        idx, x = batch
-                        y = None
-                    elif len(batch) >= 3:
-                        idx, x, y = batch[:3]
-                    else:
-                        raise NotImplementedError
+            for batch in progbar(dl_train):
+                if len(batch) == 2:
+                    idx, x = batch
+                    y = None
+                elif len(batch) >= 3:
+                    idx, x, y = batch[:3]
+                else:
+                    raise NotImplementedError
 
-                    x = ds_train.denormalize(x.cpu(), to_uint=True)
-                    images = [to_pil(img) for img in x]  # list of PIL images
+                x = ds_train.denormalize(x.cpu(), to_uint=True)
+                images = [to_pil(img) for img in x]  # list of PIL images
 
-                    # Apply CLIP preprocessing (expects PIL images)
-                    x = torch.stack([self.preprocess(img) for img in images])
+                # Apply CLIP preprocessing (expects PIL images)
+                x = torch.stack([self.preprocess(img) for img in images])
 
-                    x = x.float().to(self.device)
-                    img_feats = self.clip_model.encode_image(x)
-                    img_feats = F.normalize(img_feats, dim=-1)
-                    all_clip_feats.append(img_feats.cpu())
-                    all_clip_idx.append(idx.cpu())
+                x = x.float().to(self.device)
+                img_feats = self.clip_model.encode_image(x)
+                img_feats = F.normalize(img_feats, dim=-1)
+                all_clip_feats.append(img_feats)
+                all_clip_idx.append(idx)
 
-                clip_feats_train = torch.cat(all_clip_feats, dim=0)
-                clip_idx_train = torch.cat(all_clip_idx, dim=0)
-                # print(clip_feats_train.shape, all_clip_idx.shape)
+            clip_feats_train = torch.cat(all_clip_feats, dim=0)
+            clip_idx_train = torch.cat(all_clip_idx, dim=0)
+            # print(clip_feats_train.shape, all_clip_idx.shape)
 
-                if self.fabric.is_global_zero:
-                    fn = os.path.join(self.method_path, "clip_feats-train.pt")
-                    torch.save([clip_feats_train, clip_idx_train], fn)
-        else:
-            print("Load stored CLIP embeddings for train set...")
-            fn_clip = os.path.join(self.method_path, "clip_feats-train.pt")
-            clip_feats_train, clip_idx_train = torch.load(
-                fn_clip, weights_only=True, map_location="cpu"
-            )
-            print(" ", clip_feats_train.size())
-
-        with torch.no_grad():
-            x = ds_train.denormalize(samp_gen_attrib_x.cpu(), to_uint=True)
+            # Now process the generated samples
+            # ---------------------------------
+            x = ds_train.denormalize(samp_gen_attrib_x, to_uint=True)
             images = [to_pil(img) for img in x]  # list of PIL images
 
             # Apply CLIP preprocessing (expects PIL images)
@@ -102,10 +91,19 @@ class Attributor(object):
 
             x = x.float().to(self.device)
             samp_img_feats = self.clip_model.encode_image(x)
-            samp_img_feats = F.normalize(samp_img_feats, dim=-1).cpu()
+            samp_img_feats = F.normalize(samp_img_feats, dim=-1)
 
-        cosine_sim = samp_img_feats @ clip_feats_train.T
-        print(f"Cosine similarity matrix of {cosine_sim.shape}")  # 100*50k for CIFAR10
-        sorted_sim, sorted_idx = torch.sort(cosine_sim, descending=True)
+            cosine_sim = samp_img_feats @ clip_feats_train.T
+            print(
+                f"Cosine similarity matrix of {cosine_sim.shape}"
+            )  # 100*50k for CIFAR10
 
-        return sorted_idx[:, :top_k_attrib]
+            # Sort and get correct indices
+            ids = torch.argsort(cosine_sim, dim=-1, descending=True)
+            ids = ids[:, :top_k_attrib]
+            ret_idx = []
+            for i in range(len(ids)):
+                ret_idx.append(clip_idx_train[ids[i]])
+            ret_idx = torch.stack(ret_idx, dim=0)
+
+        return ret_idx
