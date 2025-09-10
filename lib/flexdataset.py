@@ -69,6 +69,7 @@ class Dataset(torch.utils.data.Dataset):
         id_set = set(tmp.long().flatten().tolist())
         new_filenames = []
         for fullfn in self.filenames:
+            # We leverage the fact that the filename is directly the image idx
             fn = os.path.splitext(os.path.split(fullfn)[-1])[0]
             idx = int(fn)
             if idx not in id_set:
