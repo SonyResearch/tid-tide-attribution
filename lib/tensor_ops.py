@@ -73,11 +73,25 @@ def pairwise_euclidean_distance_matrix(x, y, squared=False, eps=1e-6):
 
 def pairwise_distance_matrix(x, y, mode="fro", p=2, eps=1e-6):
     assert x.ndim == y.ndim and x.ndim <= 2
+    assert mode in (
+        "fro",
+        "nfro",
+        "euc",
+        "neuc",
+        "sqeuc",
+        "nsqeuc",
+        "cos",
+        "cossim",
+        "dot",
+        "dotsim",
+    )
+    # Prepare
     if x.ndim == 1:
         x = x.unsqueeze(-1)
         y = y.unsqueeze(-1)
     if mode == "euc" or mode == "neuc":
         p = 2
+    # Choose mode of operation
     if mode in ("fro", "nfro", "euc", "neuc"):
         dist = torch.cdist(x.unsqueeze(0), y.unsqueeze(0), p=p).squeeze(0)
         if mode == "nfro" or mode == "neuc":
