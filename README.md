@@ -42,6 +42,12 @@ CUB200
 python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
 ```
 
+CIFAR2:
+
+```bash
+python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar2
+```
+
 ## Full pipeline
 
 To run the full pipeline, do:

@@ -22,7 +22,9 @@ for i, aux in enumerate(args.what):
     elif aux == "gpre" and i > 1:
         input("Are you sure you want to generate pre? ")
 
-if "cifar10" in args.job:
+if "cifar2" in args.job:
+    args.num_removal = int(17 * args.topk_factor)
+elif "cifar10" in args.job:
     args.num_removal = int(100 * args.topk_factor)
 elif "celeba" in args.job:
     args.num_removal = int(250 * args.topk_factor)
