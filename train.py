@@ -98,7 +98,7 @@ dl_valid = torch.utils.data.DataLoader(
     batch_size=conf.training.batch_size,
     shuffle=False,
     num_workers=conf.data.num_workers,
-    drop_last=False,
+    drop_last=True,
     persistent_workers=False,
     pin_memory=True,
 )
