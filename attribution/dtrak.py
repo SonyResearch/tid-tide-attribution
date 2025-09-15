@@ -1,7 +1,7 @@
 import sys, os, argparse
 import numpy as np
 from tqdm import tqdm
-import torch, lightning, torchinfo, torchvision
+import torch
 import torch.nn.functional as F
 
 sys.path.append(os.getcwd())
@@ -14,27 +14,20 @@ from attribution.attrib_utils import (
 from trak.projectors import ProjectionType, CudaProjector, BasicProjector
 from torch.func import vmap, grad
 
-'''
-conda install nvidia/label/cuda-12.1.0::cuda-toolkit -c nvidia/label/cuda-12.1.0
-conda install -c conda-forge compilers
-export CUDA_HOME=$CONDA_PREFIX
-pip install traker
-pip install fast-jl
-'''
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
 import trak
-trak.test_install(use_fast_jl=False)
 trak.test_install(use_fast_jl=True)
 
 # Checking fast-jl installation to make sure CudaProjector gives non-zero outputs
 # print(torch.__version__, torch.version.cuda)
 
-# x = torch.randn(2, 1024, device='cuda', dtype=torch.float32)
-# print(x)
-# p = CudaProjector(grad_dim=1024, proj_dim=512, device='cuda', seed=0,
-#                   proj_type=ProjectionType.normal, max_batch_size=8)
-# print('small out:', p.project(x, model_id=0))
+print("Testing if fast-jl installation is correct, we expect non-zero outputs from CudaProjector")
+x = torch.randn(2, 1024, device='cuda', dtype=torch.float32)
+print("Input to projector: ",x)
+p = CudaProjector(grad_dim=1024, proj_dim=512, device='cuda', seed=0,
+                  proj_type=ProjectionType.normal, max_batch_size=8)
+print('Output from projector: ', p.project(x, model_id=0))
 
 
 class Attributor(object):
@@ -49,7 +42,8 @@ class Attributor(object):
         batch_size=32,  # 8 for COCO
         num_workers=8,
         loss_time_samples=10,
-        proj_dim=32768   # faster when using 4096 dims for COCO 
+        proj_dim=32768,  # faster when using 4096 dims for COCO
+        lamb=5e3  # lamb = 5e3 expected to work better than TRAK on CIFAR10 based on results from D-TRAK paper (Figs 9, 10)
     ):
         self.conf = conf
         self.fabric = fabric
@@ -60,6 +54,7 @@ class Attributor(object):
         self.num_workers = num_workers
         self.proj_dim = proj_dim
         self.loss_time_samples = loss_time_samples
+        self.lamb = lamb
 
 
     def run(
@@ -119,30 +114,37 @@ class Attributor(object):
         # for training set
         train_grad_path = os.path.join(self.method_path, "dtrak_train_grads.npy")
         if not os.path.exists(train_grad_path):
+            self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(train_grad_path, 
                                 dtype=np.float32, 
                                 mode='w+', 
                                 shape=(len(ds_train), self.proj_dim))
-            self.get_grads(dl_train, timesteps, projector, train_dstore_keys)
+            self.train_idx = self.get_grads(dl_train, timesteps, projector, train_dstore_keys, return_idx=True)
         else:
+            self.fabric.print("Loading gradients previously computed for training set")
             train_dstore_keys = np.memmap(train_grad_path, 
                                 dtype=np.float32, 
                                 mode='r', 
                                 shape=(len(ds_train), self.proj_dim))
+            self.train_idx = self.get_all_idx(dl_train)
+
 
         # for generation attrib set
         gen_grad_path = os.path.join(self.method_path, "dtrak_gen_grads.npy")
         if not os.path.exists(gen_grad_path):
+            self.fabric.print("Computing gradients for attrib set")
             gen_dstore_keys = np.memmap(gen_grad_path, 
                                 dtype=np.float32, 
                                 mode='w+', 
                                 shape=(len(ds_gen), self.proj_dim))
             self.get_grads(dl_gen, timesteps, projector, gen_dstore_keys)
         else:
+            self.fabric.print("Loading gradients previously computed for attrib set")
             gen_dstore_keys = np.memmap(gen_grad_path, 
                                 dtype=np.float32, 
                                 mode='r', 
                                 shape=(len(ds_gen), self.proj_dim))
+
 
         train_dstore_keys = torch.from_numpy(train_dstore_keys).cuda()
         gen_dstore_keys = torch.from_numpy(gen_dstore_keys).cuda()
@@ -156,28 +158,31 @@ class Attributor(object):
             kernel = train_dstore_keys.T@train_dstore_keys
             print("Kernel shape: ",kernel.shape)
 
-            lamb = 5e3  # expected to work better than TRAK based on results from D-TRAK paper (Figs 9, 10)
-
-            kernel_ = kernel + lamb*torch.eye(kernel.shape[0]).cuda()
+            kernel_ = kernel + self.lamb*torch.eye(kernel.shape[0]).cuda()
 
             kernel_ = torch.linalg.inv(kernel_)  
 
-            print(kernel_.shape)  # torch.Size([4096, 4096])
-            print(torch.mean(kernel_.diagonal()))
+            # print(kernel_.shape)  # torch.Size([4096, 4096])
+            # print(torch.mean(kernel_.diagonal()))
 
             scores = gen_dstore_keys@((train_dstore_keys@kernel_).T)
 
-            print(scores.size())  # torch.Size([100, 50000])
+            # print("Scores: ",scores.size())  # torch.Size([100, 50000])
             scores = scores.cpu().numpy()
         
         scores = torch.tensor(scores)
-        print(scores.shape)  # torch.Size([100, 50000])
+        print("Scores: ",scores.shape)  # torch.Size([100, 50000])
 
         ids = torch.argsort(scores, dim=-1, descending=True)
-        return ids[:, :top_k_attrib]
+        ids = ids[:, :top_k_attrib]
+        ret_idx = []
+        for i in range(len(ids)):
+            ret_idx.append(self.train_idx[ids[i]])
+        ret_idx = torch.stack(ret_idx, dim=0)
+        return ret_idx
 
 
-    def get_grads(self, dataloader, timesteps, projector, dstore_keys):
+    def get_grads(self, dataloader, timesteps, projector, dstore_keys, return_idx=False):
 
         params = {k: v.detach() for k, v in self.model.named_parameters()}  # if v.requires_grad==True}
         buffers = {k: v.detach() for k, v in self.model.named_buffers()}  # if v.requires_grad==True}
@@ -205,10 +210,11 @@ class Attributor(object):
         ft_compute_grad = grad(compute_f)
         ft_compute_sample_grad = vmap(ft_compute_grad, 
                               in_dims=(None, None, 0, 0, 0),
-                              randomness='different',
+                              randomness='different',  # not working with default value 'error' which the original code uses
                              )
         
         with torch.no_grad():
+            all_idx = []
             for step, batch in tqdm(enumerate(dataloader), total=len(dataloader), desc="Computing projected gradients"):
 
                 torch.cuda.empty_cache()
@@ -221,6 +227,7 @@ class Attributor(object):
                     raise NotImplementedError
                 
                 bsz = x.shape[0]
+                all_idx.append(idx)
 
                 for index_t, t in enumerate(timesteps):
                     tsteps = torch.tensor([t]*bsz, device=self.device)
@@ -259,3 +266,30 @@ class Attributor(object):
 
                 # if step == 5:
                 #     break
+
+        if return_idx:
+            all_idx = torch.cat(all_idx, dim=0)
+            print(all_idx.shape)
+            return all_idx
+
+
+    def get_all_idx(self, dataloader):
+
+        with torch.no_grad():
+            all_idx = []
+            for step, batch in tqdm(enumerate(dataloader), total=len(dataloader), desc="Obtaining indexes"):
+
+                torch.cuda.empty_cache()
+                if len(batch) == 2:
+                    idx, x = batch
+                    y = None
+                elif len(batch) >= 3:
+                    idx, x, y = batch[:3]
+                else:
+                    raise NotImplementedError
+                
+                all_idx.append(idx)
+
+            all_idx = torch.cat(all_idx, dim=0)
+            print(all_idx.shape)
+            return all_idx
