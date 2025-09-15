@@ -161,7 +161,7 @@ fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
 # fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
 
 hr = {}
-for thres in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
+for thres in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
     hit1 = sim1 < thres
     hit2 = sim2 < thres
     mu1 = hit1.float().mean()
@@ -172,17 +172,17 @@ for thres in [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
 fabric.print("Change rate (%) for threshold: ")
 fabric.print("                   ", end="")
 for thres in hr.keys():
-    fabric.print(f"   {float(thres):4.2f}    ", end="")
+    fabric.print(f"   {float(thres):4.2f}   ", end="")
 fabric.print()
 fabric.print("  Target seeds  =  ", end="")
 for thres in hr.keys():
     mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu1:4.1f}+-{ci1:4.1f} ", end="")
+    fabric.print(f"{mu1:4.1f}+-{ci1:3.1f} ", end="")
 fabric.print()
 fabric.print("  Control seeds =  ", end="")
 for thres in hr.keys():
     mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu2:4.1f}+-{ci2:4.1f} ", end="")
+    fabric.print(f"{mu2:4.1f}+-{ci2:3.1f} ", end="")
 fabric.print()
 
 fabric.print("=" * 100)
