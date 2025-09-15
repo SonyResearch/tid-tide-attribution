@@ -129,10 +129,48 @@ fabric.print("Average similarity:")
 fabric.print(f"  Target seeds  = {mu1:.3f}+-{ci1:.3f}")
 fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
 
-# Similarity lift
-lift = mu1 - mu2
-lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
-fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
+# # Similarity lift
+# lift = mu1 - mu2
+# lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
+# fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
+
+# Similarity quantiles
+q = torch.FloatTensor([0.05, 0.25, 0.5, 0.75, 0.95]).to(sim1.device)
+quant1 = torch.quantile(sim1, q)
+quant2 = torch.quantile(sim2, q)
+fabric.print("Similarity quantiles:")
+fabric.print(f"                  ", end="")
+for val in q.tolist():
+    fabric.print(f" {val:4.2f}  ", end="")
+fabric.print()
+fabric.print(f"  Target seeds  = ", end="")
+for val in quant1.tolist():
+    fabric.print(f" {val:5.3f} ", end="")
+fabric.print()
+fabric.print(f"  Control seeds = ", end="")
+for val in quant2.tolist():
+    fabric.print(f" {val:5.3f} ", end="")
+fabric.print()
+
+# MMD
+#    see https://jmlr.csail.mit.edu/papers/volume13/gretton12a/gretton12a.pdf
+#    using Laplacian kernel
+kernbw = 0.02
+kern1 = (-(sim1.view(-1, 1) - sim1.view(1, -1)).abs() / kernbw).exp()
+kern1.fill_diagonal_(0)
+kern2 = (-(sim2.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
+kern2.fill_diagonal_(0)
+kern12 = (-(sim1.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
+mmd = (
+    (
+        kern1.sum() / (len(sim1) * (len(sim1) - 1))
+        + kern2.sum() / (len(sim2) * (len(sim2) - 1))
+        - 2 * kern12.mean()
+    )
+    .clamp(min=0)
+    .sqrt()
+)
+fabric.print(f"MMD = {mmd:.3f}")
 
 # Hit rate
 # xy = rearrange(x_pre, "b c h w -> b (c h w)")
