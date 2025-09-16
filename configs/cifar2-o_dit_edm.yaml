@@ -65,7 +65,7 @@ model:
     num_steps: 32
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 1.6
+    cfg: 1.0
     rho: 7
     S_churn: 0
     S_min: 0
@@ -81,7 +81,7 @@ training:
   optim:
     name: "adamw"
     lr: 1e-4
-    wd: 0.001
+    wd: 1e-6
     sched: "warmctt_10"
     min_lr: null          # only used when sched is plateau_xxx
   monitor:
