@@ -1,9 +1,12 @@
-# Add miniconda installation 
-conda create -n dtrak python=3.10 -y
+# 1) quit your current environment
+# 2) install miniconda 3 if not done
+# 3) comment the conda lines in your .bashrc (optional)
 
-source /home/dipam.goswami/miniconda/etc/profile.d/conda.sh
-# # Activate environment
-conda activate dtrak
+# Then:
+
+source ~/miniconda3/etc/profile.d/conda.sh
+conda create -n trak python=3.10.12 -y
+conda activate trak
 
 pip install --no-cache torch==2.5.1 torchvision==0.20.1 traker
 export CUDA_HOME=$CONDA_PREFIX

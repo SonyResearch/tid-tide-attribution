@@ -1,6 +1,8 @@
 import sys, os, argparse
 import time
 
+NEED_TRAK_ENV = ("dtrak", "das")
+
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
@@ -8,6 +10,7 @@ parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=100, required=False)
 parser.add_argument("--control_factor", type=float, default=10.0, required=False)
+parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
@@ -65,15 +68,18 @@ if remove_pre or remove_post:
 ###############################################################################
 
 
-def execute(call):
+def execute(call, in_trak_env=False):
     for ae in args_extra:
         call += " " + ae
     print("\n" + call + "\n")
     try:
-        os.system(call)
+        if in_trak_env:
+            os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
+        else:
+            os.system(call)
     except KeyboardInterrupt:
         print()
-        sys.exit()
+        # sys.exit()
 
 
 def get_arg_checkpoint(preorpost):
@@ -105,7 +111,7 @@ for instruct in args.what:
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("pre")
         call += f" --fn_out={logpath_pre}/samples.pt"
-        call += f" --num_gen={args.num_gen}"
+        call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
 
@@ -118,7 +124,7 @@ for instruct in args.what:
         call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
         os.makedirs(os.path.join(logpath_pre, "attrib"), exist_ok=True)
         os.system("rm -rf pointer_to/logs/attribute")
-        execute(call)
+        execute(call, in_trak_env=args.attrib in NEED_TRAK_ENV)
 
     # Train 2nd model
     if instruct == "tpost":
