@@ -41,9 +41,9 @@ class Attributor(object):
         device="cuda",
         batch_size=32,  # 8 for COCO
         num_workers=8,
-        loss_time_samples=10,   # 10 or 100
+        loss_time_samples=100,   # 10 or 100
         proj_dim=32768,  # faster when using 4096 dims for COCO
-        lamb=10
+        lamb=10e3
     ):
         self.conf = conf
         self.fabric = fabric
