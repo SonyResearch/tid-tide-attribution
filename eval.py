@@ -1,10 +1,12 @@
 import sys, os, argparse
 import torch, lightning
 from einops import rearrange
-from scipy import stats
+from omegaconf import OmegaConf
 
+# from scipy import stats
 # import open_clip, torchvision
 
+from lib import flexdataset
 from utils import print_utils, image_utils
 
 ###############################################################################
@@ -23,6 +25,10 @@ parser.add_argument("--device", type=str, default="cuda", required=False)
 args, args_extra = parser.parse_known_args()
 print_utils.print_config(args, bar="==")
 k = args.num_attrib
+
+# Load model config
+log_path, _ = os.path.split(args.fn_pre)
+conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
 
 ###############################################################################
 # PyTorch/Fabric
@@ -48,6 +54,15 @@ fabric.launch()
 # Data
 ###############################################################################
 
+fabric.print("Load dataset specs...")
+dataset = flexdataset.Dataset(
+    conf.data,
+    "orig-test",
+    seed=conf.seed,
+    augment=False,
+    return_extra=False,
+)
+
 fabric.print("Load generated data...")
 idx_pre, x_pre, y_pre, xgen_pre, extra_pre = torch.load(
     args.fn_pre, weights_only=True, map_location=fabric.device
@@ -63,13 +78,17 @@ for i in range(len(idx_pre)):
         y_pre[i] - y_post[i]
     ).abs().sum() < 1e-4, "ERROR: sample conditions do not match"
 
+fabric.print("Set images to [-1,1]...")
+xgen_pre = 2 * dataset.denormalize(xgen_pre) - 1
+xgen_post = 2 * dataset.denormalize(xgen_post) - 1
+
 # Just for informative purposes
 fn = os.path.splitext(args.fn_pre)[0] + "_cross_seed_sim.pt"
 cross_seed_sim, sim_max, sim_mean, sim_std = torch.load(
     fn, weights_only=True, map_location=fabric.device
 )
 fabric.print(
-    f"  Cross seed sim: max={sim_max:.2f}, mean={sim_mean:.2f}, std={sim_std:.2f}"
+    f"Cross-seed similarities: max={sim_max:.2f}, mean={sim_mean:.2f}, std={sim_std:.2f}"
 )
 
 ###############################################################################
@@ -91,7 +110,6 @@ fabric.print(
 
 # def get_clip_feats_image(x):
 #     # Do denormalization manually because we do not want to load a dataset just for that
-#     x = (x * 0.5 + 0.5).clamp(0, 1)
 #     x = (255.5 * x).to(torch.uint8).cpu()
 #     # Peprocess list of PIL images
 #     images = [to_pil(img) for img in x]
@@ -245,7 +263,7 @@ dist1 = (x1 - x2).pow(2).sum(-1).sqrt()
 dist2 = (y1 - y2).pow(2).sum(-1).sqrt()
 
 fabric.print("Euclidean distance:")
-compute_and_print_quantiles(dist1, dist2, fmt="6.2f")
+compute_and_print_quantiles(dist1, dist2, fmt="5.2f")
 
 fabric.print("=" * 100)
 
@@ -253,17 +271,26 @@ fabric.print("=" * 100)
 # Finish
 ###############################################################################
 
-# # Save
-# fabric.print("Save stuff...")
-# fn = os.path.splitext(args.fn_post)[0] + "_same_seed_sim.pt"
-# torch.save([sim1, sim2], fn)
-# fn = os.path.splitext(args.fn_post)[0] + f"_T-{threshold}.png"
-# pre_post_attrib = torch.cat([xgen_pre[:k][hit1], xgen_post[:k][hit1]], dim=0)
-# # fabric.print(pre_post_attrib.shape)  # [16, 3, 64, 64]
-# pre_post_attrib = (pre_post_attrib * 0.5 + 0.5).clamp(min=0, max=1)
-# image_utils.save_image_grid(
-#     pre_post_attrib, fn, ncols=int(pre_post_attrib.shape[0] / 2)
-# )
+# Save
+fabric.print("Save stuff...")
+if fabric.is_global_zero:
+    fn = os.path.splitext(args.fn_post)[0] + "_eval_data.pt"
+    data = {
+        "sim_targets": sim1.cpu(),
+        "sim_control": sim2.cpu(),
+        "dist_targets": dist1.cpu(),
+        "dist_control": dist2.cpu(),
+    }
+    torch.save(data, fn)
+    for pp, xx in zip(["pre", "post"], [xgen_pre, xgen_post]):
+        for tt in ["targets", "control"]:
+            if tt == "targets":
+                x = xx[:k]
+            else:
+                x = xx[k:]
+            x = x[: min(100, len(x))]
+            fn = os.path.splitext(args.fn_post)[0] + f"_eval_img-{tt}-{pp}.png"
+            image_utils.save_image_grid(x, fn)
 
 # Done
 fabric.print("Done!")
