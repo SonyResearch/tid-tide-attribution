@@ -274,7 +274,7 @@ fabric.print("=" * 100)
 # Save
 fabric.print("Save stuff...")
 if fabric.is_global_zero:
-    fn = os.path.splitext(args.fn_post)[0] + "_eval_data.pt"
+    fn = os.path.join(os.path.split(args.fn_post)[0], "eval_data.pt")
     data = {
         "sim_targets": sim1.cpu(),
         "sim_control": sim2.cpu(),
@@ -289,7 +289,7 @@ if fabric.is_global_zero:
             else:
                 x = xx[k:]
             x = (x[: min(100, len(x))] + 1) / 2
-            fn = os.path.splitext(args.fn_post)[0] + f"_eval_img-{tt}-{pp}.png"
+            fn = os.path.join(os.path.split(args.fn_post)[0], f"eval_img-{tt}-{pp}.png")
             image_utils.save_image_grid(x, fn)
 
 # Done
