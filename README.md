@@ -62,6 +62,11 @@ where:
 * `gpost` means generation for the second model
 * `e` means evaluation
 
+To run the plotting script:
+```bash
+python plot_boxplot.py --job=cifar10-o_dit_edm --methods=random,dtrak,das --fn_out=pointer_to/plots/boxplot1.png
+```
+
 ## Train
 
 ### Basic trainings
