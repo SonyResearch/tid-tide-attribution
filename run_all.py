@@ -26,7 +26,7 @@ for i, aux in enumerate(args.what):
         input("Are you sure you want to generate pre? ")
 
 if "cifar2" in args.job:
-    args.num_removal = int(17 * args.topk_factor)
+    args.num_removal = int(100 * args.topk_factor)
 elif "cifar10" in args.job:
     args.num_removal = int(100 * args.topk_factor)
 elif "celeba" in args.job:
