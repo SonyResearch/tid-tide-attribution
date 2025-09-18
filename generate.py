@@ -24,9 +24,9 @@ parser.add_argument("--num_viz", type=int, default=10, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
-parser.add_argument("--seed", type=int, default=45, required=False)
+parser.add_argument("--data_seed", type=int, default=1, required=False)
 args, args_extra = parser.parse_known_args()
-assert 2 * (args.num_viz**2) <= args.num_gen
+visualize = 2 * (args.num_viz**2) <= args.num_gen
 log_path, _ = os.path.split(args.checkpoint)
 # method_path, _ = os.path.split(args.fn_out)
 
@@ -66,8 +66,8 @@ fabric = lightning.Fabric(
     precision=conf.slurm.precision,
 )
 fabric.launch()
-fabric.seed_everything(args.seed, workers=True)  # common seed same model in all GPUs
-random.seed(args.seed)
+fabric.seed_everything(conf.seed, workers=True)  # common seed same model in all GPUs
+random.seed(conf.seed)
 fabric.barrier()
 
 # Print config
@@ -88,7 +88,9 @@ ds_samples = flexdataset.Dataset(
     return_extra=False,
     verbose=fabric.is_global_zero,
 )
-ds_samples.set_num_datapoints(int(args.num_gen * args.expand_factor), seed=args.seed)
+ds_samples.set_num_datapoints(
+    int(args.num_gen * args.expand_factor), seed=args.data_seed
+)
 
 # Dataloaders
 loader = torch.utils.data.DataLoader(
@@ -260,14 +262,15 @@ with torch.inference_mode():
         # pt save
         torch.save([all_idx, all_x, all_y, all_xgen, all_extra], args.fn_out)
         # png save
-        fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
-        n = args.num_viz**2
-        tmp = ds_samples.denormalize(all_xgen)
-        tmp = torch.stack([tmp[:n], tmp[-n:]], dim=0)
-        a, b, c, h, w = tmp.size()
-        tmp = tmp.view(a, -1, args.num_viz, c, h, w)
-        tmp = rearrange(tmp, "a b v c h w -> (v a b) c h w")
-        image_utils.save_image_grid(tmp, fn, ncols=args.num_viz * 2)
+        if visualize:
+            fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
+            n = args.num_viz**2
+            tmp = ds_samples.denormalize(all_xgen)
+            tmp = torch.stack([tmp[:n], tmp[-n:]], dim=0)
+            a, b, c, h, w = tmp.size()
+            tmp = tmp.view(a, -1, args.num_viz, c, h, w)
+            tmp = rearrange(tmp, "a b v c h w -> (v a b) c h w")
+            image_utils.save_image_grid(tmp, fn, ncols=args.num_viz * 2)
 
 
 fabric.print("Done.")
