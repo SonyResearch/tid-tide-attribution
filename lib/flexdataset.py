@@ -2,6 +2,8 @@ import sys, os
 import torch, torchvision
 import math
 
+PERFORM_ID_CHECK = False
+
 ###################################################################################################
 
 
@@ -51,6 +53,14 @@ class Dataset(torch.utils.data.Dataset):
         # Expand path
         for i in range(len(self.filenames)):
             self.filenames[i] = os.path.join(conf.path, self.filenames[i])
+        # ID check
+        if PERFORM_ID_CHECK:
+            if self.verbose:
+                print("  [Performing ID check; this may take some time]")
+            for fullfn in self.filenames:
+                idx = int(os.path.splitext(os.path.split(fullfn)[-1])[0])
+                i = torch.load(fullfn, weights_only=True, mmap="cpu")[0]
+                assert idx == i
         # Transform
         self.normalize = torchvision.transforms.Normalize(
             mean=self.meta["image_mean"] if self.znorm else 0.5,
@@ -70,8 +80,7 @@ class Dataset(torch.utils.data.Dataset):
         new_filenames = []
         for fullfn in self.filenames:
             # We leverage the fact that the filename is directly the image idx
-            fn = os.path.splitext(os.path.split(fullfn)[-1])[0]
-            idx = int(fn)
+            idx = int(os.path.splitext(os.path.split(fullfn)[-1])[0])
             if idx not in id_set:
                 new_filenames.append(fullfn)
         if self.verbose:
