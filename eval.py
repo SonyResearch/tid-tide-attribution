@@ -288,7 +288,7 @@ if fabric.is_global_zero:
                 x = xx[:k]
             else:
                 x = xx[k:]
-            x = x[: min(100, len(x))]
+            x = (x[: min(100, len(x))] + 1) / 2
             fn = os.path.splitext(args.fn_post)[0] + f"_eval_img-{tt}-{pp}.png"
             image_utils.save_image_grid(x, fn)
 
