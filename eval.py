@@ -101,6 +101,33 @@ fabric.print(
 #     feats = clip_model.encode_image(x)
 #     return torch.nn.functional.normalize(feats, dim=-1)
 
+###############################################################################
+# Aux functions
+###############################################################################
+
+
+def compute_and_print_quantiles(
+    target, control, q=[0.05, 0.25, 0.5, 0.75, 0.95], fmt="5.3f"
+):
+    quants = torch.FloatTensor(q).to(target.device)
+    qtarget = torch.quantile(target, quants)
+    qcontrol = torch.quantile(control, quants)
+    fmtq = " {:" + fmt.split(".")[0] + ".2f} "
+    fmtv = " {:" + fmt + "} "
+    fabric.print(f"   Quantile      = ", end="")
+    for val in quants.tolist():
+        fabric.print(fmtq.format(val), end="")
+    fabric.print()
+    fabric.print(f"   Target seeds  = ", end="")
+    for val in qtarget.tolist():
+        fabric.print(fmtv.format(val), end="")
+    fabric.print()
+    fabric.print(f"   Control seeds = ", end="")
+    for val in qcontrol.tolist():
+        fabric.print(fmtv.format(val), end="")
+    fabric.print()
+    return qtarget, qcontrol, q
+
 
 ###############################################################################
 # Compute measures
@@ -121,13 +148,13 @@ x1, y1 = xy1[:k], xy1[k:]
 x2, y2 = xy2[:k], xy2[k:]
 sim1 = (x1 * x2).sum(-1)
 sim2 = (y1 * y2).sum(-1)
-mu1 = sim1.mean()
-mu2 = sim2.mean()
-ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
-ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
-fabric.print("Average similarity:")
-fabric.print(f"  Target seeds  = {mu1:.3f}+-{ci1:.3f}")
-fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
+# mu1 = sim1.mean()
+# mu2 = sim2.mean()
+# ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
+# ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
+# fabric.print("Average similarity:")
+# fabric.print(f"  Target seeds  = {mu1:.3f}+-{ci1:.3f}")
+# fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
 
 # # Similarity lift
 # lift = mu1 - mu2
@@ -135,42 +162,28 @@ fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
 # fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
 
 # Similarity quantiles
-q = torch.FloatTensor([0.05, 0.25, 0.5, 0.75, 0.95]).to(sim1.device)
-quant1 = torch.quantile(sim1, q)
-quant2 = torch.quantile(sim2, q)
-fabric.print("Similarity quantiles:")
-fabric.print(f"                  ", end="")
-for val in q.tolist():
-    fabric.print(f" {val:4.2f}  ", end="")
-fabric.print()
-fabric.print(f"  Target seeds  = ", end="")
-for val in quant1.tolist():
-    fabric.print(f" {val:5.3f} ", end="")
-fabric.print()
-fabric.print(f"  Control seeds = ", end="")
-for val in quant2.tolist():
-    fabric.print(f" {val:5.3f} ", end="")
-fabric.print()
+fabric.print("Cosine similarity:")
+compute_and_print_quantiles(sim1, sim2, fmt="5.3f")
 
 # MMD
 #    see https://jmlr.csail.mit.edu/papers/volume13/gretton12a/gretton12a.pdf
 #    using Laplacian kernel
-kernbw = 0.02
-kern1 = (-(sim1.view(-1, 1) - sim1.view(1, -1)).abs() / kernbw).exp()
-kern1.fill_diagonal_(0)
-kern2 = (-(sim2.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
-kern2.fill_diagonal_(0)
-kern12 = (-(sim1.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
-mmd = (
-    (
-        kern1.sum() / (len(sim1) * (len(sim1) - 1))
-        + kern2.sum() / (len(sim2) * (len(sim2) - 1))
-        - 2 * kern12.mean()
-    )
-    .clamp(min=0)
-    .sqrt()
-)
-fabric.print(f"MMD = {mmd:.3f}")
+# kernbw = 0.02
+# kern1 = (-(sim1.view(-1, 1) - sim1.view(1, -1)).abs() / kernbw).exp()
+# kern1.fill_diagonal_(0)
+# kern2 = (-(sim2.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
+# kern2.fill_diagonal_(0)
+# kern12 = (-(sim1.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
+# mmd = (
+#     (
+#         kern1.sum() / (len(sim1) * (len(sim1) - 1))
+#         + kern2.sum() / (len(sim2) * (len(sim2) - 1))
+#         - 2 * kern12.mean()
+#     )
+#     .clamp(min=0)
+#     .sqrt()
+# )
+# fabric.print(f"MMD = {mmd:.3f}")
 
 # Hit rate
 # xy = rearrange(x_pre, "b c h w -> b (c h w)")
@@ -198,30 +211,41 @@ fabric.print(f"MMD = {mmd:.3f}")
 # fabric.print(f"  Target seeds  = {mu1:4.1f}+-{ci1:4.1f}")
 # fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
 
-hr = {}
-for thres in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
-    hit1 = sim1 < thres
-    hit2 = sim2 < thres
-    mu1 = hit1.float().mean()
-    mu2 = hit2.float().mean()
-    ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
-    ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
-    hr[str(thres)] = [100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2]
-fabric.print("Change rate (%) for threshold: ")
-fabric.print("                   ", end="")
-for thres in hr.keys():
-    fabric.print(f"   {float(thres):4.2f}   ", end="")
-fabric.print()
-fabric.print("  Target seeds  =  ", end="")
-for thres in hr.keys():
-    mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu1:4.1f}+-{ci1:3.1f} ", end="")
-fabric.print()
-fabric.print("  Control seeds =  ", end="")
-for thres in hr.keys():
-    mu1, ci1, mu2, ci2 = hr[thres]
-    fabric.print(f"{mu2:4.1f}+-{ci2:3.1f} ", end="")
-fabric.print()
+# hr = {}
+# for thres in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
+#     hit1 = sim1 < thres
+#     hit2 = sim2 < thres
+#     mu1 = hit1.float().mean()
+#     mu2 = hit2.float().mean()
+#     ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
+#     ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
+#     hr[str(thres)] = [100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2]
+# fabric.print("Change rate (%) for threshold: ")
+# fabric.print("                   ", end="")
+# for thres in hr.keys():
+#     fabric.print(f"   {float(thres):4.2f}   ", end="")
+# fabric.print()
+# fabric.print("  Target seeds  =  ", end="")
+# for thres in hr.keys():
+#     mu1, ci1, mu2, ci2 = hr[thres]
+#     fabric.print(f"{mu1:4.1f}+-{ci1:3.1f} ", end="")
+# fabric.print()
+# fabric.print("  Control seeds =  ", end="")
+# for thres in hr.keys():
+#     mu1, ci1, mu2, ci2 = hr[thres]
+#     fabric.print(f"{mu2:4.1f}+-{ci2:3.1f} ", end="")
+# fabric.print()
+
+# MSE
+xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
+xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
+x1, y1 = xy1[:k], xy1[k:]
+x2, y2 = xy2[:k], xy2[k:]
+dist1 = (x1 - x2).pow(2).sum(-1).sqrt()
+dist2 = (y1 - y2).pow(2).sum(-1).sqrt()
+
+fabric.print("Euclidean distance:")
+compute_and_print_quantiles(dist1, dist2, fmt="6.2f")
 
 fabric.print("=" * 100)
 
