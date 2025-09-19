@@ -34,7 +34,7 @@ class Attributor(object):
         unlearn_batch_size=80,
         unlearn_grad_accum_steps=625,
         eps=1e-6,
-        validate_attrib_set=True,
+        validate_attrib_set=False,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -83,7 +83,8 @@ class Attributor(object):
 
         # Computing or loading the fisher information matrix
         fisher_path = os.path.join(self.method_path, "unlearning_fisher-train.pt")
-        if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
+        # if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
+        if not os.path.exists(fisher_path):
             self.fabric.print(
                 "Computing the fisher information matrix for all samples in training set before unlearning"
             )
@@ -342,16 +343,16 @@ class Attributor(object):
         train_influence = final_training_loss - self.initial_training_loss
 
         influence_sorted = -np.sort(-train_influence)
-        print("Most influential loss values: ", influence_sorted[:top_k_attrib])
+        # print("Most influential loss values: ", influence_sorted[:top_k_attrib])
 
         rank_idx = torch.tensor(np.argsort(-train_influence))
 
         if self.validate_attrib_set:
             train_influence_gen = final_gen_loss - self.initial_gen_loss
-            print(
-                "Loss difference of samples from generated attrib set: ",
-                train_influence_gen,
-            )
+            # print(
+            #     "Loss difference of samples from generated attrib set: ",
+            #     train_influence_gen,
+            # )
 
         fn_unlearn_indices = os.path.join(
             self.method_path, "sample_wise_unlearning_indices"
