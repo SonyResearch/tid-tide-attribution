@@ -174,17 +174,16 @@ class Attributor(object):
             fn_unlearn_indices = os.path.join(
                 self.method_path, "sample_wise_unlearning_indices"
             )
-            if not FORCE_ALL_CALCS and os.path.exists(fn_unlearn_indices):
-                fn_unlearn_idx = os.path.join(
-                    fn_unlearn_indices, f"unlearning_indices-{idx}.pt"
+            fn_unlearn_idx = os.path.join(
+                fn_unlearn_indices, f"unlearning_indices-{idx}.pt"
+            )
+            if not FORCE_ALL_CALCS and os.path.exists(fn_unlearn_indices) and os.path.exists(fn_unlearn_idx):
+                print(
+                    "Loading attribution indexes already computing with unlearned model"
                 )
-                if os.path.exists(fn_unlearn_idx):
-                    print(
-                        "Loading attribution indexes already computing with unlearned model"
-                    )
-                    att = torch.load(
-                        fn_unlearn_idx, map_location=self.device, weights_only=True
-                    )[:top_k_attrib]
+                att = torch.load(
+                    fn_unlearn_idx, map_location=self.device, weights_only=True
+                )[:top_k_attrib]
             else:
                 print(f"Unlearning the model for sample {idx}")
                 att = self.run_attrib_per_sample(
