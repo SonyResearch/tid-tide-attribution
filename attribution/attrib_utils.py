@@ -6,16 +6,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tqdm import tqdm
 from torch.func import vmap
-from trak.utils import is_not_buffer
 
 
 # compute loss for a single sample at a time
-def compute_loss(model,
-                 weights,
-                 buffers,
-                 loss_configs,
-                 x,
-                 y):
+def compute_loss(model, weights, buffers, loss_configs, x, y):
     x = x.unsqueeze(0)
     y = y.unsqueeze(0)
 
@@ -26,7 +20,7 @@ def compute_loss(model,
     s = torch.randn([len(x), 1, 1, 1], device=x.device)
     sigma = (sigma_P_std * s + sigma_P_mean).exp()
     noise = sigma * torch.randn_like(x)
-    noisy_x = x+noise
+    noisy_x = x + noise
 
     xhat = torch.func.functional_call(
         model, (weights, buffers), args=(noisy_x, sigma.view(-1), y)
@@ -38,11 +32,11 @@ def compute_loss(model,
 
 # defines a function that takes in data, model, and noise scheduler and outputs the gradients using vmap
 def grads_loss(x, y, model, grads_fn, func_weights, func_buffers, loss_configs):
-    # compute the gradients 
-    gs = vmap(grads_fn,
-              in_dims=(None, None, None, None, 0, 0),
-              randomness='different')(model, func_weights, func_buffers, loss_configs, x, y)
-    
+    # compute the gradients
+    gs = vmap(grads_fn, in_dims=(None, None, None, None, 0, 0), randomness="different")(
+        model, func_weights, func_buffers, loss_configs, x, y
+    )
+
     return gs
 
 
@@ -76,10 +70,15 @@ def estimate_fisher(model, data_loader, loss_configs, num_epochs=5):
             y = y.cuda()
 
             # compute the gradients
-            grad = grads_loss(x, y, model, grads_fn, func_weights, func_buffers, loss_configs)
+            grad = grads_loss(
+                x, y, model, grads_fn, func_weights, func_buffers, loss_configs
+            )
             # print(grad)
             with torch.no_grad():
-                fisher_avg = {key: grad[key].double().square().mean(dim=0).detach() for key in grad.keys()}
+                fisher_avg = {
+                    key: grad[key].double().square().mean(dim=0).detach()
+                    for key in grad.keys()
+                }
                 if fisher_accum is None:
                     fisher_accum = fisher_avg
                 else:
@@ -91,14 +90,23 @@ def estimate_fisher(model, data_loader, loss_configs, num_epochs=5):
 
     # average the fisher information
     with torch.no_grad():
-        fisher_diagonals = {key: (fisher_accum[key] / accum_count) for key in fisher_accum.keys()}
+        fisher_diagonals = {
+            key: (fisher_accum[key] / accum_count) for key in fisher_accum.keys()
+        }
 
     print("Fisher info estimation done...")
     return fisher_diagonals
 
 
-
-def collect_loss(model, data_loader, model_configs, time_samples=20, avg_timesteps=False, init_random_seed=0, device='cuda'):
+def collect_loss(
+    model,
+    data_loader,
+    model_configs,
+    time_samples=20,
+    avg_timesteps=False,
+    init_random_seed=0,
+    device="cuda",
+):
     """
     Collect EDM loss for each training sample.
     IMPORTANT: Fix batch_size, time_samples, and init_random_seed to retain same random noise for each train point.
@@ -117,13 +125,16 @@ def collect_loss(model, data_loader, model_configs, time_samples=20, avg_timeste
     rho = model_configs.sampler.rho
     sigma_data = model_configs.loss.sigma_data
 
-    timesteps = torch.tensor((
-        sigma_max ** (1 / rho)
-        + step_indices
-        / (time_samples - 1)
-        * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
-    ) ** rho)
-    print("Sigma values for computing loss: ",timesteps.tolist())
+    timesteps = torch.tensor(
+        (
+            sigma_max ** (1 / rho)
+            + step_indices
+            / (time_samples - 1)
+            * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
+        )
+        ** rho
+    )
+    print("Sigma values for computing loss: ", timesteps.tolist())
 
     losses = []
     batch_id = 0
@@ -136,25 +147,31 @@ def collect_loss(model, data_loader, model_configs, time_samples=20, avg_timeste
                 idx, x, y = batch[:3]
             else:
                 raise NotImplementedError
-            
+
             x = x.to(device)
             current_bs = x.shape[0]
-            x = x.unsqueeze(1).expand(-1, time_samples, -1, -1, -1).reshape(-1, *x.shape[-3:])
+            x = (
+                x.unsqueeze(1)
+                .expand(-1, time_samples, -1, -1, -1)
+                .reshape(-1, *x.shape[-3:])
+            )
             # print("Input min/max:", x.min().item(), x.max().item())
 
             y = y.to(device)
             y = y.unsqueeze(1).expand(-1, time_samples, -1).reshape(-1, *y.shape[-1:])
 
             noise_seed = init_random_seed + batch_id
-            generator = torch.Generator(device='cuda')
+            generator = torch.Generator(device="cuda")
             generator.manual_seed(noise_seed)
 
             # with torch.no_grad():
             # multiple values of sigma for each sample in every batch
             sigma = timesteps.unsqueeze(0).T.repeat(1, current_bs).view(-1)
-            sigma = sigma.reshape(current_bs*time_samples, 1, 1, 1)  
-            noise = sigma * torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator)
-            noisy_x = x+noise
+            sigma = sigma.reshape(current_bs * time_samples, 1, 1, 1)
+            noise = sigma * torch.randn(
+                x.shape, device=x.device, dtype=x.dtype, generator=generator
+            )
+            noisy_x = x + noise
 
             xhat = model(noisy_x, sigma.view(-1), y)
             # print("model output nans: ",torch.isnan(xhat).any())
@@ -216,29 +233,7 @@ class GenDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, idx):
         return idx, self.samples[idx], self.labels[idx]
-    
+
 
 def count_parameters(model):
-    return sum(p.numel() for p in model.parameters()) # if p.requires_grad)
-
-
-
-def vectorize_and_ignore_buffers(g, params_dict=None):
-    """
-    gradients are given as a tuple :code:`(grad_w0, grad_w1, ... grad_wp)` where
-    :code:`p` is the number of weight matrices. each :code:`grad_wi` has shape
-    :code:`[batch_size, ...]` this function flattens :code:`g` to have shape
-    :code:`[batch_size, num_params]`.
-    """
-    # print(g)
-    batch_size = len(g[0])
-    # print("batch size ", batch_size)
-    out = []
-    if params_dict is not None:
-        for b in range(batch_size):
-            out.append(torch.cat([x[b].flatten() for i, x in enumerate(g) if is_not_buffer(i, params_dict)]))
-    else:
-        for b in range(batch_size):
-            out.append(torch.cat([x[b].flatten() for x in g]))
-    return torch.stack(out)
-
+    return sum(p.numel() for p in model.parameters())  # if p.requires_grad)
