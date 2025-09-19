@@ -9,12 +9,14 @@ from attribution.attrib_utils import (
     print_param_info,
     GenDataset,
     count_parameters,
-    vectorize_and_ignore_buffers,
 )
 from trak.projectors import ProjectionType, CudaProjector, BasicProjector
+from trak.utils import is_not_buffer
 from torch.func import vmap, grad
 
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
+
+FORCE_ALL_CALCS = True
 
 import trak
 
@@ -50,10 +52,7 @@ class Attributor(object):
         device="cuda",
         batch_size=32,  # 8 for COCO
         num_workers=8,
-        loss_time_samples=10,
         proj_dim=32768,  # faster when using 4096 dims for COCO
-        lamb=5e3,  # lamb = 5e3 expected to work, 5e2 for FICAR2, 5e4 for CIFAR10
-        force_train_gradient_calc=True,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -63,9 +62,21 @@ class Attributor(object):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.proj_dim = proj_dim
-        self.loss_time_samples = loss_time_samples
-        self.lamb = lamb
-        self.force_train_gradient_calc = force_train_gradient_calc
+        if conf.data.name == "cifar2":  # tuned
+            self.loss_time_samples = 10
+            self.lamb = 5e2
+        elif conf.data.name == "cifar10":  # tuning
+            self.loss_time_samples = 10
+            self.lamb = 5e4
+        elif conf.data.name == "celeba":
+            self.loss_time_samples = 10
+            self.lamb = 5e3
+        elif conf.data.name == "coco":
+            self.loss_time_samples = 10
+            self.lamb = 5e3
+        else:
+            self.loss_time_samples = 10
+            self.lamb = 5e3
 
     def run(
         self,
@@ -130,7 +141,7 @@ class Attributor(object):
 
         # for training set
         train_grad_path = os.path.join(self.method_path, "dtrak_train_grads.npy")
-        if self.force_train_gradient_calc or not os.path.exists(train_grad_path):
+        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
             self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(
                 train_grad_path,
@@ -326,3 +337,34 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)
             print(all_idx.shape)
             return all_idx
+
+
+###########################################################
+
+
+def vectorize_and_ignore_buffers(g, params_dict=None):
+    """
+    gradients are given as a tuple :code:`(grad_w0, grad_w1, ... grad_wp)` where
+    :code:`p` is the number of weight matrices. each :code:`grad_wi` has shape
+    :code:`[batch_size, ...]` this function flattens :code:`g` to have shape
+    :code:`[batch_size, num_params]`.
+    """
+    # print(g)
+    batch_size = len(g[0])
+    # print("batch size ", batch_size)
+    out = []
+    if params_dict is not None:
+        for b in range(batch_size):
+            out.append(
+                torch.cat(
+                    [
+                        x[b].flatten()
+                        for i, x in enumerate(g)
+                        if is_not_buffer(i, params_dict)
+                    ]
+                )
+            )
+    else:
+        for b in range(batch_size):
+            out.append(torch.cat([x[b].flatten() for x in g]))
+    return torch.stack(out)
