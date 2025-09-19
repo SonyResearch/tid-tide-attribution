@@ -135,6 +135,11 @@ top_attribute_indices = attrib.run(
     e_attrib,
     args.top_k_attrib,
 )
+assert (
+    top_attribute_indices.ndim == 2
+    and top_attribute_indices.size(0) == len(x_attrib)
+    and top_attribute_indices.size(1) == len(ds_train)
+)
 top_attribute_indices = top_attribute_indices.cpu().long()
 
 ###############################################################################
