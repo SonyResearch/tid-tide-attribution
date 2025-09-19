@@ -14,6 +14,8 @@ from attribution.attrib_utils import (
     GenDataset,
 )
 
+FORCE_ALL_CALCS = True
+
 
 class Attributor(object):
 
@@ -32,7 +34,7 @@ class Attributor(object):
         unlearn_batch_size=80,
         unlearn_grad_accum_steps=625,
         eps=1e-6,
-        validate_attrib_set=True
+        validate_attrib_set=True,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -48,7 +50,6 @@ class Attributor(object):
         self.unlearn_grad_accum_steps = unlearn_grad_accum_steps
         self.eps = eps
         self.validate_attrib_set = validate_attrib_set
-
 
     def run(
         self,
@@ -82,7 +83,7 @@ class Attributor(object):
 
         # Computing or loading the fisher information matrix
         fisher_path = os.path.join(self.method_path, "unlearning_fisher-train.pt")
-        if not os.path.exists(fisher_path):
+        if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
             self.fabric.print(
                 "Computing the fisher information matrix for all samples in training set before unlearning"
             )
@@ -109,7 +110,7 @@ class Attributor(object):
         initial_loss_path = os.path.join(
             self.method_path, "unlearning_initial-loss.npy"
         )
-        if not os.path.exists(initial_loss_path):
+        if FORCE_ALL_CALCS or not os.path.exists(initial_loss_path):
             self.fabric.print(
                 "Computing loss for all samples in training set before unlearning"
             )
@@ -139,7 +140,7 @@ class Attributor(object):
             initial_loss_gen_path = os.path.join(
                 self.method_path, "unlearning_initial-loss-gen-samples.npy"
             )
-            if not os.path.exists(initial_loss_gen_path):
+            if FORCE_ALL_CALCS or not os.path.exists(initial_loss_gen_path):
                 self.fabric.print(
                     "Computing loss for generated samples from attrib set before unlearning"
                 )
@@ -166,48 +167,49 @@ class Attributor(object):
 
         self.model = self.model_copy.to(self.device)  # restoring the initial model
         attrib_idx = []
-        for idx, (sample_x, sample_y) in enumerate(zip(samp_gen_attrib_x, samp_gen_attrib_y)):
+        for idx, (sample_x, sample_y) in enumerate(
+            zip(samp_gen_attrib_x, samp_gen_attrib_y)
+        ):
 
-            fn_unlearn_indices = os.path.join(self.method_path, "sample_wise_unlearning_indices")
-            if os.path.exists(fn_unlearn_indices):
-                fn_unlearn_idx = os.path.join(fn_unlearn_indices, f"unlearning_indices-{idx}.pt")
+            fn_unlearn_indices = os.path.join(
+                self.method_path, "sample_wise_unlearning_indices"
+            )
+            if not FORCE_ALL_CALCS and os.path.exists(fn_unlearn_indices):
+                fn_unlearn_idx = os.path.join(
+                    fn_unlearn_indices, f"unlearning_indices-{idx}.pt"
+                )
                 if os.path.exists(fn_unlearn_idx):
-                    print("Loading attribution indexes already computing with unlearned model")
+                    print(
+                        "Loading attribution indexes already computing with unlearned model"
+                    )
                     att = torch.load(
                         fn_unlearn_idx, map_location=self.device, weights_only=True
                     )[:top_k_attrib]
             else:
                 print(f"Unlearning the model for sample {idx}")
-                att = self.run_attrib_per_sample(idx, sample_x, sample_y, dl_gen, dl_train, top_k_attrib)
+                att = self.run_attrib_per_sample(
+                    idx, sample_x, sample_y, dl_gen, dl_train, top_k_attrib
+                )
             attrib_idx.append(att)
             # break
-        
+
         attrib_idx = torch.stack(attrib_idx)
         print(attrib_idx.shape)
         return attrib_idx
 
-
-    def run_attrib_per_sample(self,
-        idx,
-        sample_x,
-        sample_y,
-        dl_gen,
-        dl_train,
-        top_k_attrib,
-        save_ckpt=False
+    def run_attrib_per_sample(
+        self, idx, sample_x, sample_y, dl_gen, dl_train, top_k_attrib, save_ckpt=False
     ):
 
         ds_train = dl_train.dataset
         len_dataset = len(ds_train)
 
-        model = copy.deepcopy(
-            self.model
-        )
+        model = copy.deepcopy(self.model)
 
         fn_unlearn = os.path.join(
             self.method_path, f"unlearning_checkpoint-unlearn-{idx}.ckpt"
         )
-        if not os.path.exists(fn_unlearn):
+        if FORCE_ALL_CALCS or not os.path.exists(fn_unlearn):
             for p in model.parameters():
                 p.requires_grad_(True)
             model.train()
@@ -255,12 +257,10 @@ class Attributor(object):
 
                     self.fabric.backward(loss)
                     # Added cliping of gradients (not used in original code from authors)
-                    torch.nn.utils.clip_grad_norm_(
-                        model.parameters(), max_norm=1.0
-                    )  
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
                 with torch.no_grad():
                     for n, p in model.named_parameters():
-                        n = "_forward_module.module."+n
+                        n = "_forward_module.module." + n
                         update_p = (
                             self.unlearn_lr
                             * p.grad.double()
@@ -289,8 +289,10 @@ class Attributor(object):
         model.eval()
 
         # Computing loss for the training set after Unlearning
-        final_loss_path = os.path.join(self.method_path, f"unlearning_final-loss-{idx}.npy")
-        if not os.path.exists(final_loss_path):
+        final_loss_path = os.path.join(
+            self.method_path, f"unlearning_final-loss-{idx}.npy"
+        )
+        if FORCE_ALL_CALCS or not os.path.exists(final_loss_path):
             self.fabric.print(
                 "Computing loss for all samples in training set after unlearning"
             )
@@ -316,7 +318,7 @@ class Attributor(object):
             final_loss_gen_path = os.path.join(
                 self.method_path, f"unlearning_final-loss-gen-samples-{idx}.npy"
             )
-            if not os.path.exists(final_loss_gen_path):
+            if FORCE_ALL_CALCS or not os.path.exists(final_loss_gen_path):
                 self.fabric.print(
                     "Computing loss for generated samples from attrib set after unlearning"
                 )
@@ -352,9 +354,14 @@ class Attributor(object):
                 train_influence_gen,
             )
 
-        fn_unlearn_indices = os.path.join(self.method_path, "sample_wise_unlearning_indices")
+        fn_unlearn_indices = os.path.join(
+            self.method_path, "sample_wise_unlearning_indices"
+        )
         os.makedirs(os.path.join(fn_unlearn_indices), exist_ok=True)
-        
-        torch.save(rank_idx.cpu().long(), os.path.join(fn_unlearn_indices, f"unlearning_indices-{idx}.pt"))
+
+        torch.save(
+            rank_idx.cpu().long(),
+            os.path.join(fn_unlearn_indices, f"unlearning_indices-{idx}.pt"),
+        )
 
         return rank_idx[:top_k_attrib]
