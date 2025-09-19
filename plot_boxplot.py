@@ -7,6 +7,10 @@ METHOD_NAME = {
     "random": "Random",
     "dtrak": "DTRAK",
 }
+METHOD_COLOR = {
+    "random": "tab:blue",
+}
+BOX_SEP = 0.11
 
 # Load arguments
 parser = argparse.ArgumentParser()
@@ -48,13 +52,16 @@ for what in ["sim", "dist"]:
             if l == "T":
                 val = data[method][what + "_targets"]
                 sign = -1
-                cl = "tab:blue"
+                if method in METHOD_COLOR:
+                    cl = METHOD_COLOR[method]
+                else:
+                    cl = "tab:blue"
             else:
                 val = data[method][what + "_control"]
                 sign = 1
-                cl = "gainsboro"
+                cl = "whitesmoke"
             x.append(val.tolist())
-            pos.append(i + 1 + 0.12 * sign)
+            pos.append(i + 1 + BOX_SEP * sign)
             labels.append(l)
             colors.append(cl)
     bplot = ax.boxplot(
@@ -68,9 +75,9 @@ for what in ["sim", "dist"]:
         median.set_color("black")
     for patch, color in zip(bplot["boxes"], colors):
         patch.set_facecolor(color)
-    ax.set_xticks(torch.arange(1, len(args.methods) + 1).tolist(), methodstr)
-    ax.tick_params(axis="x", labelsize=8)
-    ax.tick_params(axis="y", labelsize=6)
-    ax.set_ylabel(ylabel)
+    ax.set_xticks(torch.arange(1, len(methodstr) + 1).tolist(), methodstr)
+    ax.tick_params(axis="x", labelsize=6)
+    ax.tick_params(axis="y", labelsize=5)
+    ax.set_ylabel(ylabel, fontsize=8)
 plt.tight_layout()
-plt.savefig("erase.png")
+plt.savefig(args.fn_out)
