@@ -14,6 +14,7 @@ from utils import pytorch_utils, print_utils
 parser = argparse.ArgumentParser()
 parser.add_argument("--conf", type=str, default=None, required=True)
 parser.add_argument("--use_scratch", action="store_true")
+parser.add_argument("--half_epochs", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Load config
@@ -23,6 +24,8 @@ conf = OmegaConf.load(args.conf)
 conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_extra))
 conf.path.logs = conf.slurm.logpath
 conf.data.path = conf.path.data
+if args.half_epochs:
+    conf.training.num_epochs = int(0.5 * conf.training.num_epochs)
 
 ###############################################################################
 # PyTorch/Fabric
