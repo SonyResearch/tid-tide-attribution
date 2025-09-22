@@ -15,23 +15,36 @@ BOX_SEP = 0.11
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
-parser.add_argument("--job", type=str, default=None, required=True)
+parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 args = parser.parse_args()
+args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
 
 # Load eval files
 print("Load data...")
 data = {}
 methodstr = []
-for method in args.methods:
-    fn = os.path.join(args.logpath, args.job + f"__post-{method}", "eval_data.pt")
-    data[method] = torch.load(fn, weights_only=True, map_location="cpu")
-    if method in METHOD_NAME:
-        methodstr.append(METHOD_NAME[method])
-    else:
-        methodstr.append(method)
+for i, job in enumerate(args.jobs):
+    for method in args.methods:
+        fn = os.path.join(args.logpath, job + f"_post-{method}", "eval_data.pt")
+        tmp = torch.load(fn, weights_only=True, map_location="cpu")
+        if i == 0:
+            data[method] = tmp
+            if method in METHOD_NAME:
+                methodstr.append(METHOD_NAME[method])
+            else:
+                methodstr.append(method)
+        else:
+            for key in data[method].keys():
+                data[method][key] = torch.cat([data[method][key], tmp[key]], dim=0)
+print("[Lengths ", end="")
+for k1 in data.keys():
+    for k2 in data[k1].keys():
+        print(f"| {k1} {k2} {len(data[k1][k2])} ", end="")
+print("]")
+
 
 # Plot
 print("Plotting...")
@@ -47,7 +60,7 @@ for what in ["sim", "dist"]:
     pos = []
     labels = []
     colors = []
-    for i, method in enumerate(data.keys()):
+    for i, method in enumerate(args.methods):
         for l in ["T", "C"]:
             if l == "T":
                 val = data[method][what + "_targets"]
@@ -67,8 +80,10 @@ for what in ["sim", "dist"]:
     bplot = ax.boxplot(
         x,
         positions=pos,
+        whis=[0.05, 0.95],
         tick_labels=labels,
         patch_artist=True,
+        showfliers=True,
         flierprops={"marker": "o", "markersize": 1},
     )
     for median in bplot["medians"]:
