@@ -16,6 +16,7 @@ class Attributor(object):
         device="cpu",
         batch_size=64,
         num_workers=8,
+        num_tsteps=32
     ):
         self.conf = conf
         self.fabric = fabric
@@ -24,6 +25,7 @@ class Attributor(object):
         self.device = device
         self.batch_size = batch_size
         self.num_workers = num_workers
+        self.num_tsteps = num_tsteps
 
     def run(
         self,
@@ -38,7 +40,8 @@ class Attributor(object):
         dims = samp_gen_attrib_x[0].view(-1).shape[0]
         print("Dims for computing radius: ", dims)
 
-        radius = t_steps[0][:-1] * torch.sqrt(torch.tensor(dims))
+        total_tsteps= t_steps[0][:-1]
+        radius = total_tsteps * torch.sqrt(torch.tensor(dims))
         radius = radius.to(self.device)
         print(radius.shape)
 
@@ -94,7 +97,7 @@ class Attributor(object):
                 all_idx.append(idx)
                 all_y.append(y)
 
-                dist = x - noised1
+                dist = x - noised1  # [100, 128, 32, 3072]
                 dist_q.append(
                     torch.abs(torch.norm(dist, dim=-1) - radius)
                 )  # [100, bs, 32]
@@ -103,8 +106,13 @@ class Attributor(object):
                 dist = torch.nn.functional.normalize(dist, dim=-1)
                 dist2 = torch.nn.functional.normalize(dist2, dim=-1)
                 cos_sim = (dist * dist2).sum(dim=-1)
-                # cos_sim = tops.pairwise_distance_matrix(dist,dist2,mode="cossim")
                 theta.append(cos_sim)  # [100, bs, 32]
+
+                # Not using tops bcoz it computes pairwaise sim matrix which is very big and exceeds available memory (also not desirable here)!
+                # dist = rearrange(dist, "b1 b2 t d -> (b1 b2 t) d")
+                # dist2 = rearrange(dist2, "b1 b2 t d -> (b1 b2 t) d")
+                # cos_sim = tops.pairwise_distance_matrix(dist,dist2,mode="cossim")
+                # cos_sim = rearrange(cos_sim, "(b1 b2 t) d -> b1 b2 t d", b1=len(samp_gen_attrib_x), b2=bsz, t=self.num_tsteps)
 
             del dist, dist2, noised1, expect1
             torch.cuda.empty_cache()
