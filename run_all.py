@@ -8,13 +8,16 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
-parser.add_argument("--num_attrib", type=int, default=100, required=False)
-parser.add_argument("--control_factor", type=float, default=10.0, required=False)
-parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
+parser.add_argument("--num_attrib", type=int, default=20, required=False)
+parser.add_argument("--control_factor", type=float, default=1.0, required=False)
+parser.add_argument("--expand_factor", type=float, default=3.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
+parser.add_argument("--data_seed", type=int, default=1, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
 args, args_extra = parser.parse_known_args()
+
+# Check what to do
 args.what = args.what.split(",")
 for i, aux in enumerate(args.what):
     if aux not in ("tpre", "gpre", "a", "tpost", "gpost", "e"):
@@ -25,21 +28,30 @@ for i, aux in enumerate(args.what):
     elif aux == "gpre" and i > 1:
         input("Are you sure you want to generate pre? ")
 
+# Set num_removal and num_gen depending on data set
 if "cifar2" in args.job:
     args.num_removal = int(100 * args.topk_factor)
 elif "cifar10" in args.job:
-    args.num_removal = int(100 * args.topk_factor)
+    args.num_removal = int(500 * args.topk_factor)
 elif "celeba" in args.job:
-    args.num_removal = int(250 * args.topk_factor)
+    args.num_removal = int(1600 * args.topk_factor)
 elif "coco" in args.job:
-    args.num_removal = int(200 * args.topk_factor)
+    args.num_removal = int(1200 * args.topk_factor)
 else:
     raise NotImplementedError
 args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
+# Define filenames
+jobname_pre = f"{args.job}_pre"
+jobname_post = f"{args.job}_post-{args.attrib}"
+logpath_pre = os.path.join(args.logpath, jobname_pre)
+logpath_post = os.path.join(args.logpath, jobname_post)
+fn_samples_pre = f"{logpath_pre}/samples.pt"
+fn_samples_post = f"{logpath_post}/samples.pt"
+fn_attributed = f"{logpath_pre}/attrib/{args.attrib}.pt"
+args.job = "_".join(args.job.split("_")[:3])
+
 # Path check
-logpath_pre = os.path.join(args.logpath, args.job + "__pre")
-logpath_post = os.path.join(args.logpath, args.job + "__post-" + args.attrib)
 remove_pre = False
 remove_post = False
 if "tpre" in args.what and os.path.exists(logpath_pre):
@@ -62,24 +74,24 @@ if remove_pre or remove_post:
     if remove_post:
         os.system(f"rm -rf {logpath_post}")
 
-
 ###############################################################################
 # Helper functions
 ###############################################################################
 
 
-def execute(call, in_trak_env=False):
+def execute(call, in_trak_env=False, execute=True):
     for ae in args_extra:
         call += " " + ae
     print("\n" + call + "\n")
-    try:
-        if in_trak_env:
-            os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
-        else:
-            os.system(call)
-    except KeyboardInterrupt:
-        print()
-        # sys.exit()
+    if execute:
+        try:
+            if in_trak_env:
+                os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
+            else:
+                os.system(call)
+        except KeyboardInterrupt:
+            print()
+            # sys.exit()
 
 
 def get_arg_checkpoint(preorpost):
@@ -103,15 +115,16 @@ for instruct in args.what:
 
     # Train 1st model
     if instruct == "tpre":
-        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__pre --conf=configs/{args.job}.yaml"
+        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_pre} --conf=configs/{args.job}.yaml"
         execute(call)
 
     # 1st generation
     if instruct == "gpre":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("pre")
-        call += f" --fn_out={logpath_pre}/samples.pt"
+        call += f" --fn_out={fn_samples_pre}"
         call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
+        call += f" --data_seed={args.data_seed}"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
 
@@ -119,36 +132,35 @@ for instruct in args.what:
     if instruct == "a":
         call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute --method={args.attrib}"
         call += get_arg_checkpoint("pre")
-        call += f" --fn_samples={logpath_pre}/samples.pt"
-        call += f" --fn_out={logpath_pre}/attrib/{args.attrib}.pt"
+        call += f" --fn_samples={fn_samples_pre}"
+        call += f" --fn_out={fn_attributed}"
         call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
-        os.makedirs(os.path.join(logpath_pre, "attrib"), exist_ok=True)
+        os.makedirs(os.path.split(fn_attributed)[0], exist_ok=True)
         os.system("rm -rf pointer_to/logs/attribute")
         execute(call, in_trak_env=args.attrib in NEED_TRAK_ENV)
 
     # Train 2nd model
     if instruct == "tpost":
-        call = f"python slurm/run.py --pyfile=train.py --jobname={args.job}__post-{args.attrib} --conf=configs/{args.job}.yaml"
-        call += (
-            f" data.remove_selected_datapoints={logpath_pre}/attrib/{args.attrib}.pt"
-        )
+        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_post} --conf=configs/{args.job}.yaml"
+        call += f" data.remove_selected_datapoints={fn_attributed}"
         execute(call)
 
     # 2nd generation
     if instruct == "gpost":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
         call += get_arg_checkpoint("post")
-        call += f" --pre_seeds={logpath_pre}/samples.pt"
-        call += f" --fn_out={logpath_post}/samples.pt"
+        call += f" --pre_seeds={fn_samples_pre}"
+        call += f" --fn_out={fn_samples_post}"
         call += f" --num_gen={args.num_gen}"
+        call += f" --data_seed={args.data_seed}"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
 
     # Evaluation
     if instruct == "e":
         call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
-        call += f" --fn_pre={logpath_pre}/samples.pt"
-        call += f" --fn_post={logpath_post}/samples.pt"
+        call += f" --fn_pre={fn_samples_pre}"
+        call += f" --fn_post={fn_samples_post}"
         call += f" --num_attrib={args.num_attrib}"
         os.system("rm -rf pointer_to/logs/evaluate")
         execute(call)
