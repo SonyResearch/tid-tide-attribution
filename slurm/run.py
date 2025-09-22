@@ -11,6 +11,7 @@ parser.add_argument("--nodelist", type=str, default="")
 parser.add_argument("--ngpus", type=int, default=1)  # per node
 parser.add_argument("--requeue", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
+parser.add_argument("--time", type=int, default=-1)  # in minutes
 parser.add_argument("--no_code_backup", action="store_true")
 args, args_extra = parser.parse_known_args()
 
@@ -59,6 +60,8 @@ arguments += [f"--account {args.account}"]
 arguments += [f"--nodes {args.nnodes}"]
 arguments += [f"--gres gpu:{args.ngpus}"]
 arguments += [f"--ntasks-per-node {max(1,args.ngpus)}"]
+if args.time > 0:
+    arguments += [f"--time {args.time}"]
 if args.requeue:
     arguments += [f"--requeue"]
 

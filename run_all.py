@@ -1,6 +1,7 @@
 import sys, os, argparse
 import time
 
+EXECUTE_CALLS = True
 NEED_TRAK_ENV = ("dtrak", "das")
 
 # Load arguments
@@ -14,6 +15,7 @@ parser.add_argument("--expand_factor", type=float, default=3.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
 parser.add_argument("--data_seed", type=int, default=1, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument("--time", type=int, default=-1, required=False)  # in minutes
 parser.add_argument("--use_last_ckpt", action="store_true")
 args, args_extra = parser.parse_known_args()
 
@@ -49,7 +51,7 @@ logpath_post = os.path.join(args.logpath, jobname_post)
 fn_samples_pre = f"{logpath_pre}/samples.pt"
 fn_samples_post = f"{logpath_post}/samples.pt"
 fn_attributed = f"{logpath_pre}/attrib/{args.attrib}.pt"
-args.job = "_".join(args.job.split("_")[:3])
+confname = "_".join(args.job.split("_")[:3])
 
 # Path check
 remove_pre = False
@@ -79,11 +81,11 @@ if remove_pre or remove_post:
 ###############################################################################
 
 
-def execute(call, in_trak_env=False, execute=True):
+def execute(call, in_trak_env=False):
     for ae in args_extra:
         call += " " + ae
     print("\n" + call + "\n")
-    if execute:
+    if EXECUTE_CALLS:
         try:
             if in_trak_env:
                 os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
@@ -115,12 +117,17 @@ for instruct in args.what:
 
     # Train 1st model
     if instruct == "tpre":
-        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_pre} --conf=configs/{args.job}.yaml"
+        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_pre}"
+        if args.time > 0:
+            call += f" --time={args.time}"
+        call += f" --conf=configs/{confname}.yaml"
         execute(call)
 
     # 1st generation
     if instruct == "gpre":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
+        if args.time > 0:
+            call += f" --time={args.time}"
         call += get_arg_checkpoint("pre")
         call += f" --fn_out={fn_samples_pre}"
         call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
@@ -130,7 +137,10 @@ for instruct in args.what:
 
     # Attribution
     if instruct == "a":
-        call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute --method={args.attrib}"
+        call = f"python slurm/run.py --pyfile=attrib.py --jobname=attribute"
+        if args.time > 0:
+            call += f" --time={args.time}"
+        call += f" --method={args.attrib}"
         call += get_arg_checkpoint("pre")
         call += f" --fn_samples={fn_samples_pre}"
         call += f" --fn_out={fn_attributed}"
@@ -141,13 +151,18 @@ for instruct in args.what:
 
     # Train 2nd model
     if instruct == "tpost":
-        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_post} --conf=configs/{args.job}.yaml"
+        call = f"python slurm/run.py --pyfile=train.py --jobname={jobname_post}"
+        if args.time > 0:
+            call += f" --time={args.time}"
+        call += f" --conf=configs/{confname}.yaml"
         call += f" data.remove_selected_datapoints={fn_attributed}"
         execute(call)
 
     # 2nd generation
     if instruct == "gpost":
         call = f"python slurm/run.py --pyfile=generate.py --jobname=generate"
+        if args.time > 0:
+            call += f" --time={args.time}"
         call += get_arg_checkpoint("post")
         call += f" --pre_seeds={fn_samples_pre}"
         call += f" --fn_out={fn_samples_post}"
@@ -159,6 +174,8 @@ for instruct in args.what:
     # Evaluation
     if instruct == "e":
         call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
+        if args.time > 0:
+            call += f" --time={args.time}"
         call += f" --fn_pre={fn_samples_pre}"
         call += f" --fn_post={fn_samples_post}"
         call += f" --num_attrib={args.num_attrib}"
