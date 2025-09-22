@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 from einops import rearrange
 
 from lib import flexdataset
+from utils import image_utils
 
 ###############################################################################
 
@@ -22,7 +23,7 @@ METRIC_NAME = {
     "cossim": "Cosine similarity",
     "eucdist": "Euclidean distance",
 }
-BOX_SEP = 0.2
+NUM_MAX_VIZ_IMG = 10
 
 ###############################################################################
 
@@ -36,6 +37,8 @@ parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
+fn_base, fn_ext = os.path.splitext(args.fn_out)
+
 
 # Load model config
 conf = OmegaConf.load(
@@ -82,10 +85,11 @@ xgen = {}
 for method in args.methods:
     idx[method] = {}
     xgen[method] = {}
-    for grp in ["control", "targets"]:
+    for grp in ["targets", "control"]:
         idx[method][grp] = {}
         xgen[method][grp] = {}
         for pp in ["pre", "post"]:
+            # Concat jobs
             idx[method][grp][pp] = None
             xgen[method][grp][pp] = None
             for job in args.jobs:
@@ -111,10 +115,38 @@ for method in args.methods:
 # Check idx
 print("Check idx match...")
 for method in args.methods:
-    for grp in ["control", "targets"]:
+    for grp in ["targets", "control"]:
         assert (
             idx[method][grp]["pre"] - idx[method][grp]["post"]
         ).abs().sum() < 0.5, f"\n{method} {grp} idxs do not match"
+
+###############################################################################
+
+# Viz xgen
+print("Viz images...")
+n = min(NUM_MAX_VIZ_IMG, args.num_attrib)
+x = []
+namemethod = []
+for i, method in enumerate(args.methods):
+    namemethod.append(METHOD_NAME[method] if method in METHOD_NAME else method)
+    for pp in ["pre", "post"]:
+        xt = xgen[method]["targets"][pp]
+        xc = xgen[method]["control"][pp]
+        xt = (xt[:n] + 1) / 2
+        xc = (xc[:n] + 1) / 2
+        xpp = image_utils.text_as_image(pp, xt.size()[1:]).unsqueeze(0)
+        xhor = torch.cat([xt, xpp, xc], dim=0)
+        if pp == "pre":
+            tmp = torch.zeros_like(xhor)
+            # tmp[0] = image_utils.text_as_image("Target", tmp.size()[1:])
+            tmp[0] = image_utils.text_as_image(namemethod[-1], tmp.size()[1:])
+            # tmp[-1] = image_utils.text_as_image("Control", tmp.size()[1:])
+            x.append(tmp)
+        x.append(xhor)
+    # namemethod.append("")
+# image_utils.save_image_nrows(x, namemethod, fn_base + "_imgrid.png")
+x = torch.cat(x, dim=0)
+image_utils.save_image_grid(x, fn_base + "_imgrid.png", ncols=len(xhor))
 
 ###############################################################################
 
@@ -127,7 +159,7 @@ for what in ["cossim", "eucdist"]:
     metrics[what] = {}
     for method in args.methods:
         metrics[what][method] = {}
-        for grp in ["control", "targets"]:
+        for grp in ["targets", "control"]:
             xpre = xgen[method][grp]["pre"]
             xpost = xgen[method][grp]["post"]
             if what == "cossim":
@@ -169,17 +201,17 @@ for i, met in enumerate(metnames):
             # Select
             if grp == "targets":
                 lb = "T"
-                sign = -1
+                offset = 0
                 cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
                 print(f"{q2:.3f} ({q1:.3f},{q3:.3f}) / ", end="")
             else:
                 lb = "C"
-                sign = 1
+                offset = 1
                 cl = "whitesmoke"
                 print(f"{q2:.3f} ({q1:.3f},{q3:.3f})")
             # Append
             x.append(vals.tolist())
-            pos.append(j + 1 + BOX_SEP * sign)
+            pos.append(3 * j + offset)
             labels.append(lb)
             colors.append(cl)
     bplot = ax.boxplot(
@@ -195,10 +227,11 @@ for i, met in enumerate(metnames):
         median.set_color("black")
     for patch, color in zip(bplot["boxes"], colors):
         patch.set_facecolor(color)
-    ax.set_xticks(torch.arange(1, len(methods) + 1).tolist(), methods)
+    ax.set_xlim(-1.5, 3 * len(methods) - 0.5)
+    ax.set_xticks((0.5 + 3 * torch.arange(len(methods))).tolist(), methods)
     ax.tick_params(axis="x", labelsize=6)
     ax.tick_params(axis="y", labelsize=5)
     ax.set_ylabel(namemetric, fontsize=8)
 print("=" * 80)
 plt.tight_layout()
-plt.savefig(args.fn_out)
+plt.savefig(fn_base + "_boxplot" + fn_ext)
