@@ -50,7 +50,7 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=32,  # 8 for COCO
+        batch_size=32,  # lower if images are >3x64x64
         num_workers=8,
         proj_dim=32768,  # faster when using 4096 dims for COCO
     ):
@@ -70,10 +70,10 @@ class Attributor(object):
             self.lamb = 5e4
         elif conf.data.name == "celeba":
             self.loss_time_samples = 10
-            self.lamb = 5e3
+            self.lamb = 5e4
         elif conf.data.name == "coco":
             self.loss_time_samples = 10
-            self.lamb = 5e3
+            self.lamb = 5e4
         else:
             self.loss_time_samples = 10
             self.lamb = 5e3
@@ -141,7 +141,9 @@ class Attributor(object):
 
         # for training set
         train_grad_path = os.path.join(self.method_path, "dtrak_train_grads.npy")
-        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
+        if FORCE_ALL_CALCS and os.path.exists(train_grad_path):
+            os.remove(train_grad_path)
+        if not os.path.exists(train_grad_path):
             self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(
                 train_grad_path,

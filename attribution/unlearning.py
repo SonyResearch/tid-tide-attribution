@@ -83,8 +83,7 @@ class Attributor(object):
 
         # Computing or loading the fisher information matrix
         fisher_path = os.path.join(self.method_path, "unlearning_fisher-train.pt")
-        # if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
-        if not os.path.exists(fisher_path):
+        if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
             self.fabric.print(
                 "Computing the fisher information matrix for all samples in training set before unlearning"
             )
@@ -178,7 +177,11 @@ class Attributor(object):
             fn_unlearn_idx = os.path.join(
                 fn_unlearn_indices, f"unlearning_indices-{idx}.pt"
             )
-            if not FORCE_ALL_CALCS and os.path.exists(fn_unlearn_indices) and os.path.exists(fn_unlearn_idx):
+            if (
+                not FORCE_ALL_CALCS
+                and os.path.exists(fn_unlearn_indices)
+                and os.path.exists(fn_unlearn_idx)
+            ):
                 print(
                     "Loading attribution indexes already computing with unlearned model"
                 )
