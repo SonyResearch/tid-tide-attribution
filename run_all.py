@@ -11,7 +11,7 @@ parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=20, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
-parser.add_argument("--expand_factor", type=float, default=3.0, required=False)
+parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
 parser.add_argument("--data_seed", type=int, default=1, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
@@ -22,8 +22,8 @@ args, args_extra = parser.parse_known_args()
 # Check what to do
 args.what = args.what.split(",")
 for i, aux in enumerate(args.what):
-    if aux not in ("tpre", "gpre", "a", "tpost", "gpost", "e"):
-        print("ERROR: Unknown instruction " + aux)
+    if aux not in ("tpre", "gpre", "a", "tpost", "gpost"):
+        print(f'ERROR: Unknown instruction "{aux}"')
         sys.exit()
     if aux == "tpre" and i > 0:
         input("Are you sure you want to train pre? ")
