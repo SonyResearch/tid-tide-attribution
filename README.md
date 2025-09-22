@@ -60,11 +60,10 @@ where:
 * `a` means compute attribution
 * `tpost` means training of the second model
 * `gpost` means generation for the second model
-* `e` means evaluation
 
-To run the plotting script:
+To run the eval script:
 ```bash
-python plot_boxplot.py --job=cifar10-o_dit_edm --methods=random,dtrak,das --fn_out=pointer_to/plots/boxplot1.png
+python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10
 ```
 
 ## Train

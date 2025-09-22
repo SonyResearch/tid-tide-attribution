@@ -45,23 +45,25 @@ for k1 in data.keys():
         print(f"| {k1} {k2} {len(data[k1][k2])} ", end="")
 print("]")
 
-
 # Plot
 print("Plotting...")
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14 * CM2I, 6 * CM2I), dpi=200)
 for what in ["sim", "dist"]:
+    # Preproc stuff
     if what == "sim":
         ax = ax1
         ylabel = "Cosine similairity"
     else:
         ax = ax2
         ylabel = "Euclidean distance"
+    print(f"  {ylabel}")
     x = []
     pos = []
     labels = []
     colors = []
     for i, method in enumerate(args.methods):
         for l in ["T", "C"]:
+            # Select
             if l == "T":
                 val = data[method][what + "_targets"]
                 sign = -1
@@ -73,10 +75,17 @@ for what in ["sim", "dist"]:
                 val = data[method][what + "_control"]
                 sign = 1
                 cl = "whitesmoke"
+            # Append
             x.append(val.tolist())
             pos.append(i + 1 + BOX_SEP * sign)
             labels.append(l)
             colors.append(cl)
+            # Compute & print
+            q1, q2, q3 = torch.quantile(
+                val, torch.FloatTensor([0.25, 0.5, 0.75])
+            ).tolist()
+            print(f"    {methodstr[i]}-{l} = {q2:.3f} [{q1:.3f},{q3:.3f}]")
+    # Do the actual plot
     bplot = ax.boxplot(
         x,
         positions=pos,

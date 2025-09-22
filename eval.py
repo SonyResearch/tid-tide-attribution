@@ -1,60 +1,49 @@
-import sys, os, argparse
-import torch, lightning
-from einops import rearrange
+import sys, argparse, os
 from omegaconf import OmegaConf
-
-# from scipy import stats
-# import open_clip, torchvision
+import torch
+import matplotlib.pyplot as plt
+from einops import rearrange
 
 from lib import flexdataset
-from utils import print_utils, image_utils
 
 ###############################################################################
-# Arguments
+
+# Definitions
+CM2I = 0.3937
+METHOD_NAME = {
+    "random": "Random",
+    "dtrak": "DTRAK",
+    "unlearning": "Unlearn",
+}
+METHOD_COLOR = {
+    "random": "tab:blue",
+}
+METRIC_NAME = {
+    "cossim": "Cosine similarity",
+    "eucdist": "Euclidean distance",
+}
+BOX_SEP = 0.2
+
 ###############################################################################
 
 # Load arguments
 parser = argparse.ArgumentParser()
-parser.add_argument("--fn_pre", type=str, default=None, required=True)
-parser.add_argument("--fn_post", type=str, default=None, required=True)
-parser.add_argument("--num_attrib", type=int, default=100, required=False)
-# parser.add_argument(
-#     "--path_clip_weights", type=str, default="pointer_to/cache/", required=False
-# )
-parser.add_argument("--device", type=str, default="cuda", required=False)
-args, args_extra = parser.parse_known_args()
-print_utils.print_config(args, bar="==")
-k = args.num_attrib
+parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument("--jobs", type=str, default=None, required=True)
+parser.add_argument("--methods", type=str, default=None, required=True)
+parser.add_argument("--num_attrib", type=int, default=20, required=False)
+parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
+args = parser.parse_args()
+args.jobs = args.jobs.split(",")
+args.methods = args.methods.split(",")
 
 # Load model config
-log_path, _ = os.path.split(args.fn_pre)
-conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
-
-###############################################################################
-# PyTorch/Fabric
-###############################################################################
-
-# Init pytorch
-torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
-torch.backends.cudnn.deterministic = False
-torch.set_float32_matmul_precision("medium")
-torch.autograd.set_detect_anomaly(False)
-
-# Init fabric
-fabric = lightning.Fabric(
-    accelerator=args.device,
-    devices=1,
-    num_nodes=1,
-    strategy=lightning.fabric.strategies.DDPStrategy(broadcast_buffers=False),
-    precision="32",
+conf = OmegaConf.load(
+    os.path.join(args.logpath, args.jobs[0] + "_pre", "configuration.yaml")
 )
-fabric.launch()
 
-###############################################################################
-# Data
-###############################################################################
-
-fabric.print("Load dataset specs...")
+# Load data
+print("Load data...")
 dataset = flexdataset.Dataset(
     conf.data,
     "orig-test",
@@ -62,235 +51,154 @@ dataset = flexdataset.Dataset(
     augment=False,
     return_extra=False,
 )
-
-fabric.print("Load generated data...")
-idx_pre, x_pre, y_pre, xgen_pre, extra_pre = torch.load(
-    args.fn_pre, weights_only=True, map_location=fabric.device
-)
-fabric.print(f"  {xgen_pre.size()}")
-idx_post, x_post, y_post, xgen_post, extra_post = torch.load(
-    args.fn_post, weights_only=True, map_location=fabric.device
-)
-fabric.print(f"  {xgen_post.size()}")
-for i in range(len(idx_pre)):
-    assert idx_pre[i] == idx_post[i], "ERROR: sample indices do not match"
-    assert (
-        y_pre[i] - y_post[i]
-    ).abs().sum() < 1e-4, "ERROR: sample conditions do not match"
-
-fabric.print("Set images to [-1,1]...")
-xgen_pre = 2 * dataset.denormalize(xgen_pre) - 1
-xgen_post = 2 * dataset.denormalize(xgen_post) - 1
-
-# Just for informative purposes
-fn = os.path.splitext(args.fn_pre)[0] + "_cross_seed_sim.pt"
-cross_seed_sim, sim_max, sim_mean, sim_std = torch.load(
-    fn, weights_only=True, map_location=fabric.device
-)
-fabric.print(
-    f"Cross-seed similarities: max={sim_max:.2f}, mean={sim_mean:.2f}, std={sim_std:.2f}"
-)
-
-###############################################################################
-# Load CLIP model
-###############################################################################
-
-# fabric.print("Load CLIP model...")
-# clip_model, _, clip_preprocess = open_clip.create_model_and_transforms(
-#     "ViT-L-14", pretrained="laion2b_s32b_b82k", cache_dir=args.path_clip_weights
-# )
-# clip_model.eval()  # model in train mode by default, impacts some models with BatchNorm or stochastic depth active
-# tokenizer = open_clip.get_tokenizer(
-#     "ViT-L-14", cache_dir=args.path_clip_weights
-# )  # ViT-L-14 - 768 dim embeddings
-# clip_model = clip_model.to(device=fabric.device)
-
-# to_pil = torchvision.transforms.ToPILImage()
-
-
-# def get_clip_feats_image(x):
-#     # Do denormalization manually because we do not want to load a dataset just for that
-#     x = (255.5 * x).to(torch.uint8).cpu()
-#     # Peprocess list of PIL images
-#     images = [to_pil(img) for img in x]
-#     x = torch.stack([clip_preprocess(img) for img in images])
-#     x = x.float().to(fabric.device)
-#     # Encode and return
-#     feats = clip_model.encode_image(x)
-#     return torch.nn.functional.normalize(feats, dim=-1)
-
-###############################################################################
-# Aux functions
-###############################################################################
-
-
-def compute_and_print_quantiles(
-    target, control, q=[0.05, 0.25, 0.5, 0.75, 0.95], fmt="5.3f"
-):
-    quants = torch.FloatTensor(q).to(target.device)
-    qtarget = torch.quantile(target, quants)
-    qcontrol = torch.quantile(control, quants)
-    fmtq = " {:" + fmt.split(".")[0] + ".2f} "
-    fmtv = " {:" + fmt + "} "
-    fabric.print(f"   Quantile      = ", end="")
-    for val in quants.tolist():
-        fabric.print(fmtq.format(val), end="")
-    fabric.print()
-    fabric.print(f"   Target seeds  = ", end="")
-    for val in qtarget.tolist():
-        fabric.print(fmtv.format(val), end="")
-    fabric.print()
-    fabric.print(f"   Control seeds = ", end="")
-    for val in qcontrol.tolist():
-        fabric.print(fmtv.format(val), end="")
-    fabric.print()
-    return qtarget, qcontrol, q
-
-
-###############################################################################
-# Compute measures
-###############################################################################
-
-fabric.print()
-fabric.print("Results")
-fabric.print("  " + args.fn_pre)
-fabric.print("  " + args.fn_post)
-fabric.print("=" * 100)
-
-# Similarities
-xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
-xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
-xy1 = torch.nn.functional.normalize(xy1, dim=-1)
-xy2 = torch.nn.functional.normalize(xy2, dim=-1)
-x1, y1 = xy1[:k], xy1[k:]
-x2, y2 = xy2[:k], xy2[k:]
-sim1 = (x1 * x2).sum(-1)
-sim2 = (y1 * y2).sum(-1)
-# mu1 = sim1.mean()
-# mu2 = sim2.mean()
-# ci1 = 1.96 * sim1.std() / (len(sim1) ** 0.5)
-# ci2 = 1.96 * sim2.std() / (len(sim2) ** 0.5)
-# fabric.print("Average similarity:")
-# fabric.print(f"  Target seeds  = {mu1:.3f}+-{ci1:.3f}")
-# fabric.print(f"  Control seeds = {mu2:.3f}+-{ci2:.3f}")
-
-# # Similarity lift
-# lift = mu1 - mu2
-# lift_ci = 1.96 * (sim1.var() / len(sim1) + sim2.var() / len(sim2)) ** 0.5
-# fabric.print(f"  [Similarity lift = {lift:+.3f}+-{lift_ci:.3f}]")
-
-# Similarity quantiles
-fabric.print("Cosine similarity:")
-compute_and_print_quantiles(sim1, sim2, fmt="5.3f")
-
-# MMD
-#    see https://jmlr.csail.mit.edu/papers/volume13/gretton12a/gretton12a.pdf
-#    using Laplacian kernel
-# kernbw = 0.02
-# kern1 = (-(sim1.view(-1, 1) - sim1.view(1, -1)).abs() / kernbw).exp()
-# kern1.fill_diagonal_(0)
-# kern2 = (-(sim2.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
-# kern2.fill_diagonal_(0)
-# kern12 = (-(sim1.view(-1, 1) - sim2.view(1, -1)).abs() / kernbw).exp()
-# mmd = (
-#     (
-#         kern1.sum() / (len(sim1) * (len(sim1) - 1))
-#         + kern2.sum() / (len(sim2) * (len(sim2) - 1))
-#         - 2 * kern12.mean()
-#     )
-#     .clamp(min=0)
-#     .sqrt()
-# )
-# fabric.print(f"MMD = {mmd:.3f}")
-
-# Hit rate
-# xy = rearrange(x_pre, "b c h w -> b (c h w)")
-# xy = torch.nn.functional.normalize(xy, dim=-1)
-# simref = torch.matmul(xy, xy.T)
-# simref = simref[torch.triu(torch.ones_like(simref) == 1, 1)]
-# # fabric.print(f"[Training data mean={simref.mean():.2f}, std={simref.std():.2f}]")
-# refthres = simref.mean() + 3 * simref.std()
-
-# xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
-# xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
-# xy1 = torch.nn.functional.normalize(xy1, dim=-1)
-# xy2 = torch.nn.functional.normalize(xy2, dim=-1)
-# x1, y1 = xy1[:k], xy1[k:]
-# x2, y2 = xy2[:k], xy2[k:]
-# sim1 = (x1 * x2).sum(-1)
-# sim2 = (y1 * y2).sum(-1)
-
-# mu1 = (sim1 < refthres).float().mean()
-# mu2 = (sim2 < refthres).float().mean()
-# ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
-# ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
-# mu1, ci1, mu2, ci2 = 100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2
-# fabric.print(f"Change rate (%) @ 3*sigma_traindata ({refthres:.2f}):")
-# fabric.print(f"  Target seeds  = {mu1:4.1f}+-{ci1:4.1f}")
-# fabric.print(f"  Control seeds = {mu2:4.1f}+-{ci2:4.1f}")
-
-# hr = {}
-# for thres in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]:
-#     hit1 = sim1 < thres
-#     hit2 = sim2 < thres
-#     mu1 = hit1.float().mean()
-#     mu2 = hit2.float().mean()
-#     ci1 = 1.96 * (mu1 * (1 - mu1) / len(sim1)) ** 0.5
-#     ci2 = 1.96 * (mu2 * (1 - mu2) / len(sim2)) ** 0.5
-#     hr[str(thres)] = [100 * mu1, 100 * ci1, 100 * mu2, 100 * ci2]
-# fabric.print("Change rate (%) for threshold: ")
-# fabric.print("                   ", end="")
-# for thres in hr.keys():
-#     fabric.print(f"   {float(thres):4.2f}   ", end="")
-# fabric.print()
-# fabric.print("  Target seeds  =  ", end="")
-# for thres in hr.keys():
-#     mu1, ci1, mu2, ci2 = hr[thres]
-#     fabric.print(f"{mu1:4.1f}+-{ci1:3.1f} ", end="")
-# fabric.print()
-# fabric.print("  Control seeds =  ", end="")
-# for thres in hr.keys():
-#     mu1, ci1, mu2, ci2 = hr[thres]
-#     fabric.print(f"{mu2:4.1f}+-{ci2:3.1f} ", end="")
-# fabric.print()
-
-# MSE
-xy1 = rearrange(xgen_pre, "b c h w -> b (c h w)")
-xy2 = rearrange(xgen_post, "b c h w -> b (c h w)")
-x1, y1 = xy1[:k], xy1[k:]
-x2, y2 = xy2[:k], xy2[k:]
-dist1 = (x1 - x2).pow(2).sum(-1).sqrt()
-dist2 = (y1 - y2).pow(2).sum(-1).sqrt()
-
-fabric.print("Euclidean distance:")
-compute_and_print_quantiles(dist1, dist2, fmt="5.2f")
-
-fabric.print("=" * 100)
-
-###############################################################################
-# Finish
-###############################################################################
-
-# Save
-fabric.print("Save stuff...")
-if fabric.is_global_zero:
-    fn = os.path.join(os.path.split(args.fn_post)[0], "eval_data.pt")
-    data = {
-        "sim_targets": sim1.cpu(),
-        "sim_control": sim2.cpu(),
-        "dist_targets": dist1.cpu(),
-        "dist_control": dist2.cpu(),
-    }
-    torch.save(data, fn)
-    for pp, xx in zip(["pre", "post"], [xgen_pre, xgen_post]):
-        for tt in ["targets", "control"]:
-            if tt == "targets":
-                x = xx[:k]
+data = {}
+for job in args.jobs:
+    data[job] = {}
+    for method in args.methods:
+        data[job][method] = {}
+        for pp in ["pre", "post"]:
+            if pp == "pre":
+                fn = os.path.join(args.logpath, job + f"_pre", "samples.pt")
             else:
-                x = xx[k:]
-            x = (x[: min(100, len(x))] + 1) / 2
-            fn = os.path.join(os.path.split(args.fn_post)[0], f"eval_img-{tt}-{pp}.png")
-            image_utils.save_image_grid(x, fn)
+                fn = os.path.join(args.logpath, job + f"_post-{method}", "samples.pt")
+            idx, x, y, xgen, extra = torch.load(
+                fn, weights_only=True, map_location="cpu"
+            )
+            data[job][method][pp] = {
+                "idx": idx,
+                "x": x,
+                "y": y,
+                "xgen": xgen,
+                "extra": extra,
+            }
+            print(f"  {job}  {method}  {pp}  ::  {len(x)}")
 
-# Done
-fabric.print("Done!")
+###############################################################################
+
+# Concatenate jobs and keep only useful data
+print("Select data, concatenate, and normalize [-1,1]...")
+idx = {}
+xgen = {}
+for method in args.methods:
+    idx[method] = {}
+    xgen[method] = {}
+    for grp in ["control", "targets"]:
+        idx[method][grp] = {}
+        xgen[method][grp] = {}
+        for pp in ["pre", "post"]:
+            idx[method][grp][pp] = None
+            xgen[method][grp][pp] = None
+            for job in args.jobs:
+                if grp == "control":
+                    aux_idx = data[job][method][pp]["idx"][args.num_attrib :]
+                    aux_xgen = data[job][method][pp]["xgen"][args.num_attrib :]
+                else:
+                    aux_idx = data[job][method][pp]["idx"][: args.num_attrib]
+                    aux_xgen = data[job][method][pp]["xgen"][: args.num_attrib]
+                if idx[method][grp][pp] == None:
+                    idx[method][grp][pp] = aux_idx
+                    xgen[method][grp][pp] = aux_xgen
+                else:
+                    idx[method][grp][pp] = torch.cat(
+                        [idx[method][grp][pp], aux_idx], dim=0
+                    )
+                    xgen[method][grp][pp] = torch.cat(
+                        [xgen[method][grp][pp], aux_xgen], dim=0
+                    )
+            # Denormalize
+            xgen[method][grp][pp] = 2 * dataset.denormalize(xgen[method][grp][pp]) - 1
+
+# Check idx
+print("Check idx match...")
+for method in args.methods:
+    for grp in ["control", "targets"]:
+        assert (
+            idx[method][grp]["pre"] - idx[method][grp]["post"]
+        ).abs().sum() < 0.5, f"\n{method} {grp} idxs do not match"
+
+###############################################################################
+
+# Metrics
+print("Compute metrics...")
+metrics = {}
+metnames = []
+for what in ["cossim", "eucdist"]:
+    metnames.append(what)
+    metrics[what] = {}
+    for method in args.methods:
+        metrics[what][method] = {}
+        for grp in ["control", "targets"]:
+            xpre = xgen[method][grp]["pre"]
+            xpost = xgen[method][grp]["post"]
+            if what == "cossim":
+                xpre = rearrange(xpre, "b c h w -> b (c h w)")
+                xpost = rearrange(xpost, "b c h w -> b (c h w)")
+                xpre = torch.nn.functional.normalize(xpre, dim=-1)
+                xpost = torch.nn.functional.normalize(xpost, dim=-1)
+                aux = (xpre * xpost).sum(-1)
+            elif what == "eucdist":
+                aux = (xpre - xpost).pow(2).sum((1, 2, 3)).sqrt()
+            else:
+                raise NotImplementedError
+            metrics[what][method][grp] = aux
+
+###############################################################################
+
+# Print & plot
+print("Print and plot...")
+fig, axes = plt.subplots(1, len(metnames), figsize=(15 * CM2I, 6 * CM2I), dpi=200)
+print("=" * 80)
+for i, met in enumerate(metnames):
+    namemetric = METRIC_NAME[met] if met in METRIC_NAME else met
+    ax = axes[i]
+    x = []
+    pos = []
+    labels = []
+    colors = []
+    methods = []
+    print(f"   {namemetric}:")
+    for j, method in enumerate(args.methods):
+        namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+        methods.append(namemethod)
+        print(f"      {namemethod}\r\t\t\t= ", end="")
+        for grp in ["targets", "control"]:
+            vals = metrics[met][method][grp]
+            q1, q2, q3 = torch.quantile(
+                vals, torch.FloatTensor([0.25, 0.5, 0.75])
+            ).tolist()
+            # Select
+            if grp == "targets":
+                lb = "T"
+                sign = -1
+                cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
+                print(f"{q2:.3f} ({q1:.3f},{q3:.3f}) / ", end="")
+            else:
+                lb = "C"
+                sign = 1
+                cl = "whitesmoke"
+                print(f"{q2:.3f} ({q1:.3f},{q3:.3f})")
+            # Append
+            x.append(vals.tolist())
+            pos.append(j + 1 + BOX_SEP * sign)
+            labels.append(lb)
+            colors.append(cl)
+    bplot = ax.boxplot(
+        x,
+        positions=pos,
+        whis=(5, 95),
+        tick_labels=labels,
+        patch_artist=True,
+        showfliers=True,
+        flierprops={"marker": "o", "markersize": 1},
+    )
+    for median in bplot["medians"]:
+        median.set_color("black")
+    for patch, color in zip(bplot["boxes"], colors):
+        patch.set_facecolor(color)
+    ax.set_xticks(torch.arange(1, len(methods) + 1).tolist(), methods)
+    ax.tick_params(axis="x", labelsize=6)
+    ax.tick_params(axis="y", labelsize=5)
+    ax.set_ylabel(namemetric, fontsize=8)
+print("=" * 80)
+plt.tight_layout()
+plt.savefig(args.fn_out)

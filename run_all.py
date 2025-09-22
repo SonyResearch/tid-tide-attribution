@@ -170,14 +170,3 @@ for instruct in args.what:
         call += f" --data_seed={args.data_seed}"
         os.system("rm -rf pointer_to/logs/generate")
         execute(call)
-
-    # Evaluation
-    if instruct == "e":
-        call = f"python slurm/run.py --pyfile=eval.py --jobname=evaluate"
-        if args.time > 0:
-            call += f" --time={args.time}"
-        call += f" --fn_pre={fn_samples_pre}"
-        call += f" --fn_post={fn_samples_post}"
-        call += f" --num_attrib={args.num_attrib}"
-        os.system("rm -rf pointer_to/logs/evaluate")
-        execute(call)
