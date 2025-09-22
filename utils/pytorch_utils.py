@@ -40,7 +40,7 @@ def get_scheduler(
 ):
     name = conf.sched.lower() if conf.sched is not None else "flat"
     sched_on_epoch = True
-    if name == "flat":
+    if name == "flat" or name == "ctt":
         sched = torch.optim.lr_scheduler.LambdaLR(
             optim,
             lr_lambda=lambda epoch: 1.0,
