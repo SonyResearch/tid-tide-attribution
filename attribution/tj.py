@@ -79,12 +79,12 @@ class Attributor(object):
                 n = rearrange(noised1, "bg n d -> (bg n) d")
                 r = rearrange(radius, "bg n -> (bg n) 1")
                 dist = tops.pairwise_distance_matrix(n, xtrain, mode="euc")
-                dist = (dist - r).abs()
+                dist = (dist - r).pow(2) / dim
                 dist = rearrange(dist, "(bg n) bt -> n bg bt", n=nt)
                 if self.beta is None:
                     sim_x1 = 1
                 else:
-                    sim_x1 = torch.exp(-self.beta * dist / (dim**0.5))
+                    sim_x1 = torch.exp(-self.beta * dist)
                 # Image similarity 2
                 n = rearrange(noised1, "bg n d -> n bg d")
                 e = rearrange(expect1, "bg n d -> n bg d")
