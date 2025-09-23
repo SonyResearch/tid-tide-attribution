@@ -78,7 +78,7 @@ fabric.print(print_utils.config_string(sampler_pars, bar=" ="))
 # Data
 ###############################################################################
 
-# Datasets
+# Default dataset
 fabric.print("Load data...")
 ds_samples = flexdataset.Dataset(
     conf.data,
@@ -88,21 +88,22 @@ ds_samples = flexdataset.Dataset(
     return_extra=False,
     verbose=fabric.is_global_zero,
 )
-ds_samples.set_num_datapoints(
-    int(args.num_gen * args.expand_factor), seed=args.data_seed
-)
 
-# Dataloaders
-loader = torch.utils.data.DataLoader(
-    ds_samples,
-    batch_size=args.batch_size,
-    shuffle=False,  # already shuffled when doing set_num_datapoints
-    num_workers=args.num_workers,
-    drop_last=False,
-    persistent_workers=False,
-    pin_memory=True,
-)
-if args.pre_seeds is not None:
+# Get data loader depending on pre_seeds
+if args.pre_seeds is None:
+    ds_samples.set_num_datapoints(
+        int(args.num_gen * args.expand_factor), seed=args.data_seed
+    )
+    loader = torch.utils.data.DataLoader(
+        ds_samples,
+        batch_size=args.batch_size,
+        shuffle=False,  # already shuffled when doing set_num_datapoints
+        num_workers=args.num_workers,
+        drop_last=False,
+        persistent_workers=False,
+        pin_memory=True,
+    )
+else:
     idx_pre, x_pre, y_pre, _, _ = torch.load(
         args.pre_seeds, weights_only=True, map_location="cpu"
     )
