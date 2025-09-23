@@ -87,14 +87,15 @@ def execute(call, in_trak_env=False):
         call += " " + ae
     print("\n" + call + "\n")
     if EXECUTE_CALLS:
+        if in_trak_env:
+            os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
+        else:
+            os.system(call)
         try:
-            if in_trak_env:
-                os.system("/bin/bash scripts/run_in_trak_env.sh " + call)
-            else:
-                os.system(call)
+            time.sleep(5)
         except KeyboardInterrupt:
-            print()
-            # sys.exit()
+            print("\n[CTRL+C]")
+            sys.exit()
 
 
 def get_arg_checkpoint(preorpost):
