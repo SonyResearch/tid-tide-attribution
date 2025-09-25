@@ -9,12 +9,14 @@ from attribution.attrib_utils import (
     print_param_info,
     GenDataset,
     count_parameters,
-    vectorize_and_ignore_buffers
 )
 from trak.projectors import ProjectionType, CudaProjector, BasicProjector
+from trak.utils import is_not_buffer
 from torch.func import vmap, grad
 
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
+
+FORCE_ALL_CALCS = True
 
 import trak
 trak.test_install(use_fast_jl=True)
@@ -22,12 +24,20 @@ trak.test_install(use_fast_jl=True)
 # Checking fast-jl installation to make sure CudaProjector gives non-zero outputs
 # print(torch.__version__, torch.version.cuda)
 
-print("Testing if fast-jl installation is correct, we expect non-zero outputs from CudaProjector")
-x = torch.randn(2, 1024, device='cuda', dtype=torch.float32)
-print("Input to projector: ",x)
-p = CudaProjector(grad_dim=1024, proj_dim=512, device='cuda', seed=0,
-                  proj_type=ProjectionType.normal, max_batch_size=8)
-print('Output from projector: ', p.project(x, model_id=0))
+print(
+    "Testing if fast-jl installation is correct, we expect non-zero outputs from CudaProjector"
+)
+x = torch.randn(2, 1024, device="cuda", dtype=torch.float32)
+print("Input to projector: ", x)
+p = CudaProjector(
+    grad_dim=1024,
+    proj_dim=512,
+    device="cuda",
+    seed=0,
+    proj_type=ProjectionType.normal,
+    max_batch_size=8,
+)
+print("Output from projector: ", p.project(x, model_id=0))
 
 
 class Attributor(object):
@@ -41,9 +51,7 @@ class Attributor(object):
         device="cuda",
         batch_size=32,  # 8 for COCO
         num_workers=8,
-        loss_time_samples=100,   # 10 or 100
         proj_dim=32768,  # faster when using 4096 dims for COCO
-        lamb=10e3
     ):
         self.conf = conf
         self.fabric = fabric
@@ -53,9 +61,22 @@ class Attributor(object):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.proj_dim = proj_dim
-        self.loss_time_samples = loss_time_samples
-        self.lamb = lamb
-
+        if conf.data.name == "cifar2":  # not sure
+            self.loss_time_samples = 10
+            self.lamb = 100
+        elif conf.data.name == "cifar10":  # tuned
+            self.loss_time_samples = 100
+            self.lamb = 100
+        elif conf.data.name == "celeba":
+            self.loss_time_samples = 10
+            self.lamb = 100
+        elif conf.data.name == "coco":
+            self.loss_time_samples = 10
+            self.lamb = 100
+            self.batch_size = 8
+        else:
+            self.loss_time_samples = 10
+            self.lamb = 100
 
     def run(
         self,
@@ -85,31 +106,37 @@ class Attributor(object):
         ds_gen = GenDataset(
             samp_gen_attrib_x, samp_gen_attrib_y
         )  # Note now images are normalized as after the data loader
-        dl_gen = torch.utils.data.DataLoader(ds_gen, batch_size=self.batch_size, shuffle=False)
+        dl_gen = torch.utils.data.DataLoader(
+            ds_gen, batch_size=self.batch_size, shuffle=False
+        )
 
-        print("Model parameters: ",count_parameters(self.model))
+        print("Model parameters: ", count_parameters(self.model))
 
-        projector = CudaProjector(grad_dim=count_parameters(self.model),
-                          proj_dim=self.proj_dim,
-                          seed=42,
-                          proj_type=ProjectionType.normal,  # ProjectionType.rademacher,
-                          # block_size=20,  # useful for BasicProjector
-                          device=self.device,
-                          # use_half_precision=False,
-                          max_batch_size=32)  # should be 8 or 16 or 32
-        
+        projector = CudaProjector(
+            grad_dim=count_parameters(self.model),
+            proj_dim=self.proj_dim,
+            seed=42,
+            proj_type=ProjectionType.normal,  # ProjectionType.rademacher,
+            # block_size=20,  # useful for BasicProjector
+            device=self.device,
+            # use_half_precision=False,
+            max_batch_size=32,
+        )  # should be 8 or 16 or 32
         step_indices = torch.arange(self.loss_time_samples, device=self.device)
         sigma_max = self.conf.model.sampler.sigma_max
         sigma_min = self.conf.model.sampler.sigma_min
         rho = self.conf.model.sampler.rho
 
-        timesteps = torch.tensor((
-            sigma_max ** (1 / rho)
-            + step_indices
-            / (self.loss_time_samples - 1)
-            * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
-        ) ** rho)
-        print("Sigma values for computing loss: ",timesteps.tolist())
+        timesteps = torch.tensor(
+            (
+                sigma_max ** (1 / rho)
+                + step_indices
+                / (self.loss_time_samples - 1)
+                * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
+            )
+            ** rho
+        )
+        print("Sigma values for computing loss: ", timesteps.tolist())
 
         # Computing loss for training set
         error_train = self.get_train_loss(dl_train, timesteps)
@@ -117,63 +144,60 @@ class Attributor(object):
         
         # for training set
         train_grad_path = os.path.join(self.method_path, "das_train_grads.npy")
-        # if not os.path.exists(train_grad_path):
-        self.fabric.print("Computing gradients for training set")
-        train_dstore_keys = np.memmap(train_grad_path, 
-                            dtype=np.float32, 
-                            mode='w+', 
-                            shape=(len(ds_train), self.proj_dim))
-        self.train_idx = self.get_grads(dl_train, timesteps, projector, train_dstore_keys, return_idx=True)
-        # else:
-        #     self.fabric.print("Loading gradients previously computed for training set")
-        #     train_dstore_keys = np.memmap(train_grad_path, 
-        #                         dtype=np.float32, 
-        #                         mode='r', 
-        #                         shape=(len(ds_train), self.proj_dim))
-        #     self.train_idx = self.get_all_idx(dl_train)
-
+        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
+            self.fabric.print("Computing gradients for training set")
+            train_dstore_keys = np.memmap(
+                train_grad_path,
+                dtype=np.float32,
+                mode="w+",
+                shape=(len(ds_train), self.proj_dim),
+            )
+            self.train_idx = self.get_grads(
+                dl_train, timesteps, projector, train_dstore_keys, return_idx=True
+            )
+        else:
+            self.fabric.print("Loading gradients previously computed for training set")
+            train_dstore_keys = np.memmap(
+                train_grad_path,
+                dtype=np.float32,
+                mode="r",
+                shape=(len(ds_train), self.proj_dim),
+            )
+            self.train_idx = self.get_all_idx(dl_train)
 
         # for generation attrib set
         gen_grad_path = os.path.join(self.method_path, "das_gen_grads.npy")
-        # if not os.path.exists(gen_grad_path):
         self.fabric.print("Computing gradients for attrib set")
-        gen_dstore_keys = np.memmap(gen_grad_path, 
-                            dtype=np.float32, 
-                            mode='w+', 
-                            shape=(len(ds_gen), self.proj_dim))
+        gen_dstore_keys = np.memmap(
+            gen_grad_path,
+            dtype=np.float32,
+            mode="w+",
+            shape=(len(ds_gen), self.proj_dim),
+        )
         self.get_grads(dl_gen, timesteps, projector, gen_dstore_keys)
-        # else:
-        #     self.fabric.print("Loading gradients previously computed for attrib set")
-        #     gen_dstore_keys = np.memmap(gen_grad_path, 
-        #                         dtype=np.float32, 
-        #                         mode='r', 
-        #                         shape=(len(ds_gen), self.proj_dim))
-
 
         train_dstore_keys = torch.from_numpy(train_dstore_keys).to(self.device)
         gen_dstore_keys = torch.from_numpy(gen_dstore_keys).to(self.device)
-        # print(train_dstore_keys[:2], train_dstore_keys[47], train_dstore_keys[48])
-        # print(gen_dstore_keys)
 
         del projector
         torch.cuda.empty_cache()
 
         with torch.no_grad():
-            kernel = train_dstore_keys.T@train_dstore_keys
-            print("Kernel shape: ",kernel.shape)
+            kernel = train_dstore_keys.T @ train_dstore_keys
+            print("Kernel shape: ", kernel.shape)
 
-            kernel_ = kernel + self.lamb*torch.eye(kernel.shape[0]).to(self.device)
+            kernel_ = kernel + self.lamb * torch.eye(kernel.shape[0]).to(self.device)
 
-            kernel_ = torch.linalg.inv(kernel_)  
+            kernel_ = torch.linalg.inv(kernel_)
 
-            scores = gen_dstore_keys@((train_dstore_keys@kernel_).T)
+            scores = gen_dstore_keys @ ((train_dstore_keys @ kernel_).T)
 
             scores = scores * error_train.to(self.device)  # DAS1 implementation
 
             scores = scores.cpu().numpy()
         
         scores = torch.tensor(scores)
-        print("Scores: ",scores.shape)  # torch.Size([100, 50000])
+        print("Scores: ", scores.shape)  # torch.Size([100, 50000])
 
         ids = torch.argsort(scores, dim=-1, descending=True)
         ids = ids[:, :top_k_attrib]
@@ -248,20 +272,27 @@ class Attributor(object):
             y = y.unsqueeze(0)
             noisy_x = noisy_x.unsqueeze(0)
             # sigma = sigma.unsqueeze(0)
-            predictions = torch.func.functional_call(self.model, (params, buffers), args=(noisy_x, sigma.view(-1), y))
+            predictions = torch.func.functional_call(
+                self.model, (params, buffers), args=(noisy_x, sigma.view(-1), y)
+            )
             
             f = predictions.reshape(1, -1).mean()
             return f
 
         ft_compute_grad = grad(compute_f)
-        ft_compute_sample_grad = vmap(ft_compute_grad, 
-                              in_dims=(None, None, 0, 0, 0),
-                              randomness='different',  # not working with default value 'error' which the original code uses
-                             )
+        ft_compute_sample_grad = vmap(
+            ft_compute_grad,
+            in_dims=(None, None, 0, 0, 0),
+            randomness="different",  # not working with default value 'error' which the original code uses
+        )
         
         with torch.no_grad():
             all_idx = []
-            for step, batch in tqdm(enumerate(dataloader), total=len(dataloader), desc="Computing projected gradients"):
+            for step, batch in tqdm(
+                enumerate(dataloader),
+                total=len(dataloader),
+                desc="Computing projected gradients",
+            ):
 
                 torch.cuda.empty_cache()
                 if len(batch) == 2:
@@ -276,7 +307,7 @@ class Attributor(object):
                 all_idx.append(idx)
 
                 for index_t, t in enumerate(timesteps):
-                    tsteps = torch.tensor([t]*bsz, device=self.device)
+                    tsteps = torch.tensor([t] * bsz, device=self.device)
                     tsteps = tsteps.long()
 
                     noise_seed = 0 + index_t
@@ -285,11 +316,17 @@ class Attributor(object):
 
                     # Sample a random sigma for each image
                     tsteps = tsteps.view(-1, 1, 1, 1)
-                    noise = tsteps * torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator)
-                    noisy_x = x+noise
+                    noise = tsteps * torch.randn(
+                        x.shape, device=x.device, dtype=x.dtype, generator=generator
+                    )
+                    noisy_x = x + noise
 
-                    ft_per_sample_grads = ft_compute_sample_grad(params, buffers, tsteps, noisy_x, y)
-                    ft_per_sample_grads = vectorize_and_ignore_buffers(list(ft_per_sample_grads.values()))
+                    ft_per_sample_grads = ft_compute_sample_grad(
+                        params, buffers, tsteps, noisy_x, y
+                    )
+                    ft_per_sample_grads = vectorize_and_ignore_buffers(
+                        list(ft_per_sample_grads.values())
+                    )
 
                     grad_norms = torch.norm(ft_per_sample_grads, dim=-1, keepdim=True)
                     normalized_ft_per_sample_grads = ft_per_sample_grads / (grad_norms + 1e-8)
@@ -305,16 +342,15 @@ class Attributor(object):
                 emb = projector.project(emb, model_id=0)
                 # print(emb)
 
-                dstore_keys[step*self.batch_size:step*self.batch_size+bsz] = emb.detach().cpu().numpy()
+                dstore_keys[step * self.batch_size : step * self.batch_size + bsz] = (
+                    emb.detach().cpu().numpy()
+                )
                 
                 # Ensures data is on disk now
                 dstore_keys.flush()
 
                 del emb
                 del ft_per_sample_grads
-
-                # if step == 5:
-                #     break
 
 
         if return_idx:
@@ -327,7 +363,9 @@ class Attributor(object):
 
         with torch.no_grad():
             all_idx = []
-            for step, batch in tqdm(enumerate(dataloader), total=len(dataloader), desc="Obtaining indexes"):
+            for step, batch in tqdm(
+                enumerate(dataloader), total=len(dataloader), desc="Obtaining indexes"
+            ):
 
                 torch.cuda.empty_cache()
                 if len(batch) == 2:
@@ -359,4 +397,34 @@ class Attributor(object):
 
         self.fabric.print(f"Successfully loaded train error of shape {error_train.shape}")
         return error_train
-      
+
+
+###########################################################
+
+
+def vectorize_and_ignore_buffers(g, params_dict=None):
+    """
+    gradients are given as a tuple :code:`(grad_w0, grad_w1, ... grad_wp)` where
+    :code:`p` is the number of weight matrices. each :code:`grad_wi` has shape
+    :code:`[batch_size, ...]` this function flattens :code:`g` to have shape
+    :code:`[batch_size, num_params]`.
+    """
+    # print(g)
+    batch_size = len(g[0])
+    # print("batch size ", batch_size)
+    out = []
+    if params_dict is not None:
+        for b in range(batch_size):
+            out.append(
+                torch.cat(
+                    [
+                        x[b].flatten()
+                        for i, x in enumerate(g)
+                        if is_not_buffer(i, params_dict)
+                    ]
+                )
+            )
+    else:
+        for b in range(batch_size):
+            out.append(torch.cat([x[b].flatten() for x in g]))
+    return torch.stack(out)
