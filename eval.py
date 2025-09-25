@@ -14,6 +14,7 @@ CM2I = 0.3937
 METHOD_NAME = {
     "random": "Random",
     "dtrak": "DTRAK",
+    "das": "DAS",
     "unlearning": "Unlearn",
 }
 METHOD_COLOR = {
