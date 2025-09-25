@@ -64,10 +64,10 @@ class Attributor(object):
         self.proj_dim = proj_dim
         if conf.data.name == "cifar2":  # tuned
             self.loss_time_samples = 10
-            self.lamb = 5e2
+            self.lamb = 5000
         elif conf.data.name == "cifar10":  # tuning
             self.loss_time_samples = 100
-            self.lamb = 5e4
+            self.lamb = 50000
         elif conf.data.name == "celeba":
             self.loss_time_samples = 100
             self.lamb = 162770
@@ -77,7 +77,7 @@ class Attributor(object):
             self.batch_size = 8
         else:
             self.loss_time_samples = 10
-            self.lamb = 5e3
+            self.lamb = 5000
 
     def run(
         self,
@@ -142,7 +142,9 @@ class Attributor(object):
 
         # for training set
         train_grad_path = os.path.join(self.method_path, "dtrak_train_grads.npy")
-        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
+        if FORCE_ALL_CALCS and os.path.exists(train_grad_path):
+            os.remove(train_grad_path)
+        if not os.path.exists(train_grad_path):
             self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(
                 train_grad_path,
