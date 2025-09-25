@@ -13,10 +13,6 @@ pointer_to/plots -> /group2/ds/projects/rethinkattrib/joan_plots/
 ln -s /group2/ds/projects/rethinkattrib/joan_plots pointer_to/plots
 ```
 
-## Slurm script
-
-By default, `slurm/run.py` will create a logs folder at `pointer_to/logs/<jobname>`, where `<jobname>` is the slurm job name provided by the user.
-
 ## Preprocessing script
 
 CIFAR10:
@@ -52,7 +48,7 @@ python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=dataprepro
 
 To run the full pipeline, do:
 ```bash
-python run_all.py --what=tpre,gpre,a,tpost,gpost,e --job=cifar10-o_dit_edm --attrib=random
+python pipeline.py --what=tpre,gpre,a,tpost,gpost,e --job=cifar10-o_dit_edm --data_seed=1 --attrib=random
 ```
 where:
 * `tpre` means training of the first model
@@ -60,11 +56,23 @@ where:
 * `a` means compute attribution
 * `tpost` means training of the second model
 * `gpost` means generation for the second model
+and then copy-paste the slurm command (and modify it if needed).
 
 To run the eval script:
 ```bash
 python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10
 ```
+
+---
+
+
+Old stuff?
+
+
+
+## Slurm script
+
+By default, `slurm/run.py` will create a logs folder at `pointer_to/logs/<jobname>`, where `<jobname>` is the slurm job name provided by the user.
 
 ## Train
 
