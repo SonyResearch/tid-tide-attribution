@@ -17,6 +17,7 @@ parser.add_argument("--topk_factor", type=float, default=1.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
+parser.add_argument("--no_exec", action="store_true")
 args = parser.parse_args()
 
 # Check what to do
@@ -29,6 +30,8 @@ for i, aux in enumerate(args.what):
 # Set num_removal and num_gen depending on data set
 if "cifar2" in args.job:
     args.num_removal = int(100 * args.topk_factor)
+    if args.num_attrib != 10:
+        input(f"CIFAR2: Sure you want to run with --num_attrib={args.num_attrib}? ")
 elif "cifar10" in args.job:
     args.num_removal = int(500 * args.topk_factor)
 elif "celeba" in args.job:
@@ -159,7 +162,7 @@ call += f" --job-name {jobname}"
 call += " --partition ds --account ds --nodes 1 --gres gpu:1"
 call += f" {fn_sh}"
 
-# Print all
+# Print all & execute
 print()
 print("--> This is the content of " + fn_sh + ":")
 print()
@@ -169,3 +172,8 @@ print("--> This is the proposed srun line:")
 print()
 print(call)
 print()
+if not args.no_exec:
+    print("--> Execute")
+    print()
+    os.system(call)
+    print()
