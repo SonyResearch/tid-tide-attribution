@@ -167,6 +167,8 @@ with torch.inference_mode():
         "t_steps": [],
         "expect1": [],
         "noised1": [],
+        "expect2": [],
+        "noised2": [],
     }  # Include all the keywords we want to export
     #    they should be (at least) tensors of ndim=2, first dim being the batch one
 
