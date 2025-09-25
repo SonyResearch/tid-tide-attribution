@@ -1,0 +1,8 @@
+TJ: 
+   Stable = tj.py
+Unlearning: 
+   Stable = unlearning.py
+
+
+
+python run_all.py --what=gpre,a,tpost,gpost --job=cifar10-o_dit_edm_ds1 --attrib=tj2 --data_seed=1 --time=600 --half_epochs
