@@ -15,12 +15,14 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
+        alpha=0.5,
     ):
         self.conf = conf
         self.fabric = fabric
         self.model = model
         self.method_path = method_path
         self.device = device
+        self.alpha = alpha
 
     def run(
         self,
@@ -48,7 +50,7 @@ class Attributor(object):
                 x = rearrange(x, "b c h w -> b (c h w)")
                 dx = tops.pairwise_distance_matrix(xgen, x, mode="nsqeuc")
                 dy = tops.pairwise_distance_matrix(ygen, y, mode="nsqeuc")
-                d = (1 + dx) * (1 + dy) - 1
+                d = (1 + dx**self.alpha) * (1 + dy) - 1
                 all_idx.append(idx)
                 dist.append(d)
             all_idx = torch.cat(all_idx, dim=0)
