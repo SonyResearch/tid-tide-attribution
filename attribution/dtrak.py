@@ -50,7 +50,7 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=32,  # lower if images are >3x64x64
+        batch_size=32,  # 8 for COCO
         num_workers=8,
         proj_dim=32768,  # faster when using 4096 dims for COCO
     ):
@@ -64,19 +64,20 @@ class Attributor(object):
         self.proj_dim = proj_dim
         if conf.data.name == "cifar2":  # tuned
             self.loss_time_samples = 10
-            self.lamb = 5000
-        elif conf.data.name == "cifar10":  # tuned
+            self.lamb = 5e2
+        elif conf.data.name == "cifar10":  # tuning
             self.loss_time_samples = 100
-            self.lamb = 50000
+            self.lamb = 5e4
         elif conf.data.name == "celeba":
             self.loss_time_samples = 100
             self.lamb = 162770
         elif conf.data.name == "coco":
             self.loss_time_samples = 100
             self.lamb = 118287
+            self.batch_size = 8
         else:
             self.loss_time_samples = 10
-            self.lamb = 5000
+            self.lamb = 5e3
 
     def run(
         self,
@@ -87,7 +88,7 @@ class Attributor(object):
         top_k_attrib,
     ):
 
-        self.model.cuda()
+        self.model.to(self.device)
         self.model.eval()
         print(f"D-TRAk started on {self.device}")
 
@@ -141,9 +142,7 @@ class Attributor(object):
 
         # for training set
         train_grad_path = os.path.join(self.method_path, "dtrak_train_grads.npy")
-        if FORCE_ALL_CALCS and os.path.exists(train_grad_path):
-            os.remove(train_grad_path)
-        if not os.path.exists(train_grad_path):
+        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
             self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(
                 train_grad_path,
@@ -175,10 +174,8 @@ class Attributor(object):
         )
         self.get_grads(dl_gen, timesteps, projector, gen_dstore_keys)
 
-        train_dstore_keys = torch.from_numpy(train_dstore_keys).cuda()
-        gen_dstore_keys = torch.from_numpy(gen_dstore_keys).cuda()
-        # print(train_dstore_keys[:2], train_dstore_keys[47], train_dstore_keys[48])
-        # print(gen_dstore_keys)
+        train_dstore_keys = torch.from_numpy(train_dstore_keys).to(self.device)
+        gen_dstore_keys = torch.from_numpy(gen_dstore_keys).to(self.device)
 
         del projector
         torch.cuda.empty_cache()
@@ -187,16 +184,12 @@ class Attributor(object):
             kernel = train_dstore_keys.T @ train_dstore_keys
             print("Kernel shape: ", kernel.shape)
 
-            kernel_ = kernel + self.lamb * torch.eye(kernel.shape[0]).cuda()
+            kernel_ = kernel + self.lamb * torch.eye(kernel.shape[0]).to(self.device)
 
             kernel_ = torch.linalg.inv(kernel_)
 
-            # print(kernel_.shape)  # torch.Size([4096, 4096])
-            # print(torch.mean(kernel_.diagonal()))
-
             scores = gen_dstore_keys @ ((train_dstore_keys @ kernel_).T)
 
-            # print("Scores: ",scores.size())  # torch.Size([100, 50000])
             scores = scores.cpu().numpy()
 
         scores = torch.tensor(scores)
@@ -221,7 +214,7 @@ class Attributor(object):
             k: v.detach() for k, v in self.model.named_buffers()
         }  # if v.requires_grad==True}
 
-        # delattr(F, "scaled_dot_product_attention") # 很重要！！！！
+        # delattr(F, "scaled_dot_product_attention")
         # print(hasattr(F, "scaled_dot_product_attention"))
 
         def compute_f(params, buffers, sigma, noisy_x, y):
@@ -308,9 +301,6 @@ class Attributor(object):
 
                 del emb
                 del ft_per_sample_grads
-
-                # if step == 5:
-                #     break
 
         if return_idx:
             all_idx = torch.cat(all_idx, dim=0)
