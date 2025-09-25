@@ -48,9 +48,9 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 x = rearrange(x, "b c h w -> b (c h w)")
-                dx = tops.pairwise_distance_matrix(xgen, x, mode="nsqeuc")
                 dy = tops.pairwise_distance_matrix(ygen, y, mode="nsqeuc")
-                d = (1 + dx**self.alpha) * (1 + dy) - 1
+                dx = tops.pairwise_distance_matrix(xgen, x, mode="nsqeuc")
+                d = (1 + dy**self.alpha) * (1 + dx) - 1
                 all_idx.append(idx)
                 dist.append(d)
             all_idx = torch.cat(all_idx, dim=0)
