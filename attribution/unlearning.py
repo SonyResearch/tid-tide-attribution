@@ -33,7 +33,7 @@ class Attributor(object):
         unlearn_steps=1,
         unlearn_batch_size=80,
         unlearn_grad_accum_steps=625,
-        eps=1e-6,
+        eps=1e-5,
         validate_attrib_set=False,
     ):
         self.conf = conf
