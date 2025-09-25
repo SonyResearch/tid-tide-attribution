@@ -144,7 +144,9 @@ class Attributor(object):
         
         # for training set
         train_grad_path = os.path.join(self.method_path, "das_train_grads.npy")
-        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
+        if FORCE_ALL_CALCS and os.path.exists(train_grad_path):
+            os.remove(train_grad_path)
+        if not os.path.exists(train_grad_path):
             self.fabric.print("Computing gradients for training set")
             train_dstore_keys = np.memmap(
                 train_grad_path,
