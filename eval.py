@@ -35,6 +35,7 @@ parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
+parser.add_argument("--calc_ref", action="store_true")
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
@@ -150,6 +151,16 @@ x = torch.cat(x, dim=0)
 image_utils.save_image_grid(x, fn_base + "_imgrid.png", ncols=len(xhor))
 
 ###############################################################################
+
+# Ref seed distances
+if args.calc_ref:
+    xgen["ref"] = {}
+    for grp in ["targets", "control"]:
+        xgen["ref"][grp] = {}
+        aux = xgen[args.methods[0]][grp]["pre"]
+        xgen["ref"][grp]["pre"] = aux
+        xgen["ref"][grp]["post"] = aux.roll(1, dims=0)
+    args.methods = ["ref"] + args.methods
 
 # Metrics
 print("Compute metrics...")
