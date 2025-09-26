@@ -18,7 +18,7 @@ parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=
 parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
-args = parser.parse_args()
+args, args_extra = parser.parse_known_args()
 
 # Check what to do
 args.what = args.what.split(",")
@@ -71,6 +71,10 @@ def finalize(call, preorpost, in_trak_env=False):
     call += (
         f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus=1"
     )
+    for ae in args_extra:
+        if ae.startswith("pipe:"):
+            nameval = ae.split(":")[-1]
+            call += f" {nameval}"
     if in_trak_env:
         return "/bin/bash scripts/run_in_trak_env.sh " + call
     return call
@@ -159,7 +163,19 @@ os.system("chmod +x " + fn_sh)
 # Create slurm command
 call = "srun --export ALL,OMP_NUM_THREADS=1 --unbuffered"
 call += f" --job-name {jobname}"
-call += " --partition ds --account ds --nodes 1 --gres gpu:1"
+overrided_names = []
+for ae in args_extra:
+    if ae.startswith("slurm:"):
+        name, val = ae.split(":")[-1].split("=")
+        call += f" --{name} {val}"
+        overrided_names.append(name)
+if "partition" not in overrided_names:
+    call += " --partition ds"
+if "account" not in overrided_names:
+    call += " --account ds"
+call += " --nodes 1"
+if "gres" not in overrided_names:
+    call += " --gres gpu:1"
 call += f" {fn_sh}"
 
 # Print all & execute
