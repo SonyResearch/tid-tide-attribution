@@ -73,10 +73,10 @@ class Attributor(object):
                     e = rearrange(expect, "n bg dim -> (n bg) dim")
                     d = tops.pairwise_distance_matrix(e, xtrain, mode="nsqeuc")
                     d = rearrange(d, "(n bg) bt -> n bg bt", n=expect.size(0))
-                    dist_x += d.max(0)[0]
-                dist_x /= 2
+                    dist_x += 0.5 * d
+                dist_x = dist_x[:22].mean(0)
                 # Full distance
-                dist = ((1 + dist_y) ** self.alpha) * ((1 + dist_x) ** self.beta) - 1
+                dist = self.alpha * dist_y + self.beta * dist_x
                 # Append
                 all_idx.append(idx)
                 all_dist.append(dist)

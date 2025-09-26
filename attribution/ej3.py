@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[0.5, 1],
+        hpars=[0.25, 1],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -73,9 +73,10 @@ class Attributor(object):
                     e = rearrange(expect, "n bg dim -> (n bg) dim")
                     d = tops.pairwise_distance_matrix(e, xtrain, mode="nsqeuc")
                     d = rearrange(d, "(n bg) bt -> n bg bt", n=expect.size(0))
-                    dist_x += d[12]
+                    dist_x += 0.5 * d
+                dist_x = dist_x[:22].mean(0)
                 # Full distance
-                dist = ((1 + dist_y) ** self.alpha) * ((1 + dist_x) ** self.beta) - 1
+                dist = self.alpha * dist_y + self.beta * dist_x
                 # Append
                 all_idx.append(idx)
                 all_dist.append(dist)
