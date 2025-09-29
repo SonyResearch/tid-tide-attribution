@@ -11,7 +11,6 @@ from attribution.attrib_utils import (
     count_parameters,
 )
 from trak.projectors import ProjectionType, CudaProjector, BasicProjector
-from trak.utils import is_not_buffer
 from torch.func import vmap, grad
 
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
@@ -336,7 +335,7 @@ class Attributor(object):
 ###########################################################
 
 
-def vectorize_and_ignore_buffers(g, params_dict=None):
+def vectorize_and_ignore_buffers(g):
     """
     gradients are given as a tuple :code:`(grad_w0, grad_w1, ... grad_wp)` where
     :code:`p` is the number of weight matrices. each :code:`grad_wi` has shape
@@ -347,18 +346,7 @@ def vectorize_and_ignore_buffers(g, params_dict=None):
     batch_size = len(g[0])
     # print("batch size ", batch_size)
     out = []
-    if params_dict is not None:
-        for b in range(batch_size):
-            out.append(
-                torch.cat(
-                    [
-                        x[b].flatten()
-                        for i, x in enumerate(g)
-                        if is_not_buffer(i, params_dict)
-                    ]
-                )
-            )
-    else:
-        for b in range(batch_size):
-            out.append(torch.cat([x[b].flatten() for x in g]))
+
+    for b in range(batch_size):
+        out.append(torch.cat([x[b].flatten() for x in g]))
     return torch.stack(out)
