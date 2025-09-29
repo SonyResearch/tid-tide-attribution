@@ -16,15 +16,18 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[0.5, 1],
+        num_noisings=5,
+        minmaxtpc=[0.33, 0.66],
     ):
         self.conf = conf
         self.fabric = fabric
         self.model = model
+        self.model.eval()
         self.method_path = method_path
         self.device = device
         self.batch_size = batch_size
-        self.alpha, self.beta = hpars
+        self.num_noisings = num_noisings
+        self.minmaxtpc = minmaxtpc
 
     def run(
         self,
@@ -49,11 +52,22 @@ class Attributor(object):
         )
 
         with torch.inference_mode():
-            xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg (c h w)")
-            ygen = samp_gen_attrib_y
+            # xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg (c h w)")
+            # ygen = samp_gen_attrib_y
+            bg = len(samp_gen_attrib_x)
             expect1 = rearrange(extra["expect1"], "bg n c h w -> n bg (c h w)")
             expect2 = rearrange(extra["expect2"], "bg n c h w -> n bg (c h w)")
             expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
+            tsteps = extra["t_steps"][0]  # bg,n+1 -> n+1
+            n = len(tsteps) - 1
+            mint = int(self.minmaxtpc[0] * n)
+            maxt = int(self.minmaxtpc[1] * 0.999 * n) + 1
+            assert 0 <= mint < n and 0 <= maxt <= n and maxt > mint
+            expect1 = expect1[mint:maxt]
+            expect2 = expect2[mint:maxt]
+            tsteps = tsteps[mint : maxt + 1]
+            n = len(tsteps) - 1
+            cfg = self.conf.model.sampler.cfg
 
             all_idx = []
             all_dist = []
@@ -64,22 +78,33 @@ class Attributor(object):
                     idx, xtrain, ytrain = batch[:3]
                 else:
                     raise NotImplementedError
-                xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
-                # Prompt similarity
-                dist_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="nsqeuc")
-                # Image similarity
-                dist_x = 0
-                for expect in [expect1, expect2]:
-                    e = rearrange(expect, "n bg dim -> (n bg) dim")
-                    d = tops.pairwise_distance_matrix(e, xtrain, mode="nsqeuc")
-                    d = rearrange(d, "(n bg) bt -> n bg bt", n=expect.size(0))
-                    dist_x += 0.5 * d
-                dist_x = dist_x[:22].mean(0)
-                # Full distance
-                dist = self.alpha * dist_y + self.beta * dist_x
+                bt = len(xtrain)
+                xtrain = repeat(xtrain, "bt c h w -> n bt c h w", n=n)
+                ytrain = repeat(ytrain, "bt d -> n bt d", n=n)
+                ytrain = rearrange(ytrain, "n bt d -> (n bt) d")
+                # For both expectations
+                dist = torch.zeros(bg, bt, device=xtrain.device)
+                for expect, tstep in [(expect1, tsteps[:-1]), (expect2, tsteps[1:])]:
+                    # Noise to Pred
+                    tst = repeat(tstep, "n -> n bt 1 1 1", bt=bt)
+                    t = rearrange(tst, "n bt 1 1 1 -> (n bt)")
+                    pred = torch.zeros_like(xtrain)
+                    for _ in range(self.num_noisings):
+                        noised = xtrain + tst * torch.randn_like(xtrain)
+                        noised = rearrange(noised, "n bt c h w -> (n bt) c h w")
+                        aux = cfg * self.model(noised, t, y=ytrain)
+                        aux += (1 - cfg) * self.model(noised, t)
+                        pred += rearrange(aux, "(n bt) c h w -> n bt c h w", n=n)
+                    pred /= self.num_noisings
+                    # Distance
+                    pred = rearrange(pred, "n bt c h w -> n bt (c h w)")
+                    for i in range(n):
+                        dist += tops.pairwise_distance_matrix(
+                            expect[i], pred[i], mode="nsqeuc"
+                        )  # bg,bt
                 # Append
-                all_idx.append(idx)
-                all_dist.append(dist)
+                all_idx.append(idx.cpu())
+                all_dist.append(dist.cpu())
             all_idx = torch.cat(all_idx, dim=0)
             all_dist = torch.cat(all_dist, dim=-1)
 

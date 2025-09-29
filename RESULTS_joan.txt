@@ -5,4 +5,4 @@ Unlearning:
 
 
 
-python pipeline.py --what=a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=tj2  --half_epochs
+python pipeline.py --what=a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=ej2 --half_epochs

@@ -56,7 +56,7 @@ class Attributor(object):
             expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
 
             all_idx = []
-            all_dist = []
+            all_sim = []
 
             for batch in progbar(dl_train):
                 # Prepare
@@ -77,15 +77,15 @@ class Attributor(object):
                     dist_x += 0.5 * d
                 dist_x = dist_x[:22].mean(0)
                 # Full distance
-                dist = (sim_y**self.alpha) * torch.exp(-self.beta * dist_x)
+                sim = (sim_y**self.alpha) * torch.exp(-self.beta * dist_x)
                 # Append
                 all_idx.append(idx)
-                all_dist.append(dist)
+                all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)
-            all_dist = torch.cat(all_dist, dim=-1)
+            all_sim = torch.cat(all_sim, dim=-1)
 
             # Sort and get correct indices
-            ids = torch.argsort(all_dist, dim=-1, descending=False)
+            ids = torch.argsort(all_sim, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):

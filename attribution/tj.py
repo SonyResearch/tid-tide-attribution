@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[0.25, 1, 0.25],
+        hpars=[0.25, 1, 1],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -105,8 +105,8 @@ class Attributor(object):
                 # Full similarity
                 sim = sim_y * sim_x
                 # Append
-                all_idx.append(idx)
-                all_sim.append(sim)
+                all_idx.append(idx.cpu())
+                all_sim.append(sim.cpu())
             all_idx = torch.cat(all_idx, dim=0)
             all_sim = torch.cat(all_sim, dim=-1)
 

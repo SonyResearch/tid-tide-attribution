@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[0.5, 1, 2],
+        hpars=[0.25, 1, 2],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -51,17 +51,16 @@ class Attributor(object):
         with torch.inference_mode():
             xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg (c h w)")
             ygen = samp_gen_attrib_y
-            noised1 = rearrange(extra["noised1"], "bg n c h w -> n bg (c h w)")
-            expect1 = rearrange(extra["expect1"], "bg n c h w -> n bg (c h w)")
-            noised2 = rearrange(extra["noised2"], "bg n c h w -> n bg (c h w)")
-            expect2 = rearrange(extra["expect2"], "bg n c h w -> n bg (c h w)")
-            tsteps = rearrange(extra["t_steps"], "bg n -> n bg 1")[:-1]
+            noised1 = rearrange(extra["noised1"], "bg n c h w -> bg n (c h w)")
+            expect1 = rearrange(extra["expect1"], "bg n c h w -> bg n (c h w)")
+            tsteps = extra["t_steps"][:, :-1]  # bg,n
+            nt = tsteps.size(-1)
             dim = xgen.size(-1)
             radius = tsteps * (dim**0.5)
             # sigma = tsteps * (2**0.5) / 2 ; var = tsteps.pow(2) / 2
 
             all_idx = []
-            all_dist = []
+            all_sim = []
 
             for batch in progbar(dl_train):
                 # Prepare
@@ -70,38 +69,49 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
-                # Prompt
-                dist_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="nsqeuc")
-                dist_y = (1 + dist_y) ** self.alpha
-                # Image
-                dist_x = 0
-                for n, e, r in [
-                    (noised1[:-1], expect1[:-1], radius[:-1]),
-                    (noised2, expect2, radius[1:]),
-                ]:
-                    numt = len(r)
-                    # Noised
-                    n = rearrange(n, "n bg d -> (n bg) d")
-                    m = tops.pairwise_distance_matrix(n, xtrain, mode="euc")
-                    m = rearrange(m, "(n bg) bt -> n bg bt", n=numt)
-                    dn = (m - r).pow(2) / (dim**0.5)  # nsqeuc
-                    # Expect
-                    e = rearrange(e, "n bg d -> (n bg) d")
-                    d = tops.pairwise_distance_matrix(e, xtrain, mode="nsqeuc")
-                    de = rearrange(d, "(n bg) bt -> n bg bt", n=numt)
-                    # Combine
-                    dist_x += 0.5 * ((1 + dn) ** self.beta) * ((1 + de) ** self.gamma)
-                dist_x = dist_x[:21].mean(0)
-                # Full dist
-                dist = dist_y * dist_x - 1
+                # Prompt similarity
+                sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
+                if self.alpha is None:
+                    sim_y = 1
+                else:
+                    sim_y = sim_y.clamp(min=0) ** self.alpha
+                # Image similarity 1
+                n = rearrange(noised1, "bg n d -> (bg n) d")
+                r = rearrange(radius, "bg n -> (bg n) 1")
+                dist = tops.pairwise_distance_matrix(n, xtrain, mode="euc")
+                dist = (dist - r).abs() / (dim**0.5)
+                dist = rearrange(dist, "(bg n) bt -> n bg bt", n=nt)
+                if self.beta is None:
+                    sim_x1 = 1
+                else:
+                    sim_x1 = torch.exp(-self.beta * dist)
+                # Image similarity 2
+                n = rearrange(noised1, "bg n d -> n bg d")
+                e = rearrange(expect1, "bg n d -> n bg d")
+                v1 = e - n
+                v1 = rearrange(v1, "n bg d -> n bg 1 d")  # n,bg,1,d
+                x = rearrange(xtrain, "bt d -> 1 1 bt d")
+                n = rearrange(n, "n bg d -> n bg 1 d")
+                v2 = x - n  # n,bg,bt,d
+                v1 = torch.nn.functional.normalize(v1, dim=-1)
+                v2 = torch.nn.functional.normalize(v2, dim=-1)
+                sim_x2 = (v1 * v2).sum(-1)  # n,bg,bt
+                if self.gamma is None:
+                    sim_x2 = 1
+                else:
+                    sim_x2 = sim_x2.sign() * (sim_x2.abs() ** self.gamma)
+                # Image similarity composite
+                sim_x = (sim_x1 * sim_x2).mean(0)
+                # Full similarity
+                sim = sim_y * sim_x
                 # Append
-                all_idx.append(idx)
-                all_dist.append(dist)
+                all_idx.append(idx.cpu())
+                all_sim.append(sim.cpu())
             all_idx = torch.cat(all_idx, dim=0)
-            all_dist = torch.cat(all_dist, dim=-1)
+            all_sim = torch.cat(all_sim, dim=-1)
 
             # Sort and get correct indices
-            ids = torch.argsort(all_dist, dim=-1, descending=False)
+            ids = torch.argsort(all_sim, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
