@@ -14,6 +14,9 @@ pip install torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 --index-url https
 pip install lightning==2.5.1 tensorboard==2.19.0 einops==0.8.1
 pip install pandas
 
+# For eval
+pip install lpips
+
 # For captions
 pip install open_clip_torch==2.32.0
 

@@ -3,6 +3,7 @@ from omegaconf import OmegaConf
 import torch
 import matplotlib.pyplot as plt
 from einops import rearrange
+import lpips, warnings
 
 from lib import flexdataset
 from utils import image_utils
@@ -12,6 +13,7 @@ from utils import image_utils
 # Definitions
 CM2I = 0.3937
 METHOD_NAME = {
+    "ref": "Ref",
     "random": "Random",
     "dtrak": "DTRAK",
     "das": "DAS",
@@ -23,6 +25,7 @@ METHOD_COLOR = {
 METRIC_NAME = {
     "cossim": "Cosine similarity",
     "eucdist": "Euclidean distance",
+    "lpips": "LPIPS loss",
 }
 NUM_MAX_VIZ_IMG = 10
 
@@ -33,12 +36,14 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
+parser.add_argument("--metrics", type=str, default="lpips", required=False)
 parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--calc_ref", action="store_true")
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
+args.metrics = args.metrics.split(",")
 fn_base, fn_ext = os.path.splitext(args.fn_out)
 
 
@@ -164,9 +169,13 @@ if args.calc_ref:
 
 # Metrics
 print("Compute metrics...")
+if "lpips" in args.metrics:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lpips_loss = lpips.LPIPS()
 metrics = {}
 metnames = []
-for what in ["cossim", "eucdist"]:
+for what in args.metrics:
     metnames.append(what)
     metrics[what] = {}
     for method in args.methods:
@@ -182,6 +191,9 @@ for what in ["cossim", "eucdist"]:
                 aux = (xpre * xpost).sum(-1)
             elif what == "eucdist":
                 aux = (xpre - xpost).pow(2).sum((1, 2, 3)).sqrt()
+            elif what == "lpips":
+                aux = lpips_loss(xpre, xpost)
+                aux = rearrange(aux, "b 1 1 1 -> b")
             else:
                 raise NotImplementedError
             metrics[what][method][grp] = aux
@@ -190,11 +202,14 @@ for what in ["cossim", "eucdist"]:
 
 # Print & plot
 print("Print and plot...")
-fig, axes = plt.subplots(1, len(metnames), figsize=(15 * CM2I, 6 * CM2I), dpi=200)
+fig, axes = plt.subplots(1, len(metnames), figsize=(14 * CM2I, 6 * CM2I), dpi=200)
 print("=" * 80)
 for i, met in enumerate(metnames):
     namemetric = METRIC_NAME[met] if met in METRIC_NAME else met
-    ax = axes[i]
+    if len(metnames) > 1:
+        ax = axes[i]
+    else:
+        ax = axes
     x = []
     pos = []
     labels = []
@@ -215,12 +230,12 @@ for i, met in enumerate(metnames):
                 lb = "T"
                 offset = 0
                 cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
-                print(f"{q2:.3f} ({q1:.3f},{q3:.3f}) / ", end="")
+                print(f"{q2:.4f} ({q1:.4f},{q3:.4f}) / ", end="")
             else:
                 lb = "C"
                 offset = 1
                 cl = "whitesmoke"
-                print(f"{q2:.3f} ({q1:.3f},{q3:.3f})")
+                print(f"{q2:.4f} ({q1:.4f},{q3:.4f})")
             # Append
             x.append(vals.tolist())
             pos.append(3 * j + offset)
