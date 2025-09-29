@@ -113,7 +113,7 @@ class Attributor(object):
 
             # Sort and get correct indices
             ids = torch.argsort(dm, dim=0, descending=True)
-            ids = ids[: len(all_idx) * top_k_attrib]
+            ids = ids[: len(all_dist) * top_k_attrib]
             ids = rearrange(ids, "(bg k) -> bg k", k=top_k_attrib)
             ret_idx = []
             for i in range(len(ids)):
