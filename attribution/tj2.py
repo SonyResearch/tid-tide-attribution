@@ -16,7 +16,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[0.25, 0.5, 2],
+        tau=10,
+        alpha=1,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -24,7 +25,8 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batch_size = batch_size
-        self.alpha, self.beta, self.gamma = hpars
+        self.tau = tau
+        self.alpha = alpha
 
     def run(
         self,
@@ -51,16 +53,18 @@ class Attributor(object):
         with torch.inference_mode():
             xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg (c h w)")
             ygen = samp_gen_attrib_y
-            noised1 = rearrange(extra["noised1"], "bg n c h w -> bg n (c h w)")
-            expect1 = rearrange(extra["expect1"], "bg n c h w -> bg n (c h w)")
-            tsteps = extra["t_steps"][:, :-1]  # bg,n
-            nt = tsteps.size(-1)
-            dim = xgen.size(-1)
-            radius = tsteps * (dim**0.5)
-            # sigma = tsteps * (2**0.5) / 2 ; var = tsteps.pow(2) / 2
+            noised1 = rearrange(extra["noised1"], "bg n c h w -> n bg (c h w)")
+            expect1 = rearrange(extra["expect1"], "bg n c h w -> n bg (c h w)")
+            noised2 = rearrange(extra["noised2"], "bg n c h w -> n bg (c h w)")
+            expect2 = rearrange(extra["expect2"], "bg n c h w -> n bg (c h w)")
+            noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
+            expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
+            tsteps = extra["t_steps"][0]  # bg,n+1 -> n+1
+            eps2 = tsteps[-2].pow(2) * self.alpha
+            n = len(tsteps) - 1
 
             all_idx = []
-            all_sim = []
+            all_scores = []
 
             for batch in progbar(dl_train):
                 # Prepare
@@ -69,49 +73,29 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
-                # Prompt similarity
-                sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
-                if self.alpha is None:
-                    sim_y = 1
-                else:
-                    sim_y = sim_y.clamp(min=0) ** self.alpha
-                # Image similarity 1
-                n = rearrange(noised1, "bg n d -> (bg n) d")
-                r = rearrange(radius, "bg n -> (bg n) 1")
-                dist = tops.pairwise_distance_matrix(n, xtrain, mode="euc")
-                dist = (dist - r).abs() / (dim**0.5)
-                dist = rearrange(dist, "(bg n) bt -> n bg bt", n=nt)
-                if self.beta is None:
-                    sim_x1 = 1
-                else:
-                    sim_x1 = torch.exp(-self.beta * dist)
-                # Image similarity 2
-                n = rearrange(noised1, "bg n d -> n bg d")
-                e = rearrange(expect1, "bg n d -> n bg d")
-                v1 = e - n
-                v1 = rearrange(v1, "n bg d -> n bg 1 d")  # n,bg,1,d
-                x = rearrange(xtrain, "bt d -> 1 1 bt d")
-                n = rearrange(n, "n bg d -> n bg 1 d")
-                v2 = x - n  # n,bg,bt,d
-                v1 = torch.nn.functional.normalize(v1, dim=-1)
-                v2 = torch.nn.functional.normalize(v2, dim=-1)
-                sim_x2 = (v1 * v2).sum(-1)  # n,bg,bt
-                if self.gamma is None:
-                    sim_x2 = 1
-                else:
-                    sim_x2 = sim_x2.sign() * (sim_x2.abs() ** self.gamma)
-                # Image similarity composite
-                sim_x = (sim_x1 * sim_x2).mean(0)
-                # Full similarity
-                sim = sim_y * sim_x
+                # For the two noised...
+                scores = []
+                for noised, tstep in [(noised1, tsteps[:-1]), (noised2, tsteps[1:])]:
+                    noised = rearrange(noised, "n bg d -> (n bg) d")
+                    dif = tops.pairwise_distance_matrix(noised, xtrain, mode="nsqeuc")
+                    dif = rearrange(dif, "(n bg) bt -> n bg bt", n=n)
+                    sigma2 = rearrange(tstep, "n -> n 1 1")
+                    score = -self.tau * dif / (2 * (sigma2 + eps2))
+                    scores.append(score)
+                scores = torch.stack(scores, dim=1)
                 # Append
                 all_idx.append(idx.cpu())
-                all_sim.append(sim.cpu())
+                all_scores.append(scores.cpu())
             all_idx = torch.cat(all_idx, dim=0)
-            all_sim = torch.cat(all_sim, dim=-1)
+            all_scores = torch.cat(all_scores, dim=-1)  # n,2,bg,bt
+
+            # Softmax & average
+            all_scores = all_scores.softmax(dim=-1)
+            all_scores = all_scores.sum((0, 1))
+            all_scores /= all_scores.sum(-1, keepdim=True)
 
             # Sort and get correct indices
-            ids = torch.argsort(all_sim, dim=-1, descending=True)
+            ids = torch.argsort(all_scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):

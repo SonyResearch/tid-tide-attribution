@@ -70,11 +70,9 @@ class Attributor(object):
                     raise NotImplementedError
                 xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
                 # Prompt similarity
-                sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
-                if self.alpha is None:
-                    sim_y = 1
-                else:
-                    sim_y = sim_y.clamp(min=0) ** self.alpha
+                sim_y = self.alpha + tops.pairwise_distance_matrix(
+                    ygen, ytrain, mode="cos"
+                )
                 # Image similarity 1
                 n = rearrange(noised1, "bg n d -> (bg n) d")
                 r = rearrange(radius, "bg n -> (bg n) 1")

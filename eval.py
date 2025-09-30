@@ -27,7 +27,7 @@ METRIC_NAME = {
     "eucdist": "Euclidean distance",
     "lpips": "LPIPS loss",
 }
-NUM_MAX_VIZ_IMG = 10
+NUM_MAX_VIZ_IMG = 20
 
 ###############################################################################
 
