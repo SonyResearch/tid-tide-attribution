@@ -71,7 +71,7 @@ class Attributor(object):
                 xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
                 # Prompt similarity
                 sim_y = self.alpha + tops.pairwise_distance_matrix(
-                    ygen, ytrain, mode="cos"
+                    ygen, ytrain, mode="cossim"
                 )
                 # Image similarity 1
                 n = rearrange(noised1, "bg n d -> (bg n) d")
