@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[1, 1, 1],
+        hpars=[0.25, 1, 2],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -70,9 +70,11 @@ class Attributor(object):
                     raise NotImplementedError
                 xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
                 # Prompt similarity
-                sim_y = self.alpha + tops.pairwise_distance_matrix(
-                    ygen, ytrain, mode="cossim"
-                ).clamp(min=0)
+                sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
+                if self.alpha is None:
+                    sim_y = 1
+                else:
+                    sim_y = sim_y.clamp(min=0) ** self.alpha
                 # Image similarity 1
                 n = rearrange(noised1, "bg n d -> (bg n) d")
                 r = rearrange(radius, "bg n -> (bg n) 1")
@@ -99,14 +101,18 @@ class Attributor(object):
                 else:
                     sim_x2 = sim_x2.sign() * (sim_x2.abs() ** self.gamma)
                 # Image similarity composite
-                sim_x = (sim_x1 * sim_x2).mean(0)
+                sim_x = sim_x1 * sim_x2
                 # Full similarity
+                sim_y = rearrange(sim_y, "bg bt -> 1 bg bt")
                 sim = sim_y * sim_x
                 # Append
                 all_idx.append(idx.cpu())
                 all_sim.append(sim.cpu())
             all_idx = torch.cat(all_idx, dim=0)
             all_sim = torch.cat(all_sim, dim=-1)
+
+            # Softmax and average
+            all_sim = all_sim.softmax(-1).mean(0)
 
             # Sort and get correct indices
             ids = torch.argsort(all_sim, dim=-1, descending=True)

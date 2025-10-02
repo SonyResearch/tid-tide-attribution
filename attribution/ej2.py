@@ -16,9 +16,9 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batchsize=1,
+        batchsize=4,
         tau=1,
-        tinterval=[0, 1],
+        tinterval=[0.05, 0.6],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -29,6 +29,7 @@ class Attributor(object):
         self.tau = tau
         self.tinterval = tinterval
 
+    @torch.inference_mode()
     def run(
         self,
         dl_train,
@@ -51,66 +52,68 @@ class Attributor(object):
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
-        with torch.inference_mode():
-            xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
-            # ygen = samp_gen_attrib_y
-            noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
-            noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
-            noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
-            expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 c h w")
-            expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 c h w")
-            expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
-            tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
+        # xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
+        # ygen = samp_gen_attrib_y
+        noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
+        noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
+        noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
+        expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 c h w")
+        expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 c h w")
+        expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
+        tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
 
-            egen = (expect1 + expect2).cpu() / 2
+        egen = (expect1 + expect2) / 2
 
-            tmin = int(self.tinterval[0] * len(egen))
-            tmax = int(self.tinterval[1] * len(egen))
-            noised1 = noised1[tmin:tmax]
-            noised2 = noised2[tmin:tmax]
-            egen = egen[tmin:tmax]
-            tsteps = tsteps[tmin : tmax + 1]
+        tmin = int(self.tinterval[0] * len(egen))
+        tmax = int(self.tinterval[1] * len(egen))
+        noised1 = noised1[tmin:tmax]
+        noised2 = noised2[tmin:tmax]
+        expect1 = expect1[tmin:tmax]
+        expect2 = expect2[tmin:tmax]
+        egen = egen[tmin:tmax]
+        tsteps = tsteps[tmin : tmax + 1]
 
-            ng, bg = egen.size()[:2]
-            cfg = self.conf.model.sampler.cfg
-            self.model.eval()
+        ng, bg = egen.size()[:2]
+        cfg = self.conf.model.sampler.cfg
+        self.model.eval()
 
-            # Get train expectations
-            all_idx = []
-            all_etrain = []
-            for batch in progbar(dl_train):
-                # Prepare
-                if len(batch) >= 3:
-                    idx, xtrain, ytrain = batch[:3]
-                else:
-                    raise NotImplementedError
-                bt = len(idx)
-                xtrain = repeat(xtrain, "bt c h w -> ng bg bt c h w", ng=ng, bg=bg)
-                ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
-                # Get expect pred
-                etrain = torch.zeros_like(xtrain)
-                for noised, tstep in [(noised1, tsteps[:-1]), (noised2, tsteps[1:])]:
-                    ntrain = xtrain + (noised - xgen)  # ng,bg,bt,c,h,w
-                    ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
-                    tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
-                    tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
-                    ytra = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
-                    aux = cfg * self.model(ntrain, tstep, y=ytra)
-                    aux += (1 - cfg) * self.model(ntrain, tstep)
-                    etrain += 0.5 * rearrange(
-                        aux, "(ng bg bt) c h w -> ng bg bt c h w", ng=ng, bg=bg
-                    )
-                all_idx.append(idx.cpu())
-                all_etrain.append(etrain.cpu())
-                # """
-                if len(all_idx) >= 10:
-                    break
-                # """
-            idx = torch.cat(all_idx, dim=0)
-            etrain = torch.cat(all_etrain, dim=2)  # ng,bg,bt,c,h,w
-            del all_etrain
+        # Get train expectations
+        all_idx = []
+        all_scores = []
+        for batch in progbar(dl_train):
+            # Prepare
+            if len(batch) >= 3:
+                idx, xtrain, ytrain = batch[:3]
+            else:
+                raise NotImplementedError
+            bt = len(idx)
+            xtrain = repeat(xtrain, "bt c h w -> ng bg bt c h w", ng=ng, bg=bg)
+            ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
+            # Get expect pred
+            etrain = torch.zeros_like(xtrain)
+            for noised, expect, tstep in [
+                (noised1, expect1, tsteps[:-1]),
+                (noised2, expect2, tsteps[1:]),
+            ]:
+                ntrain = xtrain + (noised - expect)  # ng,bg,bt,c,h,w
+                ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
+                tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
+                tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
+                ytra = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
+                aux = cfg * self.model(ntrain, tstep, y=ytra)
+                aux += (1 - cfg) * self.model(ntrain, tstep)
+                etrain += 0.5 * rearrange(
+                    aux, "(ng bg bt) c h w -> ng bg bt c h w", ng=ng, bg=bg
+                )
+            score = -(egen - etrain).pow(2).mean((3, 4, 5))
+            all_idx.append(idx.cpu())
+            all_scores.append(score.cpu())
+            """
+            if len(all_idx) >= 3:
+                break
             # """
-            aux1 = (etrain[:, :, 7] + 1) / 2
+            """
+            aux1 = (etrain[:, 0, :] + 1) / 2
             aux1 = rearrange(aux1, "n b c h w -> (b n) c h w")
             aux2 = (egen[:, :, 0] + 1) / 2
             aux2 = rearrange(aux2, "n b c h w -> (b n) c h w")
@@ -118,21 +121,17 @@ class Attributor(object):
             image_utils.save_image_grid(aux2, "img2.png", ncols=ng)
             sys.exit()
             # """
+        all_idx = torch.cat(all_idx, dim=0)
+        all_scores = torch.cat(all_scores, dim=-1)  # ng,bg,bt
 
-            # Difference
-            egen = rearrange(egen, "ng bg 1 c h w -> ng bg 1 (c h w)")
-            etrain = rearrange(etrain, "ng bg bt c h w -> ng bg bt (c h w)")
-            sigma2 = etrain.var(dim=2, keepdim=True) + 1e-5
-            scores = -((egen - etrain).pow(2) / (2 * sigma2)).mean(-1)  # ng,bg,bt
+        # Softmax & average
+        all_scores = (all_scores / self.tau).softmax(dim=-1).mean(0)
 
-            # Softmax & average
-            scores = (scores / self.tau).softmax(dim=-1).mean(0)
-
-            # Sort and get correct indices
-            ids = torch.argsort(scores, dim=-1, descending=True)
-            ids = ids[:, :top_k_attrib]
-            ret_idx = []
-            for i in range(len(ids)):
-                ret_idx.append(idx[ids[i]])
-            ret_idx = torch.stack(ret_idx, dim=0)
+        # Sort and get correct indices
+        ids = torch.argsort(all_scores, dim=-1, descending=True)
+        ids = ids[:, :top_k_attrib]
+        ret_idx = []
+        for i in range(len(ids)):
+            ret_idx.append(all_idx[ids[i]])
+        ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
