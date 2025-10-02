@@ -18,8 +18,8 @@ class Attributor(object):
         device="cpu",
         batchsize=64,
         num_timesteps=32,
-        num_noisings=10,
-        tau=1,
+        num_noisings=20,
+        tau=2,
         tinterval=[0.05, 0.6],
     ):
         self.conf = conf
@@ -133,9 +133,10 @@ class Attributor(object):
             # Compute differences
             scores = 0
             for egen, etrain in zip(egens, etrains):
-                egen = rearrange(egen, "nt bg d -> nt bg 1 d")
-                etrain = rearrange(etrain, "nt bt d -> nt 1 bt d")
-                scores += -(egen - etrain).pow(2).mean(-1)
+                egen = torch.nn.functional.normalize(egen, dim=-1)
+                etrain = torch.nn.functional.normalize(etrain, dim=-1)
+                scores += torch.bmm(egen, etrain.transpose(1, 2))
+            scores /= len(egens)
 
             # Append
             all_idx.append(idx.cpu())
