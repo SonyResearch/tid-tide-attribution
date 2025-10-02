@@ -27,6 +27,14 @@ for i, aux in enumerate(args.what):
         print(f'ERROR: Unknown instruction "{aux}"')
         sys.exit()
 
+# Check extra arguments
+for ae in args_extra:
+    if not ae.startswith("pipe:") and not ae.startswith("slurm:"):
+        print(
+            'ERROR: Cannot pass extra arguments other than "slurm:xxx=yyy" and "pipe:xxx=yyy"'
+        )
+        sys.exit()
+
 # Set num_removal and num_gen depending on data set
 if "cifar2" in args.job:
     args.num_removal = int(100 * args.topk_factor)
