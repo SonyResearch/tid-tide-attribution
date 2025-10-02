@@ -2,6 +2,7 @@ import sys, argparse, os
 from omegaconf import OmegaConf
 import torch
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 from einops import rearrange
 import lpips, warnings
 
@@ -241,6 +242,22 @@ for i, met in enumerate(metnames):
             pos.append(3 * j + offset)
             labels.append(lb)
             colors.append(cl)
+        if method == "ref" or method == "random":
+            vals = torch.cat(
+                [metrics[met][method]["targets"], metrics[met][method]["control"]],
+                dim=0,
+            )
+            lo, hi = torch.quantile(vals, torch.FloatTensor([0.05, 0.95])).tolist()
+            rect = Rectangle(
+                (-2, lo),
+                4 * len(args.methods) + 2,
+                hi - lo,
+                fill=True,
+                color="lightgreen" if method == "ref" else "lightcoral",
+                alpha=0.15,
+                linewidth=0,
+            )
+            ax.add_patch(rect)
     bplot = ax.boxplot(
         x,
         positions=pos,
