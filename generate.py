@@ -200,8 +200,9 @@ with torch.inference_mode():
         all_y.append(y.cpu())
         for key in all_extra.keys():
             if key not in extra:
-                continue
-            all_extra[key].append(extra[key].cpu())
+                all_extra[key].append(torch.zeros(len(xgen), 1))
+            else:
+                all_extra[key].append(extra[key].cpu())
 
     all_idx = torch.cat(all_idx, dim=0)
     all_x = torch.cat(all_x, dim=0)
