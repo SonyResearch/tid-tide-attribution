@@ -52,7 +52,7 @@ class Attributor(object):
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
-        # xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
+        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
         # ygen = samp_gen_attrib_y
         noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
@@ -61,19 +61,17 @@ class Attributor(object):
         expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 c h w")
         expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
         tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
+        ng, bg = noised1.size()[:2]
 
-        egen = (expect1 + expect2) / 2
-
-        tmin = int(self.tinterval[0] * len(egen))
-        tmax = int(self.tinterval[1] * len(egen))
+        tmin = int(self.tinterval[0] * ng)
+        tmax = int(self.tinterval[1] * ng)
         noised1 = noised1[tmin:tmax]
         noised2 = noised2[tmin:tmax]
         expect1 = expect1[tmin:tmax]
         expect2 = expect2[tmin:tmax]
-        egen = egen[tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
+        ng = len(noised1)
 
-        ng, bg = egen.size()[:2]
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
@@ -87,29 +85,30 @@ class Attributor(object):
             else:
                 raise NotImplementedError
             bt = len(idx)
-            xtrain = repeat(xtrain, "bt c h w -> ng bg bt c h w", ng=ng, bg=bg)
+            xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt c h w")
             ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
+            ytrain = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
             # Get expect pred
-            etrain = torch.zeros_like(xtrain)
+            score = 0
             for noised, expect, tstep in [
                 (noised1, expect1, tsteps[:-1]),
                 (noised2, expect2, tsteps[1:]),
             ]:
-                ntrain = xtrain + (noised - expect)  # ng,bg,bt,c,h,w
+                ntrain = xtrain + (noised - xgen)  # ng,bg,bt,c,h,w
                 ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
                 tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
                 tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
-                ytra = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
-                aux = cfg * self.model(ntrain, tstep, y=ytra)
-                aux += (1 - cfg) * self.model(ntrain, tstep)
-                etrain += 0.5 * rearrange(
-                    aux, "(ng bg bt) c h w -> ng bg bt c h w", ng=ng, bg=bg
+                etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+                etrain += (1 - cfg) * self.model(ntrain, tstep)
+                etrain = rearrange(
+                    etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
                 )
-            score = -(egen - etrain).pow(2).mean((3, 4, 5))
+                expect = rearrange(expect, "ng bg 1 c h w -> ng bg 1 (c h w)")
+                score += -0.5 * (expect - etrain).pow(2).mean(-1)
             all_idx.append(idx.cpu())
             all_scores.append(score.cpu())
             """
-            if len(all_idx) >= 3:
+            if len(all_idx) > 1:
                 break
             # """
             """
