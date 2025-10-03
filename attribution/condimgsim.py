@@ -40,7 +40,7 @@ class Attributor(object):
             xgen = rearrange(samp_gen_attrib_x, "b c h w -> b (c h w)")
             ygen = samp_gen_attrib_y
             all_idx = []
-            dist = []
+            all_sim = []
 
             for batch in progbar(dl_train):
                 if len(batch) >= 3:
@@ -48,16 +48,16 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 x = rearrange(x, "b c h w -> b (c h w)")
-                dy = tops.pairwise_distance_matrix(ygen, y, mode="nsqeuc")
-                dx = tops.pairwise_distance_matrix(xgen, x, mode="nsqeuc")
-                d = (1 + dy**self.alpha) * (1 + dx) - 1
+                sy = tops.pairwise_distance_matrix(ygen, y, mode="cossim").clamp(min=0)
+                sy = (self.alpha + sy) / (self.alpha + 1)
+                sx = tops.pairwise_distance_matrix(xgen, x, mode="cossim")
                 all_idx.append(idx)
-                dist.append(d)
+                all_sim.append(sy * sx)
             all_idx = torch.cat(all_idx, dim=0)
-            dist = torch.cat(dist, dim=-1)
+            all_sim = torch.cat(all_sim, dim=-1)
 
             # Sort and get correct indices
-            ids = torch.argsort(dist, dim=-1, descending=False)
+            ids = torch.argsort(all_sim, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
