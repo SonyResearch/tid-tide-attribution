@@ -169,6 +169,7 @@ with torch.inference_mode():
         "noised1": [],
         "expect2": [],
         "noised2": [],
+        "softmax": [],
     }  # Include all the keywords we want to export
     #    they should be (at least) tensors of ndim=2, first dim being the batch one
 
@@ -198,6 +199,8 @@ with torch.inference_mode():
         all_xgen.append(xgen.cpu())
         all_y.append(y.cpu())
         for key in all_extra.keys():
+            if key not in extra:
+                continue
             all_extra[key].append(extra[key].cpu())
 
     all_idx = torch.cat(all_idx, dim=0)
