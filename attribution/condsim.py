@@ -39,22 +39,23 @@ class Attributor(object):
         with torch.inference_mode():
             ygen = samp_gen_attrib_y
             all_idx = []
-            dist = []
+            all_scores = []
 
             for batch in progbar(dl_train):
                 if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
-                d = tops.pairwise_distance_matrix(ygen, y, mode="sqeuc")
-                d += self.eps * torch.rand_like(d)
-                all_idx.append(idx)
-                dist.append(d)
+                s = tops.pairwise_distance_matrix(ygen, y, mode="cossim")
+                s = s.clamp(min=0)
+                s -= self.eps * torch.rand_like(s)
+                all_idx.append(idx.cpu())
+                all_scores.append(s.cpu())
             all_idx = torch.cat(all_idx, dim=0)
-            dist = torch.cat(dist, dim=-1)
+            all_scores = torch.cat(all_scores, dim=-1)
 
             # Sort and get correct indices
-            ids = torch.argsort(dist, dim=-1, descending=False)
+            ids = torch.argsort(all_scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
