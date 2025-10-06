@@ -1,4 +1,4 @@
-import sys, os, argparse
+import sys, os, argparse, time
 from omegaconf import OmegaConf
 import torch, lightning
 import importlib
@@ -122,6 +122,7 @@ attrib = attrib_module.Attributor(
 )
 
 # Run
+tstart = time.time()
 fabric.print("Run attribution...")
 x_attrib = xgen[: args.num_attrib]
 y_attrib = y[: args.num_attrib]
@@ -141,6 +142,7 @@ assert (
     and top_attribute_indices.size(1) == args.top_k_attrib
 )
 top_attribute_indices = top_attribute_indices.cpu().long()
+totaltime = (time.time() - tstart) / 60  # in minutes
 
 ###############################################################################
 # Save ids and quit
@@ -150,3 +152,8 @@ fabric.print("Save indices...")
 torch.save(top_attribute_indices, args.fn_out)
 
 fabric.print("Done!")
+
+fabric.print(f"Time = {totaltime:.1f} min")
+fn_txt = os.path.splitext(args.fn_out)[0] + "_log.txt"
+with open(fn_txt, "w") as fh:
+    fh.write("Total time (in minutes) = " + str(totaltime) + "\n")
