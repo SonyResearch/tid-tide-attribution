@@ -24,8 +24,8 @@ METHOD_COLOR = {
     "random": "tab:blue",
 }
 METRIC_NAME = {
-    "cossim": "Cosine similarity",
-    "eucdist": "Euclidean distance",
+    "cos": "Cosine similarity",
+    "euc": "Euclidean distance",
     "lpips": "LPIPS loss",
 }
 NUM_MAX_VIZ_IMG = 20
@@ -37,7 +37,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="lpips", required=False)
+parser.add_argument("--metrics", type=str, default="cos,euc", required=False)
 parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--calc_ref", action="store_true")
@@ -184,13 +184,13 @@ for what in args.metrics:
         for grp in ["targets", "control"]:
             xpre = xgen[method][grp]["pre"]
             xpost = xgen[method][grp]["post"]
-            if what == "cossim":
+            if what == "cos":
                 xpre = rearrange(xpre, "b c h w -> b (c h w)")
                 xpost = rearrange(xpost, "b c h w -> b (c h w)")
                 xpre = torch.nn.functional.normalize(xpre, dim=-1)
                 xpost = torch.nn.functional.normalize(xpost, dim=-1)
                 aux = (xpre * xpost).sum(-1)
-            elif what == "eucdist":
+            elif what == "euc":
                 aux = (xpre - xpost).pow(2).sum((1, 2, 3)).sqrt()
             elif what == "lpips":
                 aux = lpips_loss(xpre, xpost)
