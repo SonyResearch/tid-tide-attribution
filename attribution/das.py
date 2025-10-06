@@ -89,7 +89,7 @@ class Attributor(object):
 
         self.model.to(self.device)
         self.model.eval()
-        print(f"D-TRAk started on {self.device}")
+        print(f"DAS started on {self.device}")
 
         ds_train = dl_train.dataset
         dl_train = torch.utils.data.DataLoader(
@@ -141,8 +141,6 @@ class Attributor(object):
         # Computing loss for training set
         error_train = self.get_train_loss(dl_train, timesteps)
         error_train = self.load_error(error_train)
-
-        torch.cuda.empty_cache()
         
         # for training set
         train_grad_path = os.path.join(self.method_path, "das_train_grads.npy")
@@ -185,18 +183,20 @@ class Attributor(object):
         torch.cuda.empty_cache()
 
         with torch.no_grad():
-            kernel = train_dstore_keys.T @ train_dstore_keys
-            print("Kernel shape: ", kernel.shape)
+            kernel = get_A_B(train_dstore_keys.T, train_dstore_keys)
+            kernel = move_to_cpu_and_free_gpu(kernel)
+            print("Kernel shape: ",kernel.shape)
 
-            kernel_ = kernel + self.lamb * torch.eye(kernel.shape[0]).to(self.device)
+            kernel_ = get_A_inv(kernel, self.lamb)
+            kernel_ = move_to_cpu_and_free_gpu(kernel_)
 
-            kernel_ = torch.linalg.inv(kernel_)
+            features = get_A_B(train_dstore_keys, kernel_)
+            features = move_to_cpu_and_free_gpu(features)
 
-            scores = gen_dstore_keys @ ((train_dstore_keys @ kernel_).T)
+            scores = get_A_B(gen_dstore_keys, features.T)
+            scores = move_to_cpu_and_free_gpu(scores)
 
-            scores = scores * error_train.to(self.device)  # DAS1 implementation
-
-            scores = scores.cpu().numpy()
+            scores = scores * error_train  # DAS1 implementation
         
         scores = torch.tensor(scores)
         print("Scores: ", scores.shape)  # torch.Size([100, 50000])
@@ -278,7 +278,7 @@ class Attributor(object):
                 self.model, (params, buffers), args=(noisy_x, sigma.view(-1), y)
             )
             
-            f = predictions.reshape(1, -1).mean()
+            f = predictions.float().reshape(1, -1).mean()
             return f
 
         ft_compute_grad = grad(compute_f)
@@ -344,9 +344,7 @@ class Attributor(object):
                 emb = projector.project(emb, model_id=0)
                 # print(emb)
 
-                dstore_keys[step * self.batch_size : step * self.batch_size + bsz] = (
-                    emb.detach().cpu().numpy()
-                )
+                dstore_keys[step * self.batch_size : step * self.batch_size + bsz] = emb.detach().cpu().numpy()
                 
                 # Ensures data is on disk now
                 dstore_keys.flush()
@@ -399,6 +397,53 @@ class Attributor(object):
 
         self.fabric.print(f"Successfully loaded train error of shape {error_train.shape}")
         return error_train
+
+
+def move_to_cpu_and_free_gpu(tensor):
+    """Move tensor to CPU and free GPU memory"""
+    if tensor.is_cuda:
+        cpu_tensor = tensor.cpu()
+        del tensor
+        torch.cuda.empty_cache()
+        return cpu_tensor
+    return tensor
+
+
+def get_A_B(A, B, batch_size=5000):
+    """ Compute the matrix product of A and B in a batched manner. """
+    A_gpu = A.cuda()
+    B_gpu = B.cuda()
+
+    blocks = torch.split(A_gpu, split_size_or_sections=batch_size, dim=0)
+    result = torch.empty(
+        (A_gpu.shape[0], B_gpu.shape[1]), dtype=A_gpu.dtype, device=A_gpu.device
+    )
+
+    for i, block in enumerate(blocks):
+        start = i * batch_size
+        end = min(A_gpu.shape[0], (i + 1) * batch_size)
+        result[start:end] = block @ B_gpu
+
+    del A_gpu, B_gpu
+    torch.cuda.empty_cache()
+    
+    return result
+
+
+def get_A_inv(A, lambda_reg):
+    """ Compute the inverse of A. """
+    A_gpu = A.cuda()
+    A_reg = A_gpu + lambda_reg * torch.eye(
+        A_gpu.size(0), dtype=A_gpu.dtype, device=A_gpu.device
+    )
+    A_inv = torch.linalg.inv(A_reg)
+
+    A_inv /= A_inv.abs().mean()
+
+    del A_gpu, A_reg
+    torch.cuda.empty_cache()
+
+    return A_inv
 
 
 ###########################################################
