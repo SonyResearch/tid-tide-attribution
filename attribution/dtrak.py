@@ -70,6 +70,7 @@ class Attributor(object):
         elif conf.data.name == "celeba":
             self.loss_time_samples = 100
             self.lamb = 162770
+            self.batch_size = 16
         elif conf.data.name == "coco":
             self.loss_time_samples = 100
             self.lamb = 118287
