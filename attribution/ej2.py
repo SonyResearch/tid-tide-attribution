@@ -57,8 +57,8 @@ class Attributor(object):
         noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
-        expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 c h w")
-        expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 c h w")
+        expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 (c h w)")
+        expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 (c h w)")
         expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
         tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
         ng, bg = noised1.size()[:2]
@@ -71,6 +71,9 @@ class Attributor(object):
         expect2 = expect2[tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
         ng = len(noised1)
+
+        expect1 = torch.nn.functional.normalize(expect1, dim=-1)
+        expect2 = torch.nn.functional.normalize(expect2, dim=-1)
 
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
@@ -103,8 +106,8 @@ class Attributor(object):
                 etrain = rearrange(
                     etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
                 )
-                expect = rearrange(expect, "ng bg 1 c h w -> ng bg 1 (c h w)")
-                score += -0.5 * (expect - etrain).pow(2).mean(-1)
+                etrain = torch.nn.functional.normalize(etrain, dim=-1)
+                score += 0.5 * (etrain * expect).sum(-1)
             all_idx.append(idx.cpu())
             all_scores.append(score.cpu())
             """

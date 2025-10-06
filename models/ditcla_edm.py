@@ -85,7 +85,10 @@ class Model(torch.nn.Module):
             num_cha_cond=conf.arch.dit.num_channels_cond,
             p_drop=conf.arch.dit.p_drop,
         )
-        self.dit_cla = torch.nn.Linear(2048, len(metadata["filenames"]["train"]))
+        self.dit_cla = torch.nn.Sequential(
+            torch.nn.ReLU(),
+            torch.nn.Linear(2048, len(metadata["filenames"]["train"])),
+        )
         # Unpatchify
         self.unpatchify = nn.PatchRecoverer(
             conf.arch.dit.num_channels,
@@ -134,10 +137,12 @@ class Model(torch.nn.Module):
             + self.a_embedder(a)
         )
         # Backbone
-        proj = 0
+        proj, num = 0, 0
         for block, adapter in zip(self.dit_backbone, self.dit_cla_adapters):
             proj += adapter(x.detach().mean(1))
+            num += 1
             x = block(x, c)
+        proj /= num
         x = self.dit_final(x, c)
         logits = self.dit_cla(proj)
         # Output

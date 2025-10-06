@@ -63,6 +63,8 @@ class Attributor(object):
         tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
 
         egen = (expect1 + expect2) / 2
+        egen = rearrange(egen, "ng bg 1 c h w -> ng bg 1 (c h w)")
+        egen = torch.nn.functional.normalize(egen, dim=-1)
 
         tmin = int(self.tinterval[0] * len(egen))
         tmax = int(self.tinterval[1] * len(egen))
@@ -85,22 +87,23 @@ class Attributor(object):
             else:
                 raise NotImplementedError
             bt = len(idx)
-            xtrain = repeat(xtrain, "bt c h w -> ng bg bt c h w", ng=ng, bg=bg)
+            xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt c h w")
             ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
+            ytrain = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
             # Get expect pred
-            etrain = torch.zeros_like(xtrain)
+            etrain = 0
             for noised, tstep in [(noised1, tsteps[:-1]), (noised2, tsteps[1:])]:
                 ntrain = xtrain + (noised - xgen)  # ng,bg,bt,c,h,w
                 ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
                 tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
                 tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
-                ytra = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
-                aux = cfg * self.model(ntrain, tstep, y=ytra)
-                aux += (1 - cfg) * self.model(ntrain, tstep)
-                etrain += 0.5 * rearrange(
-                    aux, "(ng bg bt) c h w -> ng bg bt c h w", ng=ng, bg=bg
-                )
-            score = -(egen - etrain).pow(2).mean((3, 4, 5))
+                etrain += cfg * self.model(ntrain, tstep, y=ytrain)
+                etrain += (1 - cfg) * self.model(ntrain, tstep)
+            etrain = rearrange(
+                etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
+            )
+            etrain = torch.nn.functional.normalize(etrain, dim=-1)
+            score = (etrain * egen).sum(-1)
             all_idx.append(idx.cpu())
             all_scores.append(score.cpu())
             """
