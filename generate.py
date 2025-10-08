@@ -228,28 +228,29 @@ with torch.inference_mode():
     if fabric.is_global_zero:
         # Filter too similar images
         if args.pre_seeds is None:
-            # Create similarity matrix
-            tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
-            tmp = torch.nn.functional.normalize(tmp, dim=-1)
-            sim = tmp @ tmp.T
-            sim.fill_diagonal_(-1)  # ignore self-similarity
             # Prune
-            fabric.print("Pruning...")
-            remaining = [g for g in range(len(all_xgen))]
-            while len(remaining) > args.num_gen:
-                # find maximum similarity value and its indices
-                remove_idx = (torch.argmax(sim) // sim.size(1)).item()
-                sim[remove_idx, :] = -1
-                sim[:, remove_idx] = -1
-                remaining.remove(remove_idx)
-            random.shuffle(remaining)
-            fabric.print(f"  {len(all_xgen)} --> {len(remaining)}")
-            all_idx = all_idx[remaining]
-            all_x = all_x[remaining]
-            all_xgen = all_xgen[remaining]
-            all_y = all_y[remaining]
-            for key in all_extra.keys():
-                if key != "t_steps":
+            if len(all_xgen) > args.num_gen:
+                # Create similarity matrix
+                tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
+                tmp = torch.nn.functional.normalize(tmp, dim=-1)
+                sim = tmp @ tmp.T
+                sim.fill_diagonal_(-1)  # ignore self-similarity
+                # Prune
+                fabric.print("Pruning...")
+                remaining = [g for g in range(len(all_xgen))]
+                while len(remaining) > args.num_gen:
+                    # find maximum similarity value and its indices
+                    remove_idx = (torch.argmax(sim) // sim.size(1)).item()
+                    sim[remove_idx, :] = -1
+                    sim[:, remove_idx] = -1
+                    remaining.remove(remove_idx)
+                random.shuffle(remaining)
+                fabric.print(f"  {len(all_xgen)} --> {len(remaining)}")
+                all_idx = all_idx[remaining]
+                all_x = all_x[remaining]
+                all_xgen = all_xgen[remaining]
+                all_y = all_y[remaining]
+                for key in all_extra.keys():
                     all_extra[key] = all_extra[key][remaining]
             # Compute some stats and save them
             tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
