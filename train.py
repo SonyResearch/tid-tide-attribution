@@ -48,6 +48,10 @@ fabric = lightning.Fabric(
 )
 fabric.launch()
 
+# Common seed to have same model everywhere (for different rands per GPU see re-seed below)
+fabric.barrier()
+fabric.seed_everything(conf.seed, workers=True)
+
 # Use scratch folder?
 if args.use_scratch:
     fabric.print("Copying data to scratch folder...")
@@ -75,7 +79,7 @@ ds_train = flexdataset.Dataset(
     verbose=fabric.is_global_zero,
 )
 if conf.data.subsample_train is not None:
-    ds_train.set_num_datapoints(conf.data.subsample_train)
+    ds_train.set_num_datapoints(conf.data.subsample_train, seed=conf.seed)
 if conf.data.remove_selected_datapoints is not None:
     ds_train.remove_selected_datapoints(conf.data.remove_selected_datapoints)
 ds_valid = flexdataset.Dataset(
