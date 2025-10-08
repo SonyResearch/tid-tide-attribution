@@ -49,6 +49,7 @@ fabric = lightning.Fabric(
 fabric.launch()
 
 # Common seed to have same model everywhere (for different rands per GPU see re-seed below)
+fabric.print("Seed...")
 fabric.barrier()
 fabric.seed_everything(conf.seed, workers=True)
 
