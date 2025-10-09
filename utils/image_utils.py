@@ -120,7 +120,7 @@ def save_image_caption_list(captions, images, filename):
 
 
 def text_as_image(
-    text, imgsize, fontsize=7, foreground_color="white", background_color="black"
+    text, imgsize, fontsize=7, foreground_color="black", background_color="white"
 ):
     c, h, w = imgsize
     if c == 1:
