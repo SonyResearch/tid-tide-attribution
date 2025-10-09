@@ -48,7 +48,7 @@ python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=dataprepro
 
 To run the full pipeline, do:
 ```bash
-python pipeline.py --what=tpre,gpre,a,tpost,gpost,e --job=cifar10-o_dit_edm --data_seed=1 --attrib=random
+python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=random
 ```
 where:
 * `tpre` means training of the first model

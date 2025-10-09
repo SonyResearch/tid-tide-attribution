@@ -66,9 +66,9 @@ class Attributor(object):
         elif conf.data.name == "cifar10":  # tuned
             self.loss_time_samples = 100
             self.lamb = 100
-        elif conf.data.name == "celeba":
+        elif conf.data.name == "celeba":  # tuning this now
             self.loss_time_samples = 100
-            self.lamb = 100
+            self.lamb = 1000
             self.batch_size = 16
         elif conf.data.name == "coco":
             self.loss_time_samples = 100
