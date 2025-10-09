@@ -8,7 +8,7 @@ NEED_TRAK_ENV = ("dtrak", "das")
 parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
-parser.add_argument("--data_seed", type=int, default=None, required=True)
+parser.add_argument("--seed", type=int, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=20, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
@@ -51,9 +51,9 @@ else:
 args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
 # Define filenames
-jobname = f"{args.job}_ds{args.data_seed}_{args.attrib}"
-jobname_pre = f"{args.job}_ds{args.data_seed}_pre"
-jobname_post = f"{args.job}_ds{args.data_seed}_post-{args.attrib}"
+jobname = f"{args.job}_s{args.seed}-{args.attrib}"
+jobname_pre = f"{args.job}_s{args.seed}-pre"
+jobname_post = f"{args.job}_s{args.seed}-post_{args.attrib}"
 confname = args.job
 logpath_pre = os.path.join(args.logpath, jobname_pre)
 logpath_post = os.path.join(args.logpath, jobname_post)
@@ -79,10 +79,12 @@ def finalize(call, preorpost, in_trak_env=False):
     call += (
         f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus=1"
     )
+    call += f" seed={args.seed}"
     for ae in args_extra:
         if ae.startswith("pipe:"):
             nameval = ae.split(":")[-1]
-            call += f" {nameval}"
+            if not nameval.startswith("seed="):
+                call += f" {nameval}"
     if in_trak_env:
         return "/bin/bash scripts/run_in_trak_env.sh " + call
     return call
@@ -123,7 +125,6 @@ for instruct in args.what:
         call = f"python generate.py" + get_arg_checkpoint("pre")
         call += f" --fn_out={fn_samples_pre}"
         call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
-        call += f" --data_seed={args.data_seed}"
         call = finalize(call, "pre")
         lines.append(call)
 
@@ -153,7 +154,6 @@ for instruct in args.what:
         call += f" --pre_seeds={fn_samples_pre}"
         call += f" --fn_out={fn_samples_post}"
         call += f" --num_gen={args.num_gen}"
-        call += f" --data_seed={args.data_seed}"
         call = finalize(call, "post")
         lines.append(call)
 
