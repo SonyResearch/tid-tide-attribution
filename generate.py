@@ -8,6 +8,8 @@ import random
 from lib import flexdataset, preseeddataset
 from utils import print_utils, pytorch_utils, image_utils
 
+NUM_MAX_VIZ_IMG = 40
+
 ###############################################################################
 # Arguments
 ###############################################################################
@@ -20,13 +22,10 @@ parser.add_argument("--pre_seeds", type=str, default=None, required=False)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--num_gen", type=int, default=1000, required=False)
 parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
-parser.add_argument("--num_viz", type=int, default=10, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
-parser.add_argument("--data_seed", type=int, default=1, required=False)
 args, args_extra = parser.parse_known_args()
-visualize = 2 * (args.num_viz**2) <= args.num_gen
 log_path, _ = os.path.split(args.checkpoint)
 # method_path, _ = os.path.split(args.fn_out)
 
@@ -92,7 +91,7 @@ ds_samples = flexdataset.Dataset(
 # Get data loader depending on pre_seeds
 if args.pre_seeds is None:
     ds_samples.set_num_datapoints(
-        int(args.num_gen * args.expand_factor), seed=args.data_seed
+        int(args.num_gen * args.expand_factor), seed=conf.seed
     )
     loader = torch.utils.data.DataLoader(
         ds_samples,
@@ -270,15 +269,14 @@ with torch.inference_mode():
         # pt save
         torch.save([all_idx, all_x, all_y, all_xgen, all_extra], args.fn_out)
         # png save
-        if visualize:
-            fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
-            n = args.num_viz**2
-            tmp = ds_samples.denormalize(all_xgen)
-            tmp = torch.stack([tmp[:n], tmp[-n:]], dim=0)
-            a, b, c, h, w = tmp.size()
-            tmp = tmp.view(a, -1, args.num_viz, c, h, w)
-            tmp = rearrange(tmp, "a b v c h w -> (v a b) c h w")
-            image_utils.save_image_grid(tmp, fn, ncols=args.num_viz * 2)
+        fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
+        tmp = all_xgen
+        if len(tmp) > NUM_MAX_VIZ_IMG:
+            tmp = torch.cat(
+                [tmp[: NUM_MAX_VIZ_IMG // 2], tmp[-NUM_MAX_VIZ_IMG // 2 :]], dim=0
+            )
+        tmp = ds_samples.denormalize(tmp)
+        image_utils.save_image_grid(tmp, fn, ncols=NUM_MAX_VIZ_IMG // 4)
 
 
 fabric.print("Done.")
