@@ -140,11 +140,11 @@ for grp in ["targets", "control"]:
         for pp in ["pre", "post"]:
             if pp == "pre" and i > 0:
                 continue
+            xg = xgen[method][grp][pp]
+            xg = (xg[:nmax] + 1) / 2
             txt = " " if pp == "pre" and i == 0 else namemethod
             xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
             x.append(xpp)
-            xg = xgen[method][grp][pp]
-            xg = (xg[:nmax] + 1) / 2
             x.append(xg)
     x = torch.cat(x, dim=0)
     fn = fn_base + "_images-" + grp + ".png"
