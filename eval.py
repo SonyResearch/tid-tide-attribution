@@ -50,7 +50,7 @@ fn_base, fn_ext = os.path.splitext(args.fn_out)
 
 # Load model config
 conf = OmegaConf.load(
-    os.path.join(args.logpath, args.jobs[0] + "_pre", "configuration.yaml")
+    os.path.join(args.logpath, args.jobs[0] + "-pre", "configuration.yaml")
 )
 
 # Load data
@@ -69,9 +69,9 @@ for job in args.jobs:
         data[job][method] = {}
         for pp in ["pre", "post"]:
             if pp == "pre":
-                fn = os.path.join(args.logpath, job + f"_pre", "samples.pt")
+                fn = os.path.join(args.logpath, job + f"-pre", "samples.pt")
             else:
-                fn = os.path.join(args.logpath, job + f"_post-{method}", "samples.pt")
+                fn = os.path.join(args.logpath, job + f"-post_{method}", "samples.pt")
             idx, x, y, xgen, extra = torch.load(
                 fn, weights_only=True, map_location="cpu"
             )
@@ -132,29 +132,23 @@ for method in args.methods:
 
 # Viz xgen
 print("Viz images...")
-n = min(NUM_MAX_VIZ_IMG, args.num_attrib)
-x = []
-namemethod = []
-for i, method in enumerate(args.methods):
-    namemethod.append(METHOD_NAME[method] if method in METHOD_NAME else method)
-    for pp in ["pre", "post"]:
-        xt = xgen[method]["targets"][pp]
-        xc = xgen[method]["control"][pp]
-        xt = (xt[:n] + 1) / 2
-        xc = (xc[:n] + 1) / 2
-        xpp = image_utils.text_as_image(pp, xt.size()[1:]).unsqueeze(0)
-        xhor = torch.cat([xt, xpp, xc], dim=0)
-        if pp == "pre":
-            tmp = torch.zeros_like(xhor)
-            # tmp[0] = image_utils.text_as_image("Target", tmp.size()[1:])
-            tmp[0] = image_utils.text_as_image(namemethod[-1], tmp.size()[1:])
-            # tmp[-1] = image_utils.text_as_image("Control", tmp.size()[1:])
-            x.append(tmp)
-        x.append(xhor)
-    # namemethod.append("")
-# image_utils.save_image_nrows(x, namemethod, fn_base + "_imgrid.png")
-x = torch.cat(x, dim=0)
-image_utils.save_image_grid(x, fn_base + "_imgrid.png", ncols=len(xhor))
+nmax = min(NUM_MAX_VIZ_IMG, args.num_attrib)
+for grp in ["targets", "control"]:
+    x = []
+    for i, method in enumerate(args.methods):
+        namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+        for pp in ["pre", "post"]:
+            if pp == "pre" and i > 0:
+                continue
+            txt = " " if pp == "pre" and i == 0 else namemethod
+            xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
+            x.append(xpp)
+            xg = xgen[method][grp][pp]
+            xg = (xg[:nmax] + 1) / 2
+            x.append(xg)
+    x = torch.cat(x, dim=0)
+    fn = fn_base + "_images-" + grp + ".png"
+    image_utils.save_image_grid(x, fn, ncols=nmax + 1)
 
 ###############################################################################
 
