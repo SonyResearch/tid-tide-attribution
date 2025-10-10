@@ -142,7 +142,7 @@ assert (
     and top_attribute_indices.size(1) == args.top_k_attrib
 )
 top_attribute_indices = top_attribute_indices.cpu().long()
-totaltime = (time.time() - tstart) / 60  # in minutes
+totaltime = (time.time() - tstart) / args.num_attrib  # in seconds
 
 ###############################################################################
 # Save ids and quit
@@ -153,7 +153,7 @@ torch.save(top_attribute_indices, args.fn_out)
 
 fabric.print("Done!")
 
-fabric.print(f"Time = {totaltime:.1f} min")
+fabric.print(f"Time = {totaltime:.1f} s")
 fn_txt = os.path.splitext(args.fn_out)[0] + "_log.txt"
 with open(fn_txt, "w") as fh:
-    fh.write("Total time (in minutes) = " + str(totaltime) + "\n")
+    fh.write("Total time (in seconds) = " + str(totaltime) + "\n")
