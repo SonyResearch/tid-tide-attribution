@@ -17,8 +17,9 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
-        tau=1,
-        tinterval=[0.05, 0.6],
+        alpha=0.5,
+        tau=0.5,
+        tinterval=[0.05, 0.66],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -26,6 +27,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
+        self.alpha = alpha
         self.tau = tau
         self.tinterval = tinterval
 
@@ -53,7 +55,7 @@ class Attributor(object):
         )
 
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
-        # ygen = samp_gen_attrib_y
+        ygen = samp_gen_attrib_y
         noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
@@ -88,11 +90,15 @@ class Attributor(object):
             else:
                 raise NotImplementedError
             bt = len(idx)
+            # Sim prompt
+            sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")  # bg,bt
+            sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
+            sim_y = rearrange(sim_y, "bg bt -> 1 bg bt")
+            # Get expect pred
             xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt c h w")
             ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
             ytrain = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
-            # Get expect pred
-            score = 0
+            score = -torch.ones(ng, bg, bt, device=xtrain.device)
             for noised, expect, tstep in [
                 (noised1, expect1, tsteps[:-1]),
                 (noised2, expect2, tsteps[1:]),
@@ -107,7 +113,8 @@ class Attributor(object):
                     etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
                 )
                 etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                score += 0.5 * (etrain * expect).sum(-1)
+                score = torch.maximum(score, (etrain * expect).sum(-1))
+            score *= sim_y
             all_idx.append(idx.cpu())
             all_scores.append(score.cpu())
             """

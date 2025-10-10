@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batch_size=128,
-        hpars=[1, 1, 2],
+        hpars=[0.5, 1, 2],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -72,10 +72,7 @@ class Attributor(object):
             # Prompt similarity
             sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
             sim_y = rearrange(sim_y, "bg bt -> 1 bg bt")
-            if self.alpha is None:
-                sim_y = 1
-            else:
-                sim_y = sim_y.clamp(min=0) + self.alpha
+            sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
             # Image similarity 1
             n = rearrange(noised1, "bg n d -> (bg n) d")
             r = rearrange(radius, "bg n -> (bg n) 1")

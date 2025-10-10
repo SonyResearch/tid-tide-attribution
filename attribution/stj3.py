@@ -18,7 +18,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=128,
-        alpha=1,
+        alpha=0.5,
         tinterval=[0.05, 0.66],
     ):
         self.conf = conf
@@ -88,8 +88,8 @@ class Attributor(object):
             xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt (c h w)")
             # Sim prompt
             sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")  # bg,bt
-            sim_y = self.alpha + sim_y.clamp(min=0)
             sim_y = rearrange(sim_y, "bg bt -> 1 bg bt")
+            sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
             # Sim trajectory
             aux = xtrain - noised  # ng,bg,bt,d
             aux = torch.nn.functional.normalize(aux, dim=-1)
