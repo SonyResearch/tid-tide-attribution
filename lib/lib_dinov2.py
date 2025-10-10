@@ -1,4 +1,4 @@
-import sys
+import sys, warnings
 import torch
 from torchvision import transforms
 
@@ -11,11 +11,14 @@ transform = transforms.Compose(
 )
 
 
-def get_model():
-    return torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14")
+def get_model(device="cpu"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14")
+    model.eval()
+    return model.to(device)
 
 
 def get_features(model, data):
     assert data.max() <= 1 and data.min() >= 0
-    model.eval()
     return model(transform(data))

@@ -1,10 +1,9 @@
-import sys, os, warnings
+import sys, os
 import torch
-from einops import rearrange
 
 from utils import print_utils
 from lib import tensor_ops as tops
-from lib import dinov2_lib
+from lib import lib_dinov2
 
 
 class Attributor(object):
@@ -25,10 +24,7 @@ class Attributor(object):
         self.device = device
         self.alpha = alpha
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            self.model = dinov2_lib.get_model()
-        self.model = self.model.to(self.device)
+        self.model = lib_dinov2.get_model(device=self.device)
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -48,7 +44,7 @@ class Attributor(object):
         ygen = samp_gen_attrib_y
 
         xgen = ds_train.denormalize(samp_gen_attrib_x)
-        xgen = dinov2_lib.get_features(self.model, xgen)
+        xgen = lib_dinov2.get_features(self.model, xgen)
 
         all_idx = []
         all_sim = []
@@ -61,7 +57,7 @@ class Attributor(object):
             sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
             sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
             xtrain = ds_train.denormalize(xtrain)
-            xtrain = dinov2_lib.get_features(self.model, xtrain)
+            xtrain = lib_dinov2.get_features(self.model, xtrain)
             sim_x = tops.pairwise_distance_matrix(xgen, xtrain, mode="cossim")
             sim = sim_y * sim_x
             all_idx.append(idx.cpu())
