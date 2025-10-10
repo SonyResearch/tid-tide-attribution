@@ -19,7 +19,6 @@ class Attributor(object):
     ):
         self.conf = conf
         self.fabric = fabric
-        self.model = model
         self.method_path = method_path
         self.device = device
         self.alpha = alpha
