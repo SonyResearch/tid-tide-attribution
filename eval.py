@@ -27,6 +27,7 @@ METRIC_NAME = {
     "cos": "Cosine similarity",
     "euc": "Euclidean distance",
     "lpips": "LPIPS loss",
+    "comp": "Composite similarity",
 }
 NUM_MAX_VIZ_IMG = 20
 
@@ -189,6 +190,14 @@ for what in args.metrics:
             elif what == "lpips":
                 aux = lpips_loss(xpre, xpost)
                 aux = rearrange(aux, "b 1 1 1 -> b")
+            elif what == "comp":
+                dist1 = (xpre - xpost).pow(2).mean((1, 2, 3))
+                xpre = rearrange(xpre, "b c h w -> b (c h w)")
+                xpost = rearrange(xpost, "b c h w -> b (c h w)")
+                xpre = torch.nn.functional.normalize(xpre, dim=-1)
+                xpost = torch.nn.functional.normalize(xpost, dim=-1)
+                dist2 = 1 - (xpre * xpost).sum(-1)
+                aux = (torch.exp(-3 * dist2) * torch.exp(-3 * dist1)).sqrt()
             else:
                 raise NotImplementedError
             metrics[what][method][grp] = aux
@@ -229,7 +238,7 @@ for i, met in enumerate(metnames):
             else:
                 lb = "C"
                 offset = 1
-                cl = "whitesmoke"
+                cl = "darkgrey"  # "whitesmoke"
                 print(f"{q2:.4f} ({q1:.4f},{q3:.4f})")
             # Append
             x.append(vals.tolist())
