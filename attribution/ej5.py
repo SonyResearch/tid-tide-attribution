@@ -17,8 +17,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
-        tau=1,
-        tinterval=[0.05, 0.6],
+        tau=4,
+        tinterval=[0.05, 0.66],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -28,6 +28,10 @@ class Attributor(object):
         self.batchsize = batchsize
         self.tau = tau
         self.tinterval = tinterval
+
+        self.progbar = lambda it, desc=None: print_utils.myprogbar(
+            it, desc=desc, leave=True, doit=self.fabric.is_global_zero
+        )
 
     @torch.inference_mode()
     def run(
@@ -48,20 +52,15 @@ class Attributor(object):
             pin_memory=True,
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
-        progbar = lambda it, desc=None: print_utils.myprogbar(
-            it, desc=desc, leave=True, doit=self.fabric.is_global_zero
-        )
 
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> 1 bg 1 c h w")
-        ygen = samp_gen_attrib_y
+        # ygen = samp_gen_attrib_y
         noised1 = rearrange(extra["noised1"], "bg ng c h w -> ng bg 1 c h w")
         noised2 = rearrange(extra["noised2"], "bg ng c h w -> ng bg 1 c h w")
-        noised2 = torch.cat([noised2, noised1[-1:]], dim=0)
         expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 (c h w)")
         expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 (c h w)")
-        expect2 = torch.cat([expect2, expect1[-1:]], dim=0)
-        tsteps = extra["t_steps"][0]  # bg,ng+1 -> ng+1
-        ng, bg = noised1.size()[:2]
+        tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
+        ng, bg = noised2.size()[:2]  # always discard last step (used noised2)
 
         tmin = int(self.tinterval[0] * ng)
         tmax = int(self.tinterval[1] * ng)
@@ -80,8 +79,8 @@ class Attributor(object):
 
         # Get train expectations
         all_idx = []
-        all_scores = []
-        for batch in progbar(dl_train):
+        all_sim = []
+        for batch in self.progbar(dl_train):
             # Prepare
             if len(batch) >= 3:
                 idx, xtrain, ytrain = batch[:3]
@@ -89,12 +88,10 @@ class Attributor(object):
                 raise NotImplementedError
             bt = len(idx)
             xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt c h w")
-            ysim = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
-            ysim = (1 + ysim.clamp(min=0)).unsqueeze(0)
             ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
             ytrain = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
             # Get expect pred
-            xsim = 0
+            sim = -torch.ones(ng, bg, bt, device=xtrain.device)
             for noised, expect, tstep in [
                 (noised1, expect1, tsteps[:-1]),
                 (noised2, expect2, tsteps[1:]),
@@ -109,31 +106,17 @@ class Attributor(object):
                     etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
                 )
                 etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                xsim += (etrain * expect).sum(-1)
-            score = ysim * xsim
+                sim = torch.maximum(sim, (etrain * expect).sum(-1))
             all_idx.append(idx.cpu())
-            all_scores.append(score.cpu())
-            """
-            if len(all_idx) > 1:
-                break
-            # """
-            """
-            aux1 = (etrain[:, 0, :] + 1) / 2
-            aux1 = rearrange(aux1, "n b c h w -> (b n) c h w")
-            aux2 = (egen[:, :, 0] + 1) / 2
-            aux2 = rearrange(aux2, "n b c h w -> (b n) c h w")
-            image_utils.save_image_grid(aux1, "img1.png", ncols=ng)
-            image_utils.save_image_grid(aux2, "img2.png", ncols=ng)
-            sys.exit()
-            # """
+            all_sim.append(sim.cpu())
         all_idx = torch.cat(all_idx, dim=0)
-        all_scores = torch.cat(all_scores, dim=-1)  # ng,bg,bt
+        all_sim = torch.cat(all_sim, dim=-1)  # ng,bg,bt
 
         # Softmax & average
-        all_scores = (all_scores / self.tau).softmax(dim=-1).mean(0)
+        all_sim = (all_sim / self.tau).softmax(dim=-1).mean(0)
 
         # Sort and get correct indices
-        ids = torch.argsort(all_scores, dim=-1, descending=True)
+        ids = torch.argsort(all_sim, dim=-1, descending=True)
         ids = ids[:, :top_k_attrib]
         ret_idx = []
         for i in range(len(ids)):
