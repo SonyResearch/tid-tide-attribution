@@ -104,7 +104,7 @@ class Attributor(object):
 
         # Get best across ng
         self.fabric.print("Run selection...")
-        all_sims = all_sims.size(-1) - all_sims.argsort(-1, descending=True).min(0)[0]
+        all_sims = all_sims.size(-1) - all_sims.argsort(-1, descending=True).float().min(0)[0]
         all_sims -= torch.rand_like(all_sims)
 
         # Sort and get correct indices
