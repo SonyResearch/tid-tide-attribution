@@ -37,9 +37,9 @@ NUM_MAX_VIZ_IMG = 20
 parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
+parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument("--metrics", type=str, default="cos,euc", required=False)
-parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--calc_ref", action="store_true")
 args = parser.parse_args()
@@ -118,7 +118,7 @@ for method in args.methods:
                     xgen[method][grp][pp] = torch.cat(
                         [xgen[method][grp][pp], aux_xgen], dim=0
                     )
-            # Denormalize
+            # Denormalize + Norm [-1,1]
             xgen[method][grp][pp] = 2 * dataset.denormalize(xgen[method][grp][pp]) - 1
 
 # Check idx
@@ -128,28 +128,6 @@ for method in args.methods:
         assert (
             idx[method][grp]["pre"] - idx[method][grp]["post"]
         ).abs().sum() < 0.5, f"\n{method} {grp} idxs do not match"
-
-###############################################################################
-
-# Viz xgen
-print("Viz images...")
-nmax = min(NUM_MAX_VIZ_IMG, args.num_attrib)
-for grp in ["targets", "control"]:
-    x = []
-    for i, method in enumerate(args.methods):
-        namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
-        for pp in ["pre", "post"]:
-            if pp == "pre" and i > 0:
-                continue
-            xg = xgen[method][grp][pp]
-            xg = (xg[:nmax] + 1) / 2
-            txt = " " if pp == "pre" and i == 0 else namemethod
-            xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
-            x.append(xpp)
-            x.append(xg)
-    x = torch.cat(x, dim=0)
-    fn = fn_base + "_images-" + grp + ".png"
-    image_utils.save_image_grid(x, fn, ncols=nmax + 1)
 
 ###############################################################################
 
@@ -204,8 +182,73 @@ for what in args.metrics:
 
 ###############################################################################
 
-# Print & plot
+# Viz xgen
+print("Viz images...")
+nmax = min(NUM_MAX_VIZ_IMG, args.num_attrib)
+for grp in ["targets", "control"]:
+    x = []
+    for i, method in enumerate(args.methods):
+        namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+        for pp in ["pre", "post"]:
+            if pp == "pre" and i > 0:
+                continue
+            xg = xgen[method][grp][pp]
+            xg = (xg[:nmax] + 1) / 2
+            txt = " " if pp == "pre" and i == 0 else namemethod
+            xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
+            x.append(xpp)
+            x.append(xg)
+    x = torch.cat(x, dim=0)
+    fn = fn_base + "_images-" + grp + ".png"
+    image_utils.save_image_grid(x, fn, ncols=nmax + 1)
+
+###############################################################################
+
 print("Print and plot...")
+
+###############################################################################
+
+# Load attrib ids
+attrib_idx = {}
+for method in args.methods:
+    attrib_idx[method] = None
+    for job in args.jobs:
+        fn = os.path.join(args.logpath, job + f"-post_{method}", "attrib-ids.pt")
+        aux = torch.load(fn, weights_only=True, map_location="cpu")
+        if attrib_idx[method] is None:
+            attrib_idx[method] = aux
+        else:
+            attrib_idx[method] = torch.cat([attrib_idx[method], aux], dim=0)
+
+overlap = torch.ones(len(args.methods), len(args.methods))
+for i in range(0, len(args.methods)):
+    a = attrib_idx[args.methods[i]]
+    for j in range(i + 1, len(args.methods)):
+        b = attrib_idx[args.methods[j]]
+        ovr = torch.zeros(len(a))
+        for k in range(len(a)):
+            ak = set(a[k].tolist())
+            bk = set(b[k].tolist())
+            ovr[k] = len(ak & bk) / min(len(ak), len(bk))
+        overlap[i, j] = ovr.mean()
+        overlap[j, i] = overlap[i, j]
+
+print("=" * 80)
+print("   Attributed IDs overlap:")
+for i in range(overlap.size(0)):
+    method = args.methods[i]
+    namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+    print(f"      {namemethod}\r\t\t\t=", end="")
+    for j in range(overlap.size(1)):
+        if i == j:
+            print(f"     -  ", end="")
+        else:
+            print(f"  {100*overlap[i,j]:5.1f}%", end="")
+    print()
+
+###############################################################################
+
+# Print & plot
 fig, axes = plt.subplots(1, len(metnames), figsize=(14 * CM2I, 6 * CM2I), dpi=200)
 print("=" * 80)
 for i, met in enumerate(metnames):
