@@ -29,10 +29,10 @@ class Attributor(object):
         batch_size=10,
         num_workers=8,
         loss_time_samples=20,
-        unlearn_lr=0.0005,
+        unlearn_lr=1e-3,
         unlearn_steps=1,
         unlearn_batch_size=80,
-        unlearn_grad_accum_steps=625,
+        unlearn_grad_accum_steps=500,
         eps=1e-5,
         validate_attrib_set=False,
     ):
