@@ -17,7 +17,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
-        tau=4,
+        tau=3,
         tinterval=[0, 0.66],
     ):
         self.conf = conf
@@ -106,7 +106,9 @@ class Attributor(object):
                     etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
                 )
                 etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                sim = torch.maximum(sim, (etrain * expect).sum(-1))
+                aux = (etrain * expect).sort(-1, descending=True)[0]
+                aux = aux[:, :, :, : aux.size(-1)].sum(-1) * 1.5
+                sim = torch.maximum(sim, aux)
             all_idx.append(idx.cpu())
             all_sim.append(sim.cpu())
         all_idx = torch.cat(all_idx, dim=0)

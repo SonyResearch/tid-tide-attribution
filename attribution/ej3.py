@@ -17,8 +17,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
-        tau=1,
-        tinterval=[0, 0.66],
+        tau=3,
+        tinterval=[0, 0.5],
     ):
         self.conf = conf
         self.fabric = fabric

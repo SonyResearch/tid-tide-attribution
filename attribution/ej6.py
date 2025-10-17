@@ -17,8 +17,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
-        tau=1,
-        tinterval=[0, 1],
+        tau=3,
+        tinterval=[0, 0.66],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -60,6 +60,7 @@ class Attributor(object):
         expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 (c h w)")
         expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 (c h w)")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
+        tsteps = rearrange(tsteps, "ng -> ng 1 1 1 1 1")
         ng, bg = noised2.size()[:2]  # always discard last step (used noised2)
 
         tmin = int(self.tinterval[0] * ng)
@@ -90,23 +91,36 @@ class Attributor(object):
             xtrain = rearrange(xtrain, "bt c h w -> 1 1 bt c h w")
             ytrain = repeat(ytrain, "bt d -> ng bg bt d", ng=ng, bg=bg)
             ytrain = rearrange(ytrain, "ng bg bt d -> (ng bg bt) d")
-            # Get expect pred
-            sim = -torch.ones(ng, bg, bt, device=xtrain.device)
-            for noised, expect, tstep in [
-                (noised1, expect1, tsteps[:-1]),
-                (noised2, expect2, tsteps[1:]),
-            ]:
-                ntrain = xtrain + (noised - xgen)  # ng,bg,bt,c,h,w
-                ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
-                tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
-                tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
-                etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                etrain += (1 - cfg) * self.model(ntrain, tstep)
-                etrain = rearrange(
-                    etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
-                )
-                etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                sim = torch.maximum(sim, (etrain * expect).sum(-1))
+            # Get expect pred 1
+            ntrain = xtrain + (noised1 - xgen)  # ng,bg,bt,c,h,w
+            ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
+            tstep = repeat(tsteps[:-1], "ng 1 1 1 1 1 -> ng bg bt", bg=bg, bt=bt)
+            tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
+            etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+            etrain += (1 - cfg) * self.model(ntrain, tstep)
+            aux = rearrange(
+                etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
+            )
+            aux = torch.nn.functional.normalize(aux, dim=-1)
+            sim = (aux * expect1).sum(-1)
+            # Get expect pred 2
+            ntrain = xtrain + (noised1 - xgen)  # ng,bg,bt,c,h,w
+            etrain = rearrange(
+                etrain, "(ng bg bt) c h w -> ng bg bt c h w", ng=ng, bg=bg
+            )
+            ntrain = (
+                ntrain + (tsteps[1:] - tsteps[:-1]) * (ntrain - etrain) / tsteps[:-1]
+            )
+            ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
+            tstep = repeat(tsteps[1:], "ng 1 1 1 1 1 -> ng bg bt", bg=bg, bt=bt)
+            tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
+            etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+            etrain += (1 - cfg) * self.model(ntrain, tstep)
+            aux = rearrange(
+                etrain, "(ng bg bt) c h w -> ng bg bt (c h w)", ng=ng, bg=bg
+            )
+            aux = torch.nn.functional.normalize(aux, dim=-1)
+            sim = torch.maximum(sim, (aux * expect2).sum(-1))
             all_idx.append(idx.cpu())
             all_sim.append(sim.cpu())
         all_idx = torch.cat(all_idx, dim=0)

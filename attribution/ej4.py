@@ -17,6 +17,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=4,
+        tau=3,
         tinterval=[0, 0.66],
     ):
         self.conf = conf
@@ -25,6 +26,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
+        self.tau = tau
         self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -58,7 +60,7 @@ class Attributor(object):
         expect1 = rearrange(extra["expect1"], "bg ng c h w -> ng bg 1 (c h w)")
         expect2 = rearrange(extra["expect2"], "bg ng c h w -> ng bg 1 (c h w)")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        ng, bg = noised2.size()[:2]  # always discard last step (used noised2)
+        ng, bg, _, dim = expect2.size()  # always discard last ng step (used expect2)
 
         tmin = int(self.tinterval[0] * ng)
         tmax = int(self.tinterval[1] * ng)
@@ -68,6 +70,7 @@ class Attributor(object):
         expect2 = expect2[tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
         ng = len(noised1)
+        sqrt_dim = dim**0.5
 
         expect1 = torch.nn.functional.normalize(expect1, dim=-1)
         expect2 = torch.nn.functional.normalize(expect2, dim=-1)
@@ -94,10 +97,13 @@ class Attributor(object):
                 (noised1, expect1, tsteps[:-1]),
                 (noised2, expect2, tsteps[1:]),
             ]:
-                ntrain = xtrain + (noised - xgen)  # ng,bg,bt,c,h,w
-                ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
                 tstep = repeat(tstep, "ng -> ng bg bt", bg=bg, bt=bt)
+                radius = rearrange(tstep, "ng bg bt -> ng bg bt 1 1 1") * sqrt_dim
                 tstep = rearrange(tstep, "ng bg bt -> (ng bg bt)")
+                ntrain = noised - xgen
+                ntrain = torch.nn.functional.normalize(ntrain, dim=(-1, -2, -3))
+                ntrain = ntrain * radius + xtrain
+                ntrain = rearrange(ntrain, "ng bg bt c h w -> (ng bg bt) c h w")
                 etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                 etrain += (1 - cfg) * self.model(ntrain, tstep)
                 etrain = rearrange(
@@ -110,9 +116,8 @@ class Attributor(object):
         all_idx = torch.cat(all_idx, dim=0)
         all_sim = torch.cat(all_sim, dim=-1)  # ng,bg,bt
 
-        # Rank & collapse
-        all_sim = all_sim.argsort(-1, descending=False).float()
-        all_sim = all_sim.max(0)[0]
+        # Softmax & average
+        all_sim = (all_sim / self.tau).softmax(dim=-1).mean(0)
 
         # Sort and get correct indices
         ids = torch.argsort(all_sim, dim=-1, descending=True)
