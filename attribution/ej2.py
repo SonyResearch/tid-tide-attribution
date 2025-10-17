@@ -69,7 +69,7 @@ class Attributor(object):
         egen1 = egen1[:, tmin:tmax]
         egen2 = egen2[:, tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
-        ng = len(ngen1)
+        ng = ngen2.size(1)
 
         egen1 = torch.nn.functional.normalize(egen1, dim=-1)
         egen2 = torch.nn.functional.normalize(egen2, dim=-1)
