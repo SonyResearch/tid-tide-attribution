@@ -42,6 +42,7 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        # Dataloader with our batch size
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
             batch_size=self.batchsize,
@@ -53,6 +54,7 @@ class Attributor(object):
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
+        # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
@@ -60,8 +62,9 @@ class Attributor(object):
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 (c h w)")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 (c h w)")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng = ngen2.size()[:2]  # always discard last step (used noised2)
+        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
+        # Select t interval
         tmin = int(self.tinterval[0] * ng)
         tmax = int(self.tinterval[1] * ng)
         ngen1 = ngen1[:, tmin:tmax]
@@ -69,11 +72,11 @@ class Attributor(object):
         egen1 = egen1[:, tmin:tmax]
         egen2 = egen2[:, tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
-        ng = ngen2.size(1)
+        ng = egen2.size(1)
 
+        # Prepare for looping
         egen1 = torch.nn.functional.normalize(egen1, dim=-1)
         egen2 = torch.nn.functional.normalize(egen2, dim=-1)
-
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
