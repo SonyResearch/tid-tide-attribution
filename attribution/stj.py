@@ -16,9 +16,9 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batchsize=32,
+        batchsize=128,
+        alpha=0.4,
         tau=1,
-        tinterval=[0, 0.6],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -26,8 +26,8 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
+        self.alpha = alpha
         self.tau = tau
-        self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -42,6 +42,7 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        # Dataloader with our batch size
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
             batch_size=self.batchsize,
@@ -53,29 +54,15 @@ class Attributor(object):
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
-        # ygen = samp_gen_attrib_y
-        ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
-        # ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
-        egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 (c h w)")
-        # egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 (c h w)")
-        tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng = ngen1.size()[:2]
+        # Get items we need
+        ygen = rearrange(samp_gen_attrib_y, "bg d -> bg 1 d")
+        ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 (c h w)")
+        ngen1 = ngen1[:, 0]
+        bg = len(ngen1)
 
-        tmin = int(self.tinterval[0] * ng)
-        tmax = int(self.tinterval[1] * ng)
-        ngen1 = ngen1[:, tmin:tmax]
-        # ngen2 = ngen2[:, tmin:tmax]
-        egen1 = egen1[:, tmin:tmax]
-        # egen2 = egen2[:, tmin:tmax]
-        tsteps = tsteps[tmin:tmax]
-        ng = ngen1.size(1)
-
-        egen1 = torch.nn.functional.normalize(egen1, dim=-1)
-        # egen2 = torch.nn.functional.normalize(egen2, dim=-1)
-
-        cfg = self.conf.model.sampler.cfg
-        self.model.eval()
+        # Prepare for looping
+        ygen = torch.nn.functional.normalize(ygen, dim=-1)
+        ngen1 = torch.nn.functional.normalize(ngen1, dim=-1)
 
         # Loop generated samples
         ret_idx = []
@@ -90,28 +77,21 @@ class Attributor(object):
                     idx, xtrain, ytrain = batch[:3]
                 else:
                     raise NotImplementedError
-                bt = len(idx)
-                xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
-                ytrain = repeat(ytrain, "bt d -> ng bt d", ng=ng)
-                ytrain = rearrange(ytrain, "ng bt d -> (ng bt) d")
-                # Get predictions
-                ntrain = ngen1[i] - xgen[i] + xtrain  # ng,bt,c,h,w
-                ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
-                tstep = rearrange(
-                    repeat(tsteps, "ng -> ng bt", bt=bt), "ng bt -> (ng bt)"
-                )
-                etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                etrain += (1 - cfg) * self.model(ntrain, tstep)
-                etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
-                etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                sim = (egen1[i] * etrain).sum(-1)
+                xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
+                xtrain = torch.nn.functional.normalize(xtrain, dim=-1)
+                ytrain = torch.nn.functional.normalize(ytrain, dim=-1)
+                # Sim prompt
+                sim_y = (ygen[i] * ytrain).sum(-1).clamp(min=0)
+                sim_y = 1 - self.alpha + self.alpha * sim_y
+                # Sim image
+                sim_x = (ngen1[i] * xtrain).sum(-1)
                 # Append
                 all_idx.append(idx)
-                all_sim.append(sim)
+                all_sim.append(sim_x * sim_y)
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
+            all_sim = torch.cat(all_sim, dim=0)  # bt
             # Softmax and average
-            all_sim = (all_sim / self.tau).softmax(-1).mean(0)  # bt
+            all_sim = (all_sim / self.tau).softmax(0)  # bt
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
