@@ -220,6 +220,21 @@ for method in args.methods:
         else:
             attrib_idx[method] = torch.cat([attrib_idx[method], aux], dim=0)
 
+print("=" * 80)
+print("   Common IDs:")
+for i in range(len(args.methods)):
+    a = attrib_idx[args.methods[i]]
+    overlap = []
+    for j in range(0, len(a)):
+        aj = set(a[j].tolist())
+        for k in range(j + 1, len(a)):
+            ak = set(a[k].tolist())
+            overlap.append(len(aj & ak) / min(len(aj), len(ak)))
+    overlap = torch.FloatTensor(overlap) * 100
+    mu = overlap.mean()
+    ci = 1.98 * overlap.std() / (len(overlap) ** 0.5)
+    print(f"      {args.methods[i]}\r\t\t\t= {mu:5.1f}% +- {ci:3.1f}")
+
 overlap = torch.ones(len(args.methods), len(args.methods))
 for i in range(0, len(args.methods)):
     a = attrib_idx[args.methods[i]]
