@@ -17,7 +17,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        tau=1,
+        tau=3,
         tinterval=[0, 0.6],
     ):
         self.conf = conf
@@ -98,7 +98,7 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> ng bt d", ng=ng)
                 ytrain = rearrange(ytrain, "ng bt d -> (ng bt) d")
                 # Get predictions
-                sim = -torch.ones(ng, bt, device=xtrain.device)
+                sim = []
                 for ngen, egen, tstep in [
                     (ngen1[i], egen1[i], tsteps[:-1]),
                     (ngen2[i], egen2[i], tsteps[1:]),
@@ -112,8 +112,10 @@ class Attributor(object):
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
                     etrain = torch.nn.functional.normalize(etrain, dim=-1)
-                    sim = torch.maximum(sim, (egen * etrain).sum(-1))
-                # Append
+                    # Append ng
+                    sim.append((egen * etrain).sum(-1))
+                sim = torch.cat(sim, dim=0)
+                # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)  # bt

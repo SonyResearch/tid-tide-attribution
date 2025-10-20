@@ -17,7 +17,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        tau=1,
+        tau=3,
+        kappa=3,
         tinterval=[0, 0.6],
     ):
         self.conf = conf
@@ -27,6 +28,7 @@ class Attributor(object):
         self.device = device
         self.batchsize = batchsize
         self.tau = tau
+        self.kappa = kappa
         self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -120,6 +122,10 @@ class Attributor(object):
                 all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
+            # Select
+            aux = all_sim.sort(-1, descending=True)[0][:, :top_k_attrib].mean(-1)
+            ids = aux.argsort()
+            all_sim = all_sim[ids[: self.kappa]]
             # Softmax and average
             all_sim = (all_sim / self.tau).softmax(-1).mean(0)  # bt
             # Collect indices

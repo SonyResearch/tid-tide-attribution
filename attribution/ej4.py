@@ -17,7 +17,6 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        tau=1,
         tinterval=[0, 0.6],
     ):
         self.conf = conf
@@ -26,7 +25,6 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
-        self.tau = tau
         self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -62,7 +60,6 @@ class Attributor(object):
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 (c h w)")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 (c h w)")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        tsteps = rearrange(tsteps, "ng -> ng 1 1 1 1")
         bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
         # Select t interval
@@ -98,38 +95,31 @@ class Attributor(object):
                 xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
                 ytrain = repeat(ytrain, "bt d -> ng bt d", ng=ng)
                 ytrain = rearrange(ytrain, "ng bt d -> (ng bt) d")
-                # Get expect pred 1
-                ntrain = xtrain + (ngen1[i] - xgen[i])  # ng,bg,bt,c,h,w
-                ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
-                tstep = repeat(tsteps[:-1], "ng 1 1 1 1 -> ng bt", bt=bt)
-                tstep = rearrange(tstep, "ng bt -> (ng bt)")
-                etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                etrain += (1 - cfg) * self.model(ntrain, tstep)
-                aux = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", ng=ng)
-                aux = torch.nn.functional.normalize(aux, dim=-1)
-                sim1 = (aux * egen1[i]).sum(-1)
-                # Get expect pred 2
-                etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", ng=ng)
-                ntrain = rearrange(ntrain, "(ng bt) c h w -> ng bt c h w", ng=ng)
-                ntrain = (
-                    ntrain
-                    + (tsteps[1:] - tsteps[:-1]) * (ntrain - etrain) / tsteps[:-1]
-                )
-                ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
-                tstep = repeat(tsteps[1:], "ng 1 1 1 1 -> ng bt", bt=bt)
-                tstep = rearrange(tstep, "ng bt -> (ng bt)")
-                etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                etrain += (1 - cfg) * self.model(ntrain, tstep)
-                aux = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", ng=ng)
-                aux = torch.nn.functional.normalize(aux, dim=-1)
-                sim2 = (aux * egen2[i]).sum(-1)
-                # Append
+                # Get predictions
+                sim = []
+                for ngen, egen, tstep in [
+                    (ngen1[i], egen1[i], tsteps[:-1]),
+                    (ngen2[i], egen2[i], tsteps[1:]),
+                ]:
+                    ntrain = ngen - xgen[i] + xtrain  # ng,bt,c,h,w
+                    ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
+                    tstep = rearrange(
+                        repeat(tstep, "ng -> ng bt", bt=bt), "ng bt -> (ng bt)"
+                    )
+                    etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+                    etrain += (1 - cfg) * self.model(ntrain, tstep)
+                    etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
+                    etrain = torch.nn.functional.normalize(etrain, dim=-1)
+                    # Append ng
+                    sim.append((egen * etrain).sum(-1))
+                sim = torch.cat(sim, dim=0)
+                # Append bt
                 all_idx.append(idx)
-                all_sim.append(torch.cat([sim1, sim2], dim=0))
+                all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
-            # Softmax and average
-            all_sim = (all_sim / self.tau).softmax(-1).mean(0)  # bt
+            # Select
+            all_sim = all_sim.amax(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
