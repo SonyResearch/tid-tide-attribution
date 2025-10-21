@@ -17,7 +17,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        tinterval=[0, 0.6],
+        tau=3,
+        tinterval=[0, 0.5],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -25,6 +26,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
+        self.tau = tau
         self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -118,8 +120,8 @@ class Attributor(object):
                 all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
-            # Select
-            all_sim = all_sim.amax(0)
+            # Softmax and average
+            all_sim = (all_sim / self.tau).softmax(-1).mean(0)  # bt
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
