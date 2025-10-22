@@ -108,7 +108,7 @@ class Attributor(object):
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
-                    d = (egen[i] - etrain).pow(2).sum(-1)
+                    d = (egen - etrain).pow(2).sum(-1)
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")

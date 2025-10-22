@@ -79,12 +79,16 @@ class Attributor(object):
 
         # Loop generated samples
         ret_idx = []
+        export_dist = []
+        export_sim = []
+        export_err = []
         for i in range(bg):
             desc = f"Sample {i+1:2d}/{bg:2d}"
             # Loop training data
             all_idx = []
             all_dist = []
             all_sim = []
+            all_err = []
             for batch in self.progbar(dl_train, desc=desc):
                 # Prepare
                 if len(batch) >= 3:
@@ -98,6 +102,7 @@ class Attributor(object):
                 # Get predictions
                 dist = []
                 sim = []
+                errs = []
                 for ngen, egen, tstep in [
                     (ngen1[i], egen1[i], tsteps[:-1]),
                     (ngen2[i], egen2[i], tsteps[1:]),
@@ -110,7 +115,12 @@ class Attributor(object):
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
-                    d = (egen[i] - etrain).pow(2).sum(-1)
+                    d = (egen - etrain).pow(2).sum(-1)
+                    err = (
+                        (rearrange(xtrain, "1 bt c h w -> 1 bt (c h w)") - etrain)
+                        .pow(2)
+                        .sum(-1)
+                    )
                     s = (
                         torch.nn.functional.normalize(egen[i], dim=-1)
                         * torch.nn.functional.normalize(etrain, dim=-1)
@@ -118,23 +128,36 @@ class Attributor(object):
                     # Append ng
                     dist.append(d)
                     sim.append(s)
+                    errs.append(err)
                 dist = torch.stack(dist, dim=0)
                 dist = rearrange(dist, "k ng bt -> (ng k) bt")
                 sim = torch.stack(sim, dim=0)
                 sim = rearrange(sim, "k ng bt -> (ng k) bt")
+                errs = torch.stack(errs, dim=0)
+                errs = rearrange(errs, "k ng bt -> (ng k) bt")
                 # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
                 all_sim.append(sim)
-                if len(all_dist) > 100:
+                all_err.append(errs)
+                if len(all_dist) >= 5:
                     break
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             all_sim = torch.cat(all_sim, dim=-1)
-            if i == 1:
-                torch.save([all_dist, all_sim], "erase.pt")
-                sys.exit()
+            all_err = torch.cat(all_err, dim=-1)
             # Softmax and average
+
+            export_sim.append(all_sim.cpu())
+            export_dist.append(all_dist.cpu())
+            export_err.append(all_err.cpu())
+            # if i == 6:
+            #     export_sim = torch.stack(export_sim, dim=0)
+            #     export_dist = torch.stack(export_dist, dim=0)
+            #     export_err = torch.stack(export_err, dim=0)
+            #     torch.save([export_sim, export_dist, export_err], "erase.pt")
+            #     sys.exit()
+
             all_sim = (all_sim / self.tau).softmax(-1)
             all_sim = all_sim.mean(0)  # bt
             # Collect indices
