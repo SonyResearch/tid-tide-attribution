@@ -4,7 +4,6 @@ from einops import rearrange, repeat
 
 from utils import print_utils
 from lib import tensor_ops as tops
-from utils import image_utils
 
 
 class Attributor(object):
@@ -17,8 +16,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        tau=1,
-        tinterval=[0, 0.6],
+        gamma=0.5,
+        tinterval=[0, 0.5],
     ):
         self.conf = conf
         self.fabric = fabric
@@ -26,7 +25,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
-        self.tau = tau
+        self.gamma = gamma
         self.tinterval = tinterval
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -42,6 +41,7 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        # Dataloader with our batch size
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
             batch_size=self.batchsize,
@@ -53,6 +53,7 @@ class Attributor(object):
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
+        # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
@@ -60,8 +61,9 @@ class Attributor(object):
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 (c h w)")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 (c h w)")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng = ngen2.size()[:2]  # always discard last step (used noised2)
 
+        # Select t interval
+        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
         tmin = int(self.tinterval[0] * ng)
         tmax = int(self.tinterval[1] * ng)
         ngen1 = ngen1[:, tmin:tmax]
@@ -69,8 +71,9 @@ class Attributor(object):
         egen1 = egen1[:, tmin:tmax]
         egen2 = egen2[:, tmin:tmax]
         tsteps = tsteps[tmin : tmax + 1]
-        ng = ngen2.size(1)
+        ng = egen2.size(1)
 
+        # Prepare for looping
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
@@ -92,7 +95,7 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> ng bt d", ng=ng)
                 ytrain = rearrange(ytrain, "ng bt d -> (ng bt) d")
                 # Get predictions
-                dist = torch.inf * torch.ones(ng, bt, device=xtrain.device)
+                dist = []
                 for ngen, egen, tstep in [
                     (ngen1[i], egen1[i], tsteps[:-1]),
                     (ngen2[i], egen2[i], tsteps[1:]),
@@ -105,17 +108,19 @@ class Attributor(object):
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
-                    dist = torch.minimum(dist, (etrain - egen).pow(2).sum(-1).sqrt())
-                # Append
+                    d = (egen[i] - etrain).pow(2).sum(-1)
+                    # Append ng
+                    dist.append(d)
+                dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
+                # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
-            # Softmax and average
-            all_sim = -(all_dist - all_dist.mean(-1, keepdim=True)) / (
-                all_dist.std(-1, keepdim=True) + 1e-5
-            )
-            all_sim = all_sim.mean(0)  # bt
+            # Kernel and average
+            gamma = self.gamma / (all_dist.median(-1, keepdim=True)[0] + 1e-4)
+            all_sim = (-gamma * all_dist).exp()
+            all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:

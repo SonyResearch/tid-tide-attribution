@@ -18,7 +18,7 @@ class Attributor(object):
         device="cpu",
         batchsize=32,
         tau=3,
-        tinterval=[0, 0.6],
+        tinterval=[0, 0.5],
     ):
         self.conf = conf
         self.fabric = fabric

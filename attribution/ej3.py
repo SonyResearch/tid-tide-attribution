@@ -119,7 +119,7 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
             # Rank and average
-            all_sim = -all_sim.argsort(-1, descending=True).mean(0)
+            all_sim = -all_sim.argsort(-1, descending=True).float().mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
