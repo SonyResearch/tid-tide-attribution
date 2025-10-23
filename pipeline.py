@@ -18,6 +18,7 @@ parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=
 parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
+parser.add_argument("--sbatch", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Check what to do
@@ -162,29 +163,49 @@ for instruct in args.what:
 # Finish
 ###############################################################################
 
+# Create slurm arguments
+arguments = []
+arguments += ["--export ALL,OMP_NUM_THREADS=1"]
+if not args.sbatch:
+    arguments += ["--unbuffered"]
+arguments += [f"--job-name {jobname}"]
+overrided_names = []
+for ae in args_extra:
+    if ae.startswith("slurm:"):
+        name, val = ae.split(":")[-1].split("=")
+        arguments += [f"--{name} {val}"]
+        overrided_names.append(name)
+if "partition" not in overrided_names:
+    arguments += ["--partition ds"]
+if "account" not in overrided_names:
+    arguments += ["--account ds"]
+arguments += ["--nodes 1"]
+if "gres" not in overrided_names:
+    arguments += ["--gres gpu:1"]
+
+# Prepare sh file
+if args.sbatch:
+    header = ["#!/bin/bash"]
+    for a in arguments:
+        header += ["#SBATCH " + a]
+    header += [f"#SBATCH --output {fn_sh}.out"]
+    header += [f"#SBATCH --error {fn_sh}.err"]
+    lines = lines[1:]
+    for i in range(len(lines)):
+        lines[i] = "srun " + lines[i]
+    lines = header + lines
+
 # Write sh
 with open(fn_sh, "w") as f:
     for line in lines:
         f.write(line + "\n")
 os.system("chmod +x " + fn_sh)
 
-# Create slurm command
-call = "srun --export ALL,OMP_NUM_THREADS=1 --unbuffered"
-call += f" --job-name {jobname}"
-overrided_names = []
-for ae in args_extra:
-    if ae.startswith("slurm:"):
-        name, val = ae.split(":")[-1].split("=")
-        call += f" --{name} {val}"
-        overrided_names.append(name)
-if "partition" not in overrided_names:
-    call += " --partition ds"
-if "account" not in overrided_names:
-    call += " --account ds"
-call += " --nodes 1"
-if "gres" not in overrided_names:
-    call += " --gres gpu:1"
-call += f" {fn_sh}"
+# Prepare command
+if args.sbatch:
+    cmd = "sbatch " + fn_sh
+else:
+    cmd = "srun " + " ".join(arguments) + " " + fn_sh
 
 # Print all & execute
 print()
@@ -192,12 +213,12 @@ print("--> This is the content of " + fn_sh + ":")
 print()
 os.system("cat " + fn_sh)
 print()
-print("--> This is the proposed srun line:")
+print("--> This is the proposed slurm line:")
 print()
-print(call)
+print(cmd)
 print()
 if not args.no_exec:
     print("--> Execute")
     print()
-    os.system(call)
+    os.system(cmd)
     print()
