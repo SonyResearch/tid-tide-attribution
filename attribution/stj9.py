@@ -109,6 +109,7 @@ class Attributor(object):
                 ]:
                     ntrain = ngen - xgen[i] + xtrain  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
+                    tstep_ = rearrange(tstep, "ng -> ng 1")
                     tstep = rearrange(
                         repeat(tstep, "ng -> ng bt", bt=bt), "ng bt -> (ng bt)"
                     )
@@ -120,7 +121,8 @@ class Attributor(object):
                         (rearrange(xtrain, "1 bt c h w -> 1 bt (c h w)") - etrain)
                         .pow(2)
                         .sum(-1)
-                    )
+                    ) / tstep_
+                    # err = etrain.pow(2).sum(-1) + 1e-4
                     s = (
                         torch.nn.functional.normalize(egen[i], dim=-1)
                         * torch.nn.functional.normalize(etrain, dim=-1)
@@ -140,7 +142,7 @@ class Attributor(object):
                 all_dist.append(dist)
                 all_sim.append(sim)
                 all_err.append(errs)
-                if len(all_dist) >= 5:
+                if len(all_dist) >= 50:
                     break
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
@@ -151,12 +153,12 @@ class Attributor(object):
             export_sim.append(all_sim.cpu())
             export_dist.append(all_dist.cpu())
             export_err.append(all_err.cpu())
-            # if i == 6:
-            #     export_sim = torch.stack(export_sim, dim=0)
-            #     export_dist = torch.stack(export_dist, dim=0)
-            #     export_err = torch.stack(export_err, dim=0)
-            #     torch.save([export_sim, export_dist, export_err], "erase.pt")
-            #     sys.exit()
+            if i == 3:
+                export_sim = torch.stack(export_sim, dim=0)
+                export_dist = torch.stack(export_dist, dim=0)
+                export_err = torch.stack(export_err, dim=0)
+                torch.save([export_sim, export_dist, export_err], "erase.pt")
+                sys.exit()
 
             all_sim = (all_sim / self.tau).softmax(-1)
             all_sim = all_sim.mean(0)  # bt
