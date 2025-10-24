@@ -20,16 +20,16 @@ parser.add_argument("--pre_seeds", type=str, default=None, required=False)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--num_gen", type=int, default=1000, required=False)
 parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
-parser.add_argument("--num_viz", type=int, default=10, required=False)
+parser.add_argument("--num_viz", type=int, default=4, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
 parser.add_argument("--data_seed", type=int, default=1, required=False)
+parser.add_argument("--approach", type=str, default="edm", required=True)
 args, args_extra = parser.parse_known_args()
 visualize = 2 * (args.num_viz**2) <= args.num_gen
 log_path, _ = os.path.split(args.checkpoint)
 # method_path, _ = os.path.split(args.fn_out)
-
 
 # Load model config
 conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
@@ -69,6 +69,14 @@ fabric.launch()
 fabric.seed_everything(conf.seed, workers=True)  # common seed same model in all GPUs
 random.seed(conf.seed)
 fabric.barrier()
+
+# Args not needed set to None
+if args.approach == "edm":
+    sampler_pars.epsilon_s = None
+if args.approach == "vp":
+    sampler_pars.sigma_min = None
+    sampler_pars.sigma_max = None
+    sampler_pars.rho = None
 
 # Print config
 fabric.print(print_utils.config_string(args, bar="=-"))
@@ -187,6 +195,7 @@ with torch.inference_mode():
             sigma_min=sampler_pars.sigma_min,
             sigma_max=sampler_pars.sigma_max,
             rho=sampler_pars.rho,
+            epsilon_s=sampler_pars.epsilon_s,
             S_churn=sampler_pars.S_churn,
             S_min=sampler_pars.S_min,
             S_max=sampler_pars.S_max,
@@ -199,9 +208,7 @@ with torch.inference_mode():
         all_xgen.append(xgen.cpu())
         all_y.append(y.cpu())
         for key in all_extra.keys():
-            if key not in extra:
-                all_extra[key].append(torch.zeros(len(xgen), 1))
-            else:
+            if key in extra.keys():
                 all_extra[key].append(extra[key].cpu())
 
     all_idx = torch.cat(all_idx, dim=0)
@@ -209,7 +216,8 @@ with torch.inference_mode():
     all_xgen = torch.cat(all_xgen, dim=0)
     all_y = torch.cat(all_y, dim=0)
     for key in all_extra.keys():
-        all_extra[key] = torch.cat(all_extra[key], dim=0)
+        if key in extra.keys():
+            all_extra[key] = torch.cat(all_extra[key], dim=0)
     # Gather
     fabric.print("Gather...")
     fabric.barrier()
@@ -218,7 +226,8 @@ with torch.inference_mode():
     all_xgen = pytorch_utils.gather_and_cat(fabric, all_xgen)
     all_y = pytorch_utils.gather_and_cat(fabric, all_y)
     for key in all_extra.keys():
-        all_extra[key] = pytorch_utils.gather_and_cat(fabric, all_extra[key])
+        if key in extra.keys():
+            all_extra[key] = pytorch_utils.gather_and_cat(fabric, all_extra[key])
         # print(key, all_extra[key].shape)
         # t_steps torch.Size([600, 33])
         # expect1 torch.Size([600, 32, 3, 32, 32])
@@ -249,8 +258,9 @@ with torch.inference_mode():
             all_xgen = all_xgen[remaining]
             all_y = all_y[remaining]
             for key in all_extra.keys():
-                if key != "t_steps":
-                    all_extra[key] = all_extra[key][remaining]
+                if key in extra.keys():
+                    if key != "t_steps":
+                        all_extra[key] = all_extra[key][remaining]
             # Compute some stats and save them
             tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
             tmp = torch.nn.functional.normalize(tmp, dim=-1)
