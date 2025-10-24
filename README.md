@@ -58,9 +58,14 @@ where:
 * `gpost` means generation for the second model
 and then copy-paste the slurm command (and modify it if needed).
 
+To train using VP, do:
+```bash
+python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=cifar10-o_dit_vp --data_seed=1 --attrib=random --approach=vp
+```
+
 To run the eval script:
 ```bash
-python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10
+python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10 --metrics=cossim
 ```
 
 ---
