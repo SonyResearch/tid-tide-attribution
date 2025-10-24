@@ -15,6 +15,7 @@ parser.add_argument("--control_factor", type=float, default=1.0, required=False)
 parser.add_argument("--expand_factor", type=float, default=1.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=2.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument("--approach", type=str, default="edm", required=False)  # pass vp or edm
 parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
@@ -124,6 +125,7 @@ for instruct in args.what:
         call += f" --fn_out={fn_samples_pre}"
         call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
         call += f" --data_seed={args.data_seed}"
+        call += f" --approach={args.approach}"
         call = finalize(call, "pre")
         lines.append(call)
 
@@ -154,6 +156,7 @@ for instruct in args.what:
         call += f" --fn_out={fn_samples_post}"
         call += f" --num_gen={args.num_gen}"
         call += f" --data_seed={args.data_seed}"
+        call += f" --approach={args.approach}"
         call = finalize(call, "post")
         lines.append(call)
 
