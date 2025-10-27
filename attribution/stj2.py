@@ -16,11 +16,11 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=1,
-        tinterval=[0, 0.5],
+        gamma=0.5,
+        tinterval=[0, 0.66],
         tdown=None,
     ):
-        assert tinterval[0] >= 0 and tinterval[1] <= 1
+        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
         self.conf = conf
         self.fabric = fabric
@@ -29,7 +29,7 @@ class Attributor(object):
         self.device = device
         self.batchsize = batchsize
         self.gamma = gamma
-        self.tinterval = tinterval
+        self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -46,8 +46,10 @@ class Attributor(object):
         top_k_attrib,
     ):
         # Dataloader with our batch size
+        ds_train = dl_train.dataset
+        # ds_train.set_num_datapoints(1000)
         dl_train = torch.utils.data.DataLoader(
-            dl_train.dataset,
+            ds_train,
             batch_size=self.batchsize,
             shuffle=False,
             num_workers=8,
@@ -68,8 +70,8 @@ class Attributor(object):
         bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
         # Select t interval
-        tmin = round(self.tinterval[0] * ng)
-        tmax = round(self.tinterval[1] * ng)
+        tmin, tmax = (self.tinterval * ng).long().tolist()
+        tmax += 1 if tmax == tmin else 0
         t = torch.arange(tmin, tmax, self.tdown)
         ngen1 = ngen1[:, t]
         ngen2 = ngen2[:, t]
@@ -123,8 +125,8 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Kernel and average
-            gamma = self.gamma / (all_dist.median(-1, keepdim=True)[0] + 1e-4)
-            all_sim = (-gamma * all_dist).exp()
+            gamma = self.gamma / (all_dist.median(-1, keepdim=True).values + 1e-4)
+            all_sim = (-gamma * all_dist).softmax(-1)
             all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)

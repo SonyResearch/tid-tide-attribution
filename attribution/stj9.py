@@ -117,12 +117,13 @@ class Attributor(object):
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt (c h w)", bt=bt)
                     d = (egen - etrain).pow(2).sum(-1)
-                    err = (
-                        (rearrange(xtrain, "1 bt c h w -> 1 bt (c h w)") - etrain)
-                        .pow(2)
-                        .sum(-1)
-                    ) / tstep_
+                    # err = (
+                    #     (rearrange(xtrain, "1 bt c h w -> 1 bt (c h w)") - etrain)
+                    #     .pow(2)
+                    #     .sum(-1)
+                    # ) / tstep_
                     # err = etrain.pow(2).sum(-1) + 1e-4
+                    err = xtrain.var((-1, -2, -3)) + 1e-4
                     s = (
                         torch.nn.functional.normalize(egen[i], dim=-1)
                         * torch.nn.functional.normalize(etrain, dim=-1)
