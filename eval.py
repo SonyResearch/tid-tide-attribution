@@ -3,10 +3,8 @@ from omegaconf import OmegaConf
 import torch
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
-from einops import rearrange
-import lpips, warnings
 
-from lib import flexdataset, lib_dinov2
+from lib import flexdataset, image_metrics
 from utils import image_utils
 
 ###############################################################################
@@ -28,8 +26,9 @@ METRIC_NAME = {
     "euc": "Euclidean distance",
     "lpips": "LPIPS loss",
     "dino": "DINOv2 similarity",
+    "clip": "CLIP similarity",
     "correl": "Correlation",
-    "new": "New",
+    "comp": "Composite similarity",
 }
 NUM_MAX_VIZ_IMG = 20
 
@@ -145,12 +144,7 @@ if args.calc_ref:
 
 # Metrics
 print("Compute metrics...")
-if "lpips" in args.metrics:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        lpips_loss = lpips.LPIPS()
-if "dino" in args.metrics:
-    dino_model = lib_dinov2.get_model()
+img_metrics = image_metrics.ImageMetrics(which=args.metrics)
 metrics = {}
 metnames = []
 for what in args.metrics:
@@ -159,42 +153,9 @@ for what in args.metrics:
     for method in args.methods:
         metrics[what][method] = {}
         for grp in ["targets", "control"]:
-            xpre = xgen[method][grp]["pre"]
-            xpost = xgen[method][grp]["post"]
-            if what == "cos":
-                xpre = rearrange(xpre, "b c h w -> b (c h w)")
-                xpost = rearrange(xpost, "b c h w -> b (c h w)")
-                xpre = torch.nn.functional.normalize(xpre, dim=-1)
-                xpost = torch.nn.functional.normalize(xpost, dim=-1)
-                aux = (xpre * xpost).sum(-1)
-            elif what == "euc":
-                aux = (xpre - xpost).pow(2).sum((1, 2, 3)).sqrt()
-            elif what == "lpips":
-                aux = lpips_loss(xpre, xpost)
-                aux = rearrange(aux, "b 1 1 1 -> b")
-            elif what == "dino":
-                xpre = lib_dinov2.get_features(dino_model, (xpre + 1) / 2)
-                xpost = lib_dinov2.get_features(dino_model, (xpost + 1) / 2)
-                xpre = torch.nn.functional.normalize(xpre, dim=-1)
-                xpost = torch.nn.functional.normalize(xpost, dim=-1)
-                aux = (xpre * xpost).sum(-1)
-            elif what == "correl":
-                xpre = (xpre - xpre.mean((-1, -2, -3), keepdim=True)) / (
-                    xpre.std((-1, -2, -3), keepdim=True) + 1e-4
-                )
-                xpost = (xpost - xpost.mean((-1, -2, -3), keepdim=True)) / (
-                    xpost.std((-1, -2, -3), keepdim=True) + 1e-4
-                )
-                aux = (xpre * xpost).mean((-1, -2, -3))
-            elif what == "new":
-                xpre = rearrange(xpre, "b c h w -> b (c h w)")
-                xpost = rearrange(xpost, "b c h w -> b (c h w)")
-                aux = ((xpre - xpost).abs() > 0.2).float().mean(-1)
-            else:
-                raise NotImplementedError
-            metrics[what][method][grp] = aux
-            # if grp == "targets":
-            #     print(method, "\t", aux)
+            xpre = (xgen[method][grp]["pre"] + 1) / 2
+            xpost = (xgen[method][grp]["post"] + 1) / 2
+            metrics[what][method][grp] = img_metrics.calc(what, xpre, xpost)
 
 ###############################################################################
 
@@ -314,13 +275,13 @@ for i, met in enumerate(metnames):
                 lb = "T"
                 offset = 0
                 cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
-                print(f"{q2:.4f} ({q1:.4f},{q3:.4f}) / ", end="")
+                print(f"{q2:.3f} ({q1:.3f},{q3:.3f}) / ", end="")
                 # print(f"{mu:.3f} ({sigma:.3f}) / ", end="")
             else:
                 lb = "C"
                 offset = 1
                 cl = "darkgrey"  # "whitesmoke"
-                print(f"{q2:.4f} ({q1:.4f},{q3:.4f})")
+                print(f"{q2:.3f} ({q1:.3f},{q3:.3f})")
                 # print(f"{mu:.3f} ({sigma:.3f})")
             # Append
             x.append(vals.tolist())

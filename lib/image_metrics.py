@@ -1,0 +1,115 @@
+import sys
+import torch
+from einops import rearrange
+
+import lpips, warnings
+from lib import lib_dinov2, lib_clip
+
+
+class ImageMetrics:
+
+    def __init__(self, which=[], device="cpu"):
+        for w in which:
+            assert w in (
+                "euc",
+                "mse",
+                "cos",
+                "correl",
+                "lpips",
+                "dino",
+                "clip",
+                "comp",
+                "bin",
+            )
+        self.device = device
+        if "lpips" in which or "comp" in which:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.lpips_loss = lpips.LPIPS(net="vgg").to(self.device)
+            self.lpips_loss.eval()
+        if "clip" in which or "comp" in which:
+            self.clip_model, self.clip_preproc = lib_clip.get_model(
+                model_device=self.device
+            )
+            self.clip_model.eval()
+        if "dino" in which or "comp" in which or "bin" in which:
+            self.dino_model = lib_dinov2.get_model(device=self.device)
+            self.dino_model.eval()
+
+    def calc(self, name, x, y):
+        assert x.ndim == 4 and y.ndim == 4, "Format is b,c,h,w"
+        assert x.min() >= 0 and x.max() <= 1, "Only accepts images between 0 and 1"
+        for i in range(x.ndim):
+            assert x.size(i) == y.size(i), f"Size mismatch in dim {i}"
+
+        x = x.to(self.device)
+        y = y.to(self.device)
+
+        if name == "euc":
+            metric = (x - y).pow(2).sum((1, 2, 3)).sqrt()
+
+        elif name == "mse":
+            metric = (x - y).pow(2).mean((1, 2, 3))
+
+        elif name == "cos":
+            x = torch.nn.functional.normalize(2 * x - 1, dim=(1, 2, 3))
+            y = torch.nn.functional.normalize(2 * y - 1, dim=(1, 2, 3))
+            metric = (x * y).sum((1, 2, 3))
+
+        elif name == "correl":
+            x = (x - x.mean(dim=(1, 2, 3), keepdim=True)) / (
+                x.std(dim=(1, 2, 3), keepdim=True) + 1e-4
+            )
+            y = (y - y.mean(dim=(1, 2, 3), keepdim=True)) / (
+                y.std(dim=(1, 2, 3), keepdim=True) + 1e-4
+            )
+            metric = (x * y).mean((1, 2, 3))
+
+        elif name == "lpips":
+            metric = self.lpips_loss(2 * x - 1, 2 * y - 1)
+            metric = rearrange(metric, "b 1 1 1 -> b")
+
+        elif name == "clip":
+            fx = lib_clip.get_features(self.clip_model, self.clip_preproc, x)
+            fy = lib_clip.get_features(self.clip_model, self.clip_preproc, y)
+            fx = torch.nn.functional.normalize(fx, dim=-1)
+            fy = torch.nn.functional.normalize(fy, dim=-1)
+            metric = (fx * fy).sum(-1)
+
+        elif name == "dino":
+            fx = lib_dinov2.get_features(self.dino_model, x)
+            fy = lib_dinov2.get_features(self.dino_model, y)
+            fx = torch.nn.functional.normalize(fx, dim=-1)
+            fy = torch.nn.functional.normalize(fy, dim=-1)
+            metric = (fx * fy).sum(-1)
+
+        elif name == "comp":
+            metric = 0
+            weight = 0
+            for w, n in [
+                (1, "mse"),
+                (1, "correl"),
+                (3, "lpips"),
+                (1, "clip"),
+                (2, "dino"),
+            ]:
+                if n == "mse":
+                    tmp = torch.exp(-8 * self.calc("mse", x, y))
+                elif n == "correl":
+                    tmp = self.calc("correl", x, y).clamp(min=0)
+                elif n == "lpips":
+                    tmp = torch.exp(-4 * self.calc("lpips", x, y))
+                elif n == "clip":
+                    tmp = self.calc("clip", x, y).clamp(min=0)
+                elif n == "dino":
+                    tmp = self.calc("dino", x, y).clamp(min=0)
+                metric += w * tmp
+                weight += w
+            metric /= weight
+
+        elif name == "bin":
+            metric = (self.calc("dino", x, y) < 0.75).float()
+
+        else:
+            raise NotImplementedError
+        return metric
