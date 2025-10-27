@@ -8,6 +8,8 @@ import random
 from lib import flexdataset, preseeddataset
 from utils import print_utils, pytorch_utils, image_utils
 
+NUM_MAX_VIZ_IMG = 40
+
 ###############################################################################
 # Arguments
 ###############################################################################
@@ -20,16 +22,13 @@ parser.add_argument("--pre_seeds", type=str, default=None, required=False)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--num_gen", type=int, default=1000, required=False)
 parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
-parser.add_argument("--num_viz", type=int, default=4, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
-parser.add_argument("--data_seed", type=int, default=1, required=False)
-parser.add_argument("--approach", type=str, default="edm", required=True)
 args, args_extra = parser.parse_known_args()
-visualize = 2 * (args.num_viz**2) <= args.num_gen
 log_path, _ = os.path.split(args.checkpoint)
 # method_path, _ = os.path.split(args.fn_out)
+
 
 # Load model config
 conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
@@ -70,14 +69,6 @@ fabric.seed_everything(conf.seed, workers=True)  # common seed same model in all
 random.seed(conf.seed)
 fabric.barrier()
 
-# Args not needed set to None
-if args.approach == "edm":
-    sampler_pars.epsilon_s = None
-if args.approach == "vp":
-    sampler_pars.sigma_min = None
-    sampler_pars.sigma_max = None
-    sampler_pars.rho = None
-
 # Print config
 fabric.print(print_utils.config_string(args, bar="=-"))
 fabric.print(print_utils.config_string(sampler_pars, bar=" ="))
@@ -100,7 +91,7 @@ ds_samples = flexdataset.Dataset(
 # Get data loader depending on pre_seeds
 if args.pre_seeds is None:
     ds_samples.set_num_datapoints(
-        int(args.num_gen * args.expand_factor), seed=args.data_seed
+        int(args.num_gen * args.expand_factor), seed=conf.seed
     )
     loader = torch.utils.data.DataLoader(
         ds_samples,
@@ -195,7 +186,6 @@ with torch.inference_mode():
             sigma_min=sampler_pars.sigma_min,
             sigma_max=sampler_pars.sigma_max,
             rho=sampler_pars.rho,
-            epsilon_s=sampler_pars.epsilon_s,
             S_churn=sampler_pars.S_churn,
             S_min=sampler_pars.S_min,
             S_max=sampler_pars.S_max,
@@ -208,7 +198,9 @@ with torch.inference_mode():
         all_xgen.append(xgen.cpu())
         all_y.append(y.cpu())
         for key in all_extra.keys():
-            if key in extra.keys():
+            if key not in extra:
+                all_extra[key].append(torch.zeros(len(xgen), 1))
+            else:
                 all_extra[key].append(extra[key].cpu())
 
     all_idx = torch.cat(all_idx, dim=0)
@@ -216,8 +208,7 @@ with torch.inference_mode():
     all_xgen = torch.cat(all_xgen, dim=0)
     all_y = torch.cat(all_y, dim=0)
     for key in all_extra.keys():
-        if key in extra.keys():
-            all_extra[key] = torch.cat(all_extra[key], dim=0)
+        all_extra[key] = torch.cat(all_extra[key], dim=0)
     # Gather
     fabric.print("Gather...")
     fabric.barrier()
@@ -226,8 +217,7 @@ with torch.inference_mode():
     all_xgen = pytorch_utils.gather_and_cat(fabric, all_xgen)
     all_y = pytorch_utils.gather_and_cat(fabric, all_y)
     for key in all_extra.keys():
-        if key in extra.keys():
-            all_extra[key] = pytorch_utils.gather_and_cat(fabric, all_extra[key])
+        all_extra[key] = pytorch_utils.gather_and_cat(fabric, all_extra[key])
         # print(key, all_extra[key].shape)
         # t_steps torch.Size([600, 33])
         # expect1 torch.Size([600, 32, 3, 32, 32])
@@ -237,30 +227,30 @@ with torch.inference_mode():
     if fabric.is_global_zero:
         # Filter too similar images
         if args.pre_seeds is None:
-            # Create similarity matrix
-            tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
-            tmp = torch.nn.functional.normalize(tmp, dim=-1)
-            sim = tmp @ tmp.T
-            sim.fill_diagonal_(-1)  # ignore self-similarity
             # Prune
-            fabric.print("Pruning...")
-            remaining = [g for g in range(len(all_xgen))]
-            while len(remaining) > args.num_gen:
-                # find maximum similarity value and its indices
-                remove_idx = (torch.argmax(sim) // sim.size(1)).item()
-                sim[remove_idx, :] = -1
-                sim[:, remove_idx] = -1
-                remaining.remove(remove_idx)
-            random.shuffle(remaining)
-            fabric.print(f"  {len(all_xgen)} --> {len(remaining)}")
-            all_idx = all_idx[remaining]
-            all_x = all_x[remaining]
-            all_xgen = all_xgen[remaining]
-            all_y = all_y[remaining]
-            for key in all_extra.keys():
-                if key in extra.keys():
-                    if key != "t_steps":
-                        all_extra[key] = all_extra[key][remaining]
+            if len(all_xgen) > args.num_gen:
+                # Create similarity matrix
+                tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
+                tmp = torch.nn.functional.normalize(tmp, dim=-1)
+                sim = tmp @ tmp.T
+                sim.fill_diagonal_(-1)  # ignore self-similarity
+                # Prune
+                fabric.print("Pruning...")
+                remaining = [g for g in range(len(all_xgen))]
+                while len(remaining) > args.num_gen:
+                    # find maximum similarity value and its indices
+                    remove_idx = (torch.argmax(sim) // sim.size(1)).item()
+                    sim[remove_idx, :] = -1
+                    sim[:, remove_idx] = -1
+                    remaining.remove(remove_idx)
+                random.shuffle(remaining)
+                fabric.print(f"  {len(all_xgen)} --> {len(remaining)}")
+                all_idx = all_idx[remaining]
+                all_x = all_x[remaining]
+                all_xgen = all_xgen[remaining]
+                all_y = all_y[remaining]
+                for key in all_extra.keys():
+                    all_extra[key] = all_extra[key][remaining]
             # Compute some stats and save them
             tmp = rearrange(all_xgen, "b c h w -> b (c h w)")
             tmp = torch.nn.functional.normalize(tmp, dim=-1)
@@ -279,15 +269,14 @@ with torch.inference_mode():
         # pt save
         torch.save([all_idx, all_x, all_y, all_xgen, all_extra], args.fn_out)
         # png save
-        if visualize:
-            fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
-            n = args.num_viz**2
-            tmp = ds_samples.denormalize(all_xgen)
-            tmp = torch.stack([tmp[:n], tmp[-n:]], dim=0)
-            a, b, c, h, w = tmp.size()
-            tmp = tmp.view(a, -1, args.num_viz, c, h, w)
-            tmp = rearrange(tmp, "a b v c h w -> (v a b) c h w")
-            image_utils.save_image_grid(tmp, fn, ncols=args.num_viz * 2)
+        fn = os.path.splitext(args.fn_out)[0] + "_grid.png"
+        tmp = all_xgen
+        if len(tmp) > NUM_MAX_VIZ_IMG:
+            tmp = torch.cat(
+                [tmp[: NUM_MAX_VIZ_IMG // 2], tmp[-NUM_MAX_VIZ_IMG // 2 :]], dim=0
+            )
+        tmp = ds_samples.denormalize(tmp)
+        image_utils.save_image_grid(tmp, fn, ncols=NUM_MAX_VIZ_IMG // 4)
 
 
 fabric.print("Done.")

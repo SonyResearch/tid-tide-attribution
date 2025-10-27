@@ -8,17 +8,17 @@ NEED_TRAK_ENV = ("dtrak", "das")
 parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
-parser.add_argument("--data_seed", type=int, default=None, required=True)
+parser.add_argument("--seed", type=int, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--num_attrib", type=int, default=20, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
 parser.add_argument("--expand_factor", type=float, default=1.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=2.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
-parser.add_argument("--approach", type=str, default="edm", required=False)  # pass vp or edm
 parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
+parser.add_argument("--sbatch", action="store_true")
 args, args_extra = parser.parse_known_args()
 
 # Check what to do
@@ -52,9 +52,9 @@ else:
 args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
 # Define filenames
-jobname = f"{args.job}_ds{args.data_seed}_{args.attrib}"
-jobname_pre = f"{args.job}_ds{args.data_seed}_pre"
-jobname_post = f"{args.job}_ds{args.data_seed}_post-{args.attrib}"
+jobname = f"{args.job}_s{args.seed}-{args.attrib}"
+jobname_pre = f"{args.job}_s{args.seed}-pre"
+jobname_post = f"{args.job}_s{args.seed}-post_{args.attrib}"
 confname = args.job
 logpath_pre = os.path.join(args.logpath, jobname_pre)
 logpath_post = os.path.join(args.logpath, jobname_post)
@@ -80,10 +80,12 @@ def finalize(call, preorpost, in_trak_env=False):
     call += (
         f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus=1"
     )
+    call += f" seed={args.seed}"
     for ae in args_extra:
         if ae.startswith("pipe:"):
             nameval = ae.split(":")[-1]
-            call += f" {nameval}"
+            if not nameval.startswith("seed="):
+                call += f" {nameval}"
     if in_trak_env:
         return "/bin/bash scripts/run_in_trak_env.sh " + call
     return call
@@ -124,8 +126,6 @@ for instruct in args.what:
         call = f"python generate.py" + get_arg_checkpoint("pre")
         call += f" --fn_out={fn_samples_pre}"
         call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
-        call += f" --data_seed={args.data_seed}"
-        call += f" --approach={args.approach}"
         call = finalize(call, "pre")
         lines.append(call)
 
@@ -155,8 +155,6 @@ for instruct in args.what:
         call += f" --pre_seeds={fn_samples_pre}"
         call += f" --fn_out={fn_samples_post}"
         call += f" --num_gen={args.num_gen}"
-        call += f" --data_seed={args.data_seed}"
-        call += f" --approach={args.approach}"
         call = finalize(call, "post")
         lines.append(call)
 
@@ -165,29 +163,49 @@ for instruct in args.what:
 # Finish
 ###############################################################################
 
+# Create slurm arguments
+arguments = []
+arguments += ["--export ALL,OMP_NUM_THREADS=1"]
+if not args.sbatch:
+    arguments += ["--unbuffered"]
+arguments += [f"--job-name {jobname}"]
+overrided_names = []
+for ae in args_extra:
+    if ae.startswith("slurm:"):
+        name, val = ae.split(":")[-1].split("=")
+        arguments += [f"--{name} {val}"]
+        overrided_names.append(name)
+if "partition" not in overrided_names:
+    arguments += ["--partition ds"]
+if "account" not in overrided_names:
+    arguments += ["--account ds"]
+arguments += ["--nodes 1"]
+if "gres" not in overrided_names:
+    arguments += ["--gres gpu:1"]
+
+# Prepare sh file
+if args.sbatch:
+    header = ["#!/bin/bash"]
+    for a in arguments:
+        header += ["#SBATCH " + a]
+    header += [f"#SBATCH --output {fn_sh}.out"]
+    header += [f"#SBATCH --error {fn_sh}.err"]
+    lines = lines[1:]
+    for i in range(len(lines)):
+        lines[i] = "srun " + lines[i]
+    lines = header + lines
+
 # Write sh
 with open(fn_sh, "w") as f:
     for line in lines:
         f.write(line + "\n")
 os.system("chmod +x " + fn_sh)
 
-# Create slurm command
-call = "srun --export ALL,OMP_NUM_THREADS=1 --unbuffered"
-call += f" --job-name {jobname}"
-overrided_names = []
-for ae in args_extra:
-    if ae.startswith("slurm:"):
-        name, val = ae.split(":")[-1].split("=")
-        call += f" --{name} {val}"
-        overrided_names.append(name)
-if "partition" not in overrided_names:
-    call += " --partition ds"
-if "account" not in overrided_names:
-    call += " --account ds"
-call += " --nodes 1"
-if "gres" not in overrided_names:
-    call += " --gres gpu:1"
-call += f" {fn_sh}"
+# Prepare command
+if args.sbatch:
+    cmd = "sbatch " + fn_sh
+else:
+    cmd = "srun " + " ".join(arguments) + " " + fn_sh
 
 # Print all & execute
 print()
@@ -195,12 +213,12 @@ print("--> This is the content of " + fn_sh + ":")
 print()
 os.system("cat " + fn_sh)
 print()
-print("--> This is the proposed srun line:")
+print("--> This is the proposed slurm line:")
 print()
-print(call)
+print(cmd)
 print()
 if not args.no_exec:
     print("--> Execute")
     print()
-    os.system(call)
+    os.system(cmd)
     print()
