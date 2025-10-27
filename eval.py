@@ -6,7 +6,7 @@ from matplotlib.patches import Rectangle
 from einops import rearrange
 import lpips, warnings
 
-from lib import flexdataset
+from lib import flexdataset, lib_dinov2
 from utils import image_utils
 
 ###############################################################################
@@ -27,7 +27,9 @@ METRIC_NAME = {
     "cos": "Cosine similarity",
     "euc": "Euclidean distance",
     "lpips": "LPIPS loss",
-    "comp": "Composite similarity",
+    "dino": "DINOv2 similarity",
+    "correl": "Correlation",
+    "new": "New",
 }
 NUM_MAX_VIZ_IMG = 20
 
@@ -147,6 +149,8 @@ if "lpips" in args.metrics:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         lpips_loss = lpips.LPIPS()
+if "dino" in args.metrics:
+    dino_model = lib_dinov2.get_model()
 metrics = {}
 metnames = []
 for what in args.metrics:
@@ -168,17 +172,29 @@ for what in args.metrics:
             elif what == "lpips":
                 aux = lpips_loss(xpre, xpost)
                 aux = rearrange(aux, "b 1 1 1 -> b")
-            elif what == "comp":
-                dist1 = (xpre - xpost).pow(2).mean((1, 2, 3))
-                xpre = rearrange(xpre, "b c h w -> b (c h w)")
-                xpost = rearrange(xpost, "b c h w -> b (c h w)")
+            elif what == "dino":
+                xpre = lib_dinov2.get_features(dino_model, (xpre + 1) / 2)
+                xpost = lib_dinov2.get_features(dino_model, (xpost + 1) / 2)
                 xpre = torch.nn.functional.normalize(xpre, dim=-1)
                 xpost = torch.nn.functional.normalize(xpost, dim=-1)
-                dist2 = 1 - (xpre * xpost).sum(-1)
-                aux = (torch.exp(-3 * dist2) * torch.exp(-3 * dist1)).sqrt()
+                aux = (xpre * xpost).sum(-1)
+            elif what == "correl":
+                xpre = (xpre - xpre.mean((-1, -2, -3), keepdim=True)) / (
+                    xpre.std((-1, -2, -3), keepdim=True) + 1e-4
+                )
+                xpost = (xpost - xpost.mean((-1, -2, -3), keepdim=True)) / (
+                    xpost.std((-1, -2, -3), keepdim=True) + 1e-4
+                )
+                aux = (xpre * xpost).mean((-1, -2, -3))
+            elif what == "new":
+                xpre = rearrange(xpre, "b c h w -> b (c h w)")
+                xpost = rearrange(xpost, "b c h w -> b (c h w)")
+                aux = ((xpre - xpost).abs() > 0.2).float().mean(-1)
             else:
                 raise NotImplementedError
             metrics[what][method][grp] = aux
+            # if grp == "targets":
+            #     print(method, "\t", aux)
 
 ###############################################################################
 
@@ -187,14 +203,16 @@ print("Viz images...")
 nmax = min(NUM_MAX_VIZ_IMG, args.num_attrib)
 for grp in ["targets", "control"]:
     x = []
-    for i, method in enumerate(args.methods):
+    for method in args.methods:
+        if method == "ref":
+            continue
         namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
         for pp in ["pre", "post"]:
-            if pp == "pre" and i > 0:
+            if pp == "pre" and method != "random":
                 continue
             xg = xgen[method][grp][pp]
             xg = (xg[:nmax] + 1) / 2
-            txt = " " if pp == "pre" and i == 0 else namemethod
+            txt = " " if pp == "pre" and method == "random" else namemethod
             xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
             x.append(xpp)
             x.append(xg)
@@ -213,7 +231,10 @@ attrib_idx = {}
 for method in args.methods:
     attrib_idx[method] = None
     for job in args.jobs:
-        fn = os.path.join(args.logpath, job + f"-post_{method}", "attrib-ids.pt")
+        if method == "ref":
+            fn = os.path.join(args.logpath, job + f"-post_random", "attrib-ids.pt")
+        else:
+            fn = os.path.join(args.logpath, job + f"-post_{method}", "attrib-ids.pt")
         aux = torch.load(fn, weights_only=True, map_location="cpu")
         if attrib_idx[method] is None:
             attrib_idx[method] = aux
@@ -287,17 +308,20 @@ for i, met in enumerate(metnames):
             q1, q2, q3 = torch.quantile(
                 vals, torch.FloatTensor([0.25, 0.5, 0.75])
             ).tolist()
+            # mu, sigma = vals.mean().item(), vals.std().item()
             # Select
             if grp == "targets":
                 lb = "T"
                 offset = 0
                 cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
                 print(f"{q2:.4f} ({q1:.4f},{q3:.4f}) / ", end="")
+                # print(f"{mu:.3f} ({sigma:.3f}) / ", end="")
             else:
                 lb = "C"
                 offset = 1
                 cl = "darkgrey"  # "whitesmoke"
                 print(f"{q2:.4f} ({q1:.4f},{q3:.4f})")
+                # print(f"{mu:.3f} ({sigma:.3f})")
             # Append
             x.append(vals.tolist())
             pos.append(3 * j + offset)
