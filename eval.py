@@ -89,7 +89,7 @@ for job in args.jobs:
 ###############################################################################
 
 # Concatenate jobs and keep only useful data
-print("Select data, concatenate, and normalize [-1,1]...")
+print("Select data, concatenate, and denormalize...")
 idx = {}
 xgen = {}
 for method in args.methods:
@@ -119,8 +119,8 @@ for method in args.methods:
                     xgen[method][grp][pp] = torch.cat(
                         [xgen[method][grp][pp], aux_xgen], dim=0
                     )
-            # Denormalize + Norm [-1,1]
-            xgen[method][grp][pp] = 2 * dataset.denormalize(xgen[method][grp][pp]) - 1
+            # Denormalize
+            xgen[method][grp][pp] = dataset.denormalize(xgen[method][grp][pp])
 
 # Check idx
 print("Check idx match...")
@@ -153,8 +153,8 @@ for what in args.metrics:
     for method in args.methods:
         metrics[what][method] = {}
         for grp in ["targets", "control"]:
-            xpre = (xgen[method][grp]["pre"] + 1) / 2
-            xpost = (xgen[method][grp]["post"] + 1) / 2
+            xpre = xgen[method][grp]["pre"]
+            xpost = xgen[method][grp]["post"]
             metrics[what][method][grp] = img_metrics.calc(what, xpre, xpost)
 
 ###############################################################################
@@ -172,7 +172,7 @@ for grp in ["targets", "control"]:
             if pp == "pre" and method != "random":
                 continue
             xg = xgen[method][grp][pp]
-            xg = (xg[:nmax] + 1) / 2
+            xg = xg[:nmax]
             txt = " " if pp == "pre" and method == "random" else namemethod
             xpp = image_utils.text_as_image(txt, xg.size()[1:]).unsqueeze(0)
             x.append(xpp)
