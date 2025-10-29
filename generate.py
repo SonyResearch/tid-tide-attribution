@@ -34,17 +34,11 @@ log_path, _ = os.path.split(args.checkpoint)
 conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
 
 # Merge args into conf
-args_sampler = []
 args_other = []
 for ae in args_extra:
-    if ae.startswith("sampler."):
-        args_sampler.append(ae.replace("sampler.", ""))
-    else:
+    if not ae.startswith("sampler."):
         args_other.append(ae)
 conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_other))
-
-# Local variables
-sampler_pars = OmegaConf.merge(conf.model.sampler, OmegaConf.from_dotlist(args_sampler))
 
 ###############################################################################
 # PyTorch/Fabric
@@ -71,7 +65,6 @@ fabric.barrier()
 
 # Print config
 fabric.print(print_utils.config_string(args, bar="=-"))
-fabric.print(print_utils.config_string(sampler_pars, bar=" ="))
 
 ###############################################################################
 # Data
@@ -181,15 +174,6 @@ with torch.inference_mode():
             y=y,
             rng=pytorch_utils.StackedRandomGenerator(seeds=idx, device=x.device),
             num_samples=1,
-            num_steps=sampler_pars.num_steps,
-            cfg=sampler_pars.cfg,
-            sigma_min=sampler_pars.sigma_min,
-            sigma_max=sampler_pars.sigma_max,
-            rho=sampler_pars.rho,
-            S_churn=sampler_pars.S_churn,
-            S_min=sampler_pars.S_min,
-            S_max=sampler_pars.S_max,
-            S_noise=sampler_pars.S_noise,
             return_extra=True,
         )
         # Append
