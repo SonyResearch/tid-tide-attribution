@@ -196,7 +196,6 @@ class Model(torch.nn.Module):
         cfg=None,
         sigma_min=None,
         sigma_max=None,
-        epsilon_s=None,
         rho=None,
         S_churn=None,
         S_min=None,
