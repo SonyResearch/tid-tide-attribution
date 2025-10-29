@@ -212,7 +212,6 @@ class Model(torch.nn.Module):
         sigma_min=None,
         sigma_max=None,
         epsilon_s=None,
-        rho=None,
         S_churn=None,
         S_min=None,
         S_max=None,
@@ -226,6 +225,8 @@ class Model(torch.nn.Module):
         vp_sigma_deriv = lambda beta_d, beta_min: lambda t: 0.5 * (beta_min + beta_d * t) * (sigma(t) + 1 / sigma(t))
         vp_sigma_inv = lambda beta_d, beta_min: lambda sigma: ((beta_min ** 2 + 2 * beta_d * (sigma ** 2 + 1).log()).sqrt() - beta_min) / beta_d
    
+        epsilon_s = self.sampler.epsilon_s if epsilon_s is None else epsilon_s
+
         # Select default noise level range based on the specified time step discretization.
         if sigma_min is None:
             sigma_min = vp_sigma(beta_d=19.9, beta_min=0.1)(t=epsilon_s)
