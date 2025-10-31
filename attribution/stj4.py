@@ -17,7 +17,7 @@ class Attributor(object):
         device="cpu",
         batchsize=32,
         gamma=1,
-        tinterval=[0, 0.5],
+        tinterval=[0.2, 0.6],
         tdown=None,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -62,7 +62,6 @@ class Attributor(object):
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
-        dim = xgen.size(-1) * xgen.size(-2) * xgen.size(-3)
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
@@ -117,7 +116,7 @@ class Attributor(object):
                     etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
                     d = (egen - etrain).pow(2).sum((-1, -2, -3))
-                    d /= etrain.pow(2).sum((-1, -2, -3)) + 1e-4
+                    d /= (xgen[i] - xtrain).pow(2).sum((-1, -2, -3)) + 1e-4
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
