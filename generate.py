@@ -36,8 +36,7 @@ conf = OmegaConf.load(os.path.join(log_path, "configuration.yaml"))
 # Merge args into conf
 args_other = []
 for ae in args_extra:
-    if not ae.startswith("sampler."):
-        args_other.append(ae)
+    args_other.append(ae)
 conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_other))
 
 ###############################################################################
