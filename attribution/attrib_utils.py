@@ -193,6 +193,31 @@ def collect_loss(
     return losses
 
 
+def get_optimizer(lr, model, optimizer_name, unlearn_params=None):
+    # Select parameters to optimize
+    params_to_optimize = []
+    param_names_to_optimize = []
+    for name, param in model.named_parameters():
+        if unlearn_params is not None and unlearn_params in name:
+            params_to_optimize.append(param)
+            param_names_to_optimize.append(name)
+            param.requires_grad_(True)
+        else:
+            param.requires_grad_(False)
+
+    # Select optimizer based on optimizer_name
+    if optimizer_name == 'SGD':
+        optimizer = torch.optim.SGD(params_to_optimize, lr=lr, weight_decay=0)
+    elif optimizer_name == 'AdamW':
+        optimizer = torch.optim.AdamW(params_to_optimize, lr=lr, weight_decay=0)
+    elif optimizer_name is None:
+        optimizer = None
+    else:
+        raise ValueError(f"Invalid optimizer name: {optimizer_name}")
+
+    return optimizer, param_names_to_optimize
+
+
 def print_param_info(model):
     train_param_count = 0
     all_param_count = 0
