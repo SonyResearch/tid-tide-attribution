@@ -56,7 +56,7 @@ model:
       num_heads: 12         # 6    12   16    16
       mlp_ratio: 4
       p_drop: 0.1
-      num_channels_cond: 1024
+      num_channels_cond: 768
   loss:
     p_drop_cond: 0.1
     sigma_P: [-1.2,1.2]
