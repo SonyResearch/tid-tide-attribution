@@ -42,8 +42,10 @@ class Attributor(object):
         top_k_attrib,
     ):
         # Dataloader with our batch size
+        ds_train = dl_train.dataset
+        # ds_train.set_num_datapoints(1000)
         dl_train = torch.utils.data.DataLoader(
-            dl_train.dataset,
+            ds_train,
             batch_size=self.batchsize,
             shuffle=False,
             num_workers=8,
@@ -52,6 +54,29 @@ class Attributor(object):
             pin_memory=True,
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
+
+        dd = {}
+        for batch in self.progbar(dl_train):
+            idx, x, y = batch
+            for i in range(y.size(0)):
+                s = ""
+                for j in range(y.size(1)):
+                    s += str(int(y[i, j].item()))
+                if s not in dd:
+                    dd[s] = 1
+                else:
+                    dd[s] += 1
+        count = {}
+        for key, val in dd.items():
+            if val not in count:
+                count[val] = 1
+            else:
+                count[val] += 1
+        keys = list(count.keys())
+        keys.sort()
+        for k in keys:
+            print(f"{k}: {count[k]}")
+        sys.exit()
 
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
@@ -172,6 +197,7 @@ class Attributor(object):
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             all_sim = torch.cat(all_sim, dim=-1)
             all_err = torch.cat(all_err, dim=-1)
+
             # Softmax and average
 
             export_sim.append(all_sim.cpu())
