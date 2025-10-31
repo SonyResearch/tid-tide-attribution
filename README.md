@@ -60,7 +60,7 @@ and then copy-paste the slurm command (and modify it if needed).
 
 To run the eval script:
 ```bash
-python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10
+python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10 --metrics=cossim
 ```
 
 ---
