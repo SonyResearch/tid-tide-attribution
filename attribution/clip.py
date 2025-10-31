@@ -57,10 +57,7 @@ class Attributor(object):
             all_clip_feats = []
             all_clip_idx = []
             for batch in progbar(dl_train):
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError

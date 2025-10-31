@@ -18,6 +18,7 @@ os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 FORCE_ALL_CALCS = True
 
 import trak
+
 trak.test_install(use_fast_jl=True)
 
 # Checking fast-jl installation to make sure CudaProjector gives non-zero outputs
@@ -38,6 +39,7 @@ p = CudaProjector(
 )
 print("Output from projector: ", p.project(x, model_id=0))
 del p, x
+
 
 class Attributor(object):
 
@@ -141,7 +143,7 @@ class Attributor(object):
         # Computing loss for training set
         error_train = self.get_train_loss(dl_train, timesteps)
         error_train = self.load_error(error_train)
-        
+
         # for training set
         train_grad_path = os.path.join(self.method_path, "das_train_grads.npy")
         if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
@@ -185,7 +187,7 @@ class Attributor(object):
         with torch.no_grad():
             kernel = get_A_B(train_dstore_keys.T, train_dstore_keys)
             kernel = move_to_cpu_and_free_gpu(kernel)
-            print("Kernel shape: ",kernel.shape)
+            print("Kernel shape: ", kernel.shape)
 
             kernel_ = get_A_inv(kernel, self.lamb)
             kernel_ = move_to_cpu_and_free_gpu(kernel_)
@@ -197,7 +199,7 @@ class Attributor(object):
             scores = move_to_cpu_and_free_gpu(scores)
 
             scores = scores * error_train  # DAS1 implementation
-        
+
         scores = torch.tensor(scores)
         print("Scores: ", scores.shape)  # torch.Size([100, 50000])
 
@@ -209,39 +211,41 @@ class Attributor(object):
         ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
 
-
     def get_train_loss(self, dataloader, timesteps):
 
         with torch.no_grad():
-            batch_loss_list = [] 
-            for step, batch in tqdm(enumerate(dataloader), total=len(dataloader), desc="Computing loss on training set"):
+            batch_loss_list = []
+            for step, batch in tqdm(
+                enumerate(dataloader),
+                total=len(dataloader),
+                desc="Computing loss on training set",
+            ):
 
                 torch.cuda.empty_cache()
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
-                
+
                 bsz = x.shape[0]
 
                 # Compute losses across for selected timesteps
                 time_loss_list = []
 
                 for index_t, t in enumerate(timesteps):
-                    tsteps = torch.tensor([t]*bsz, device=self.device)
+                    tsteps = torch.tensor([t] * bsz, device=self.device)
                     tsteps = tsteps.long()
 
                     noise_seed = 0 + index_t
-                    generator = torch.Generator(device='cuda')
+                    generator = torch.Generator(device="cuda")
                     generator.manual_seed(noise_seed)
 
                     # Sample a random sigma for each image
                     tsteps = tsteps.view(-1, 1, 1, 1)
-                    noise = tsteps * torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator)
-                    noisy_x = x+noise
+                    noise = tsteps * torch.randn(
+                        x.shape, device=x.device, dtype=x.dtype, generator=generator
+                    )
+                    noisy_x = x + noise
 
                     # Compute loss
                     model_pred = self.model(noisy_x, tsteps.view(-1), y)
@@ -254,30 +258,28 @@ class Attributor(object):
 
         return batch_loss_list
 
+    def get_grads(
+        self, dataloader, timesteps, projector, dstore_keys, return_idx=False
+    ):
 
+        params = {
+            k: v.detach() for k, v in self.model.named_parameters()
+        }  # if v.requires_grad==True}
+        buffers = {
+            k: v.detach() for k, v in self.model.named_buffers()
+        }  # if v.requires_grad==True}
 
-    def get_grads(self, dataloader, timesteps, projector, dstore_keys, return_idx=False):
-
-        params = {k: v.detach() for k, v in self.model.named_parameters()}  # if v.requires_grad==True}
-        buffers = {k: v.detach() for k, v in self.model.named_buffers()}  # if v.requires_grad==True}
-
-        # delattr(F, "scaled_dot_product_attention") # 很重要！！！！  
+        # delattr(F, "scaled_dot_product_attention") # 很重要！！！！
         # print(hasattr(F, "scaled_dot_product_attention"))
 
-        def compute_f(
-                params, 
-                buffers, 
-                sigma,
-                noisy_x, 
-                y
-            ):
+        def compute_f(params, buffers, sigma, noisy_x, y):
             y = y.unsqueeze(0)
             noisy_x = noisy_x.unsqueeze(0)
             # sigma = sigma.unsqueeze(0)
             predictions = torch.func.functional_call(
                 self.model, (params, buffers), args=(noisy_x, sigma.view(-1), y)
             )
-            
+
             f = predictions.float().reshape(1, -1).mean()
             return f
 
@@ -287,7 +289,7 @@ class Attributor(object):
             in_dims=(None, None, 0, 0, 0),
             randomness="different",  # not working with default value 'error' which the original code uses
         )
-        
+
         with torch.no_grad():
             all_idx = []
             for step, batch in tqdm(
@@ -297,14 +299,11 @@ class Attributor(object):
             ):
 
                 torch.cuda.empty_cache()
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
-                
+
                 bsz = x.shape[0]
                 all_idx.append(idx)
 
@@ -313,7 +312,7 @@ class Attributor(object):
                     tsteps = tsteps.long()
 
                     noise_seed = 0 + index_t
-                    generator = torch.Generator(device='cuda')
+                    generator = torch.Generator(device="cuda")
                     generator.manual_seed(noise_seed)
 
                     # Sample a random sigma for each image
@@ -331,9 +330,11 @@ class Attributor(object):
                     )
 
                     grad_norms = torch.norm(ft_per_sample_grads, dim=-1, keepdim=True)
-                    normalized_ft_per_sample_grads = ft_per_sample_grads / (grad_norms + 1e-8)
+                    normalized_ft_per_sample_grads = ft_per_sample_grads / (
+                        grad_norms + 1e-8
+                    )
 
-                    if index_t==0:
+                    if index_t == 0:
                         emb = normalized_ft_per_sample_grads
                     else:
                         emb += normalized_ft_per_sample_grads
@@ -344,20 +345,20 @@ class Attributor(object):
                 emb = projector.project(emb, model_id=0)
                 # print(emb)
 
-                dstore_keys[step * self.batch_size : step * self.batch_size + bsz] = emb.detach().cpu().numpy()
-                
+                dstore_keys[step * self.batch_size : step * self.batch_size + bsz] = (
+                    emb.detach().cpu().numpy()
+                )
+
                 # Ensures data is on disk now
                 dstore_keys.flush()
 
                 del emb
                 del ft_per_sample_grads
 
-
         if return_idx:
             all_idx = torch.cat(all_idx, dim=0)
             print(all_idx.shape)
             return all_idx
-
 
     def get_all_idx(self, dataloader):
 
@@ -368,34 +369,32 @@ class Attributor(object):
             ):
 
                 torch.cuda.empty_cache()
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
-                
+
                 all_idx.append(idx)
 
             all_idx = torch.cat(all_idx, dim=0)
             print(all_idx.shape)
             return all_idx
 
-
     def load_error(self, error_train):
-    
+
         error_train = np.concatenate(error_train, axis=-1)
         error_train = np.swapaxes(error_train, 0, 1)
         error_train = np.sqrt(error_train)
-        
+
         # mean
         error_train_norm = np.linalg.norm(error_train, axis=-1, keepdims=True)
         error_train = error_train / (error_train_norm + 1e-8)
         error_train = error_train.mean(axis=-1)
         error_train = torch.from_numpy(error_train)
 
-        self.fabric.print(f"Successfully loaded train error of shape {error_train.shape}")
+        self.fabric.print(
+            f"Successfully loaded train error of shape {error_train.shape}"
+        )
         return error_train
 
 
@@ -410,7 +409,7 @@ def move_to_cpu_and_free_gpu(tensor):
 
 
 def get_A_B(A, B, batch_size=5000):
-    """ Compute the matrix product of A and B in a batched manner. """
+    """Compute the matrix product of A and B in a batched manner."""
     A_gpu = A.cuda()
     B_gpu = B.cuda()
 
@@ -426,12 +425,12 @@ def get_A_B(A, B, batch_size=5000):
 
     del A_gpu, B_gpu
     torch.cuda.empty_cache()
-    
+
     return result
 
 
 def get_A_inv(A, lambda_reg):
-    """ Compute the inverse of A. """
+    """Compute the inverse of A."""
     A_gpu = A.cuda()
     A_reg = A_gpu + lambda_reg * torch.eye(
         A_gpu.size(0), dtype=A_gpu.dtype, device=A_gpu.device
@@ -460,7 +459,7 @@ def vectorize_and_ignore_buffers(g):
     batch_size = len(g[0])
     # print("batch size ", batch_size)
     out = []
-    
+
     for b in range(batch_size):
         out.append(torch.cat([x[b].flatten() for x in g]))
     return torch.stack(out)

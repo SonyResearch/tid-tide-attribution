@@ -55,10 +55,7 @@ def estimate_fisher(model, data_loader, loss_configs, num_epochs=5):
     for epoch in range(num_epochs):
         pbar = tqdm(data_loader)
         for batch in pbar:
-            if len(batch) == 2:
-                idx, x = batch
-                y = None
-            elif len(batch) >= 3:
+            if len(batch) >= 3:
                 idx, x, y = batch[:3]
             else:
                 raise NotImplementedError
@@ -140,10 +137,7 @@ def collect_loss(
     batch_id = 0
     with torch.inference_mode():
         for batch in tqdm(data_loader):
-            if len(batch) == 2:
-                idx, x = batch
-                y = None
-            elif len(batch) >= 3:
+            if len(batch) >= 3:
                 idx, x, y = batch[:3]
             else:
                 raise NotImplementedError

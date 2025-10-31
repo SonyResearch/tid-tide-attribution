@@ -16,7 +16,7 @@ class Attributor(object):
         device="cpu",
         batch_size=64,
         num_workers=8,
-        num_tsteps=32
+        num_tsteps=32,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -40,7 +40,7 @@ class Attributor(object):
         dims = samp_gen_attrib_x[0].view(-1).shape[0]
         print("Dims for computing radius: ", dims)
 
-        total_tsteps= t_steps[0][:-1]
+        total_tsteps = t_steps[0][:-1]
         radius = total_tsteps * torch.sqrt(torch.tensor(dims))
         radius = radius.to(self.device)
         print(radius.shape)
@@ -69,11 +69,8 @@ class Attributor(object):
                 total=len(dl_train),
                 desc=f"Computing distance",
             ):
-                
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
@@ -85,8 +82,8 @@ class Attributor(object):
                     expect1 = expect1.unsqueeze(1).expand(-1, bsz, -1, -1)
                 if bsz != self.bsz:
                     print(bsz)
-                    noised1 = noised1[:,:bsz,:,:]
-                    expect1 = expect1[:,:bsz,:,:]
+                    noised1 = noised1[:, :bsz, :, :]
+                    expect1 = expect1[:, :bsz, :, :]
                 self.bsz = bsz
 
                 x = rearrange(x, "b c h w -> b (c h w)")
@@ -102,7 +99,7 @@ class Attributor(object):
                     torch.abs(torch.norm(dist, dim=-1) - radius)
                 )  # [100, bs, 32]
 
-                dist2 = expect1 - noised1  #.unsqueeze(0).expand(-1, bsz, -1, -1)
+                dist2 = expect1 - noised1  # .unsqueeze(0).expand(-1, bsz, -1, -1)
                 dist = torch.nn.functional.normalize(dist, dim=-1)
                 dist2 = torch.nn.functional.normalize(dist2, dim=-1)
                 cos_sim = (dist * dist2).sum(dim=-1)
@@ -122,9 +119,13 @@ class Attributor(object):
             all_y = torch.cat(all_y, dim=0)  # [50k,32,10]
             all_idx = torch.cat(all_idx, dim=0)
 
-            all_y = all_y.unsqueeze(0).expand(len(samp_gen_attrib_y), -1, -1)  # [100,50k,10]
-            sample_y = samp_gen_attrib_y.unsqueeze(1).expand(-1, all_y.shape[1], -1).to(
-                self.device
+            all_y = all_y.unsqueeze(0).expand(
+                len(samp_gen_attrib_y), -1, -1
+            )  # [100,50k,10]
+            sample_y = (
+                samp_gen_attrib_y.unsqueeze(1)
+                .expand(-1, all_y.shape[1], -1)
+                .to(self.device)
             )
             y1 = torch.nn.functional.normalize(sample_y, dim=-1)
             y2 = torch.nn.functional.normalize(all_y, dim=-1)
@@ -132,11 +133,13 @@ class Attributor(object):
 
             S_cond = torch.maximum(torch.tensor(0), cos_sim2)
             S_img = torch.exp(-dist_q) * theta
-            S_img = S_img.mean(dim=2)  # mean across timesteps dimension        # [100, 50k]
+            S_img = S_img.mean(
+                dim=2
+            )  # mean across timesteps dimension        # [100, 50k]
             sim = S_cond * S_img
 
             ids = torch.argsort(sim, dim=-1, descending=True)
-            ids = ids[:,:top_k_attrib]
+            ids = ids[:, :top_k_attrib]
 
             ret_idx = []
             for i in range(len(ids)):

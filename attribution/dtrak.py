@@ -250,10 +250,7 @@ class Attributor(object):
             ):
 
                 torch.cuda.empty_cache()
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
@@ -318,10 +315,7 @@ class Attributor(object):
             ):
 
                 torch.cuda.empty_cache()
-                if len(batch) == 2:
-                    idx, x = batch
-                    y = None
-                elif len(batch) >= 3:
+                if len(batch) >= 3:
                     idx, x, y = batch[:3]
                 else:
                     raise NotImplementedError
