@@ -21,7 +21,6 @@ parser.add_argument("--fn_out", type=str, default=None, required=True)
 parser.add_argument("--pre_seeds", type=str, default=None, required=False)
 parser.add_argument("--model", type=str, default="ema", required=False)
 parser.add_argument("--num_gen", type=int, default=1000, required=False)
-parser.add_argument("--expand_factor", type=float, default=4.0, required=False)
 parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
@@ -82,9 +81,7 @@ ds_samples = flexdataset.Dataset(
 
 # Get data loader depending on pre_seeds
 if args.pre_seeds is None:
-    ds_samples.set_num_datapoints(
-        int(args.num_gen * args.expand_factor), seed=conf.seed
-    )
+    ds_samples.set_num_datapoints(args.num_gen, seed=conf.seed)
     loader = torch.utils.data.DataLoader(
         ds_samples,
         batch_size=args.batch_size,

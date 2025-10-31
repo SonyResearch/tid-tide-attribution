@@ -10,12 +10,11 @@ parser.add_argument("--what", type=str, default=None, required=True)
 parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--seed", type=int, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
+parser.add_argument("--subsample", type=int, default=0, required=False)
 parser.add_argument("--num_attrib", type=int, default=20, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
-parser.add_argument("--expand_factor", type=float, default=1.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=2.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
-parser.add_argument("--half_epochs", action="store_true")
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
@@ -52,16 +51,15 @@ else:
 args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
 # Define filenames
-jobname = f"{args.job}_s{args.seed}-{args.attrib}"
-jobname_pre = f"{args.job}_s{args.seed}-pre"
-jobname_post = f"{args.job}_s{args.seed}-post_{args.attrib}"
 confname = args.job
-logpath_pre = os.path.join(args.logpath, jobname_pre)
-logpath_post = os.path.join(args.logpath, jobname_post)
+jobname_base = f"{args.job}_seed{args.seed}_topk{args.topk_factor}_na{args.num_attrib}_sub{args.subsample}"
+jobname = f"{args.attrib}_{jobname_base}"
+logpath_pre = os.path.join(args.logpath, f"{jobname_base}-pre")
+logpath_post = os.path.join(args.logpath, f"{jobname_base}-post_{args.attrib}")
 fn_samples_pre = f"{logpath_pre}/samples.pt"
 fn_samples_post = f"{logpath_post}/samples.pt"
 fn_attributed = f"{logpath_post}/attrib-ids.pt"
-fn_sh = os.path.join(args.logpath, "tmp", jobname + ".sh")
+fn_sh = os.path.join(args.logpath, "tmp", f"{jobname}.sh")
 os.makedirs(os.path.split(fn_sh)[0], exist_ok=True)
 
 
@@ -72,10 +70,8 @@ os.makedirs(os.path.split(fn_sh)[0], exist_ok=True)
 
 def finalize(call, preorpost, in_trak_env=False):
     if preorpost == "pre":
-        jobname = jobname_pre
         logpath = logpath_pre
     else:
-        jobname = jobname_post
         logpath = logpath_post
     call += (
         f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus=1"
@@ -116,8 +112,8 @@ for instruct in args.what:
         lines.append("rm -rf " + logpath_pre)
         lines.append("mkdir " + logpath_pre)
         call = f"python train.py --conf=configs/{confname}.yaml"
-        if args.half_epochs:
-            call += " --half_epochs"
+        if args.subsample > 0:
+            call += f" data.subsample_train={args.subsample}"
         call = finalize(call, "pre")
         lines.append(call)
 
@@ -125,7 +121,7 @@ for instruct in args.what:
     if instruct == "gpre":
         call = f"python generate.py" + get_arg_checkpoint("pre")
         call += f" --fn_out={fn_samples_pre}"
-        call += f" --num_gen={args.num_gen} --expand_factor={args.expand_factor}"
+        call += f" --num_gen={args.num_gen}"
         call = finalize(call, "pre")
         lines.append(call)
 
@@ -143,9 +139,9 @@ for instruct in args.what:
     # Train 2nd model
     if instruct == "tpost":
         call = f"python train.py --conf=configs/{confname}.yaml"
-        if args.half_epochs:
-            call += " --half_epochs"
         call += f" data.remove_selected_datapoints={fn_attributed}"
+        if args.subsample > 0:
+            call += f" data.subsample_train={args.subsample}"
         call = finalize(call, "post")
         lines.append(call)
 
