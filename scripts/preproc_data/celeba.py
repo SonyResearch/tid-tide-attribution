@@ -59,7 +59,7 @@ metadata = {
     "image_size": None,  # Computed after loading the data
     "image_mean": None,  # Computed after loading the data
     "image_std": None,  # Computed after loading the data
-    "label_dim": 40,
+    "label_dim": 1,  # force unconditional
     "num_samples": len(ds_train) + len(ds_valid) + len(ds_test),
     "filenames": {
         "train": [],
@@ -87,7 +87,9 @@ for split, dataset in zip(["train", "valid", "test"], [ds_train, ds_valid, ds_te
         label = label[0]
         # Process image and label/caption
         x = (x * 255).round().to(torch.uint8)
-        y = label
+        y = torch.zeros(
+            metadata["label_dim"], dtype=torch.float32
+        )  # force unconditional
         c = []
         for i in range(len(label)):
             if label[i] > 0:
@@ -102,7 +104,7 @@ for split, dataset in zip(["train", "valid", "test"], [ds_train, ds_valid, ds_te
         fullfn = os.path.join(args.dest_dir, fn)
         os.makedirs(os.path.split(fullfn)[0], exist_ok=True)
         torch.save(
-            [idx, x, y, c], fullfn
+            [idx, x, y, c, label], fullfn
         )  # Format should be always [i,x,y,c,extra0,extra1,...]
         metadata["filenames"][split].append(fn)
         # Increase counter
