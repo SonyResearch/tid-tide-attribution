@@ -38,7 +38,6 @@ NUM_MAX_VIZ_IMG = 20
 parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
-parser.add_argument("--num_attrib", type=int, default=-1, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument("--metrics", type=str, default="cos,euc", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
@@ -88,10 +87,27 @@ for job in args.jobs:
 
 ###############################################################################
 
+
+def get_num_attrib(jobname):
+    num_attrib = None
+    for s in jobname.split("_"):
+        if s.startswith("na"):
+            try:
+                num_attrib = int(s[2:])
+            except:
+                pass
+        if num_attrib is not None:
+            break
+    if num_attrib is None:
+        sys.exit("ERROR: Couldn't find na in jobname")
+    return num_attrib
+
+
 # Concatenate jobs and keep only useful data
 print("Select data, concatenate, and denormalize...")
 idx = {}
 xgen = {}
+num_attrib_min = torch.inf
 for method in args.methods:
     idx[method] = {}
     xgen[method] = {}
@@ -103,12 +119,14 @@ for method in args.methods:
             idx[method][grp][pp] = None
             xgen[method][grp][pp] = None
             for job in args.jobs:
+                num_attrib = get_num_attrib(job)
+                num_attrib_min = min(num_attrib_min, num_attrib)
                 if grp == "control":
-                    aux_idx = data[job][method][pp]["idx"][args.num_attrib :]
-                    aux_xgen = data[job][method][pp]["xgen"][args.num_attrib :]
+                    aux_idx = data[job][method][pp]["idx"][num_attrib:]
+                    aux_xgen = data[job][method][pp]["xgen"][num_attrib:]
                 else:
-                    aux_idx = data[job][method][pp]["idx"][: args.num_attrib]
-                    aux_xgen = data[job][method][pp]["xgen"][: args.num_attrib]
+                    aux_idx = data[job][method][pp]["idx"][:num_attrib]
+                    aux_xgen = data[job][method][pp]["xgen"][:num_attrib]
                 if idx[method][grp][pp] == None:
                     idx[method][grp][pp] = aux_idx
                     xgen[method][grp][pp] = aux_xgen
@@ -161,7 +179,7 @@ for what in args.metrics:
 
 # Viz xgen
 print("Viz images...")
-nmax = min(NUM_MAX_VIZ_IMG, args.num_attrib)
+nmax = min(NUM_MAX_VIZ_IMG, num_attrib_min)
 for grp in ["targets", "control"]:
     x = []
     for method in args.methods:
