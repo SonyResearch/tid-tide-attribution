@@ -1,4 +1,4 @@
 {
     "search.followSymlinks": false,
-    "python.analysis.exclude": ["pointer_to", ".venv"],
+    "python.analysis.exclude": ["pointer_to", ".venv", ".git", "**/__pycache__"],
 }

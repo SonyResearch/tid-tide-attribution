@@ -1,8 +1,0 @@
-TJ: 
-   Stable = tj.py
-Unlearning: 
-   Stable = unlearning.py
-
-
-
-python pipeline.py --what=a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=ej2 --half_epochs

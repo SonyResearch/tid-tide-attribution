@@ -113,7 +113,8 @@ class Attributor(object):
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                    etrain += (1 - cfg) * self.model(ntrain, tstep)
+                    if cfg != 1:
+                        etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
                     d = (egen - etrain).pow(2).sum((-1, -2, -3))
                     d /= (xgen[i] - xtrain).pow(2).sum((-1, -2, -3)) + 1e-4

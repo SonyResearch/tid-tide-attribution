@@ -62,6 +62,10 @@ To run the eval script:
 ```bash
 python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10 --metrics=cossim
 ```
+or, better:
+```bash
+srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name eval --partition ds --nodes 1 --gres gpu:1 python eval.py --jobs=cifar10_dit_edm_s1_k2.0_na20_sb0,cifar10_dit_edm_s2_k2.0_na20_sb0 --methods=random,stj,stj2
+```
 
 ---
 

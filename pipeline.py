@@ -52,10 +52,10 @@ args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
 # Define filenames
 confname = args.job
-jobname_base = f"{args.job}_seed{args.seed}_topk{args.topk_factor}_na{args.num_attrib}_sub{args.subsample}"
+jobname_base = f"{args.job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}_sb{args.subsample}"
 jobname = f"{args.attrib}_{jobname_base}"
-logpath_pre = os.path.join(args.logpath, f"{jobname_base}-pre")
-logpath_post = os.path.join(args.logpath, f"{jobname_base}-post_{args.attrib}")
+logpath_pre = os.path.join(args.logpath, f"{jobname_base}--pre")
+logpath_post = os.path.join(args.logpath, f"{jobname_base}--post_{args.attrib}")
 fn_samples_pre = f"{logpath_pre}/samples.pt"
 fn_samples_post = f"{logpath_post}/samples.pt"
 fn_attributed = f"{logpath_post}/attrib-ids.pt"

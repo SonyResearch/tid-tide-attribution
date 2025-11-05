@@ -50,7 +50,7 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=32,  # 8 for COCO
+        batch_size=16,  # 8 for COCO
         num_workers=8,
         proj_dim=32768,  # faster when using 4096 dims for COCO
     ):
@@ -62,13 +62,13 @@ class Attributor(object):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.proj_dim = proj_dim
-        if conf.data.name == "cifar2":  # not sure
+        if conf.data.name == "cifar2":
             self.loss_time_samples = 10
             self.lamb = 100
-        elif conf.data.name == "cifar10":  # tuned
+        elif conf.data.name == "cifar10":
             self.loss_time_samples = 100
             self.lamb = 100
-        elif conf.data.name == "celeba":  # tuning this now
+        elif conf.data.name == "celeba":
             self.loss_time_samples = 100
             self.lamb = 5000
             self.batch_size = 16

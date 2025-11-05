@@ -1,6 +1,6 @@
 import sys, argparse, os
 from omegaconf import OmegaConf
-import torch
+import torch, lightning
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
@@ -13,7 +13,7 @@ from utils import image_utils
 CM2I = 0.3937
 METHOD_NAME = {
     "ref": "Ref",
-    "random": "Random",
+    "random": "Rand",
     "dtrak": "DTRAK",
     "das": "DAS",
     "unlearning": "Unlearn",
@@ -39,8 +39,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="cos,euc", required=False)
+parser.add_argument("--metrics", type=str, default="lpips,comp", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
+parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
@@ -51,7 +52,7 @@ fn_base, fn_ext = os.path.splitext(args.fn_out)
 
 # Load model config
 conf = OmegaConf.load(
-    os.path.join(args.logpath, args.jobs[0] + "-pre", "configuration.yaml")
+    os.path.join(args.logpath, args.jobs[0] + "--pre", "configuration.yaml")
 )
 
 # Load data
@@ -70,9 +71,9 @@ for job in args.jobs:
         data[job][method] = {}
         for pp in ["pre", "post"]:
             if pp == "pre":
-                fn = os.path.join(args.logpath, job + f"-pre", "samples.pt")
+                fn = os.path.join(args.logpath, job + f"--pre", "samples.pt")
             else:
-                fn = os.path.join(args.logpath, job + f"-post_{method}", "samples.pt")
+                fn = os.path.join(args.logpath, job + f"--post_{method}", "samples.pt")
             idx, x, y, xgen, extra = torch.load(
                 fn, weights_only=True, map_location="cpu"
             )
@@ -99,7 +100,7 @@ def get_num_attrib(jobname):
         if num_attrib is not None:
             break
     if num_attrib is None:
-        sys.exit("ERROR: Couldn't find na in jobname")
+        sys.exit('ERROR: Couldn\'t find/parse "na" in jobname')
     return num_attrib
 
 
@@ -162,18 +163,30 @@ if args.calc_ref:
 
 # Metrics
 print("Compute metrics...")
-img_metrics = image_metrics.ImageMetrics(which=args.metrics)
-metrics = {}
-metnames = []
-for what in args.metrics:
-    metnames.append(what)
-    metrics[what] = {}
-    for method in args.methods:
-        metrics[what][method] = {}
-        for grp in ["targets", "control"]:
-            xpre = xgen[method][grp]["pre"]
-            xpost = xgen[method][grp]["post"]
-            metrics[what][method][grp] = img_metrics.calc(what, xpre, xpost)
+torch.set_float32_matmul_precision("medium")
+fabric = lightning.Fabric(
+    accelerator=args.device,
+    devices=1,
+    num_nodes=1,
+    strategy=lightning.fabric.strategies.DDPStrategy(broadcast_buffers=False),
+    precision="32",
+)
+fabric.launch()
+fabric.barrier()
+img_metrics = image_metrics.ImageMetrics(which=args.metrics, device=fabric.device)
+
+with torch.inference_mode():
+    metrics = {}
+    metnames = []
+    for what in args.metrics:
+        metnames.append(what)
+        metrics[what] = {}
+        for method in args.methods:
+            metrics[what][method] = {}
+            for grp in ["targets", "control"]:
+                xpre = xgen[method][grp]["pre"]
+                xpost = xgen[method][grp]["post"]
+                metrics[what][method][grp] = img_metrics.calc(what, xpre, xpost).cpu()
 
 ###############################################################################
 
@@ -211,9 +224,9 @@ for method in args.methods:
     attrib_idx[method] = None
     for job in args.jobs:
         if method == "ref":
-            fn = os.path.join(args.logpath, job + f"-post_random", "attrib-ids.pt")
+            fn = os.path.join(args.logpath, job + f"--post_random", "attrib-ids.pt")
         else:
-            fn = os.path.join(args.logpath, job + f"-post_{method}", "attrib-ids.pt")
+            fn = os.path.join(args.logpath, job + f"--post_{method}", "attrib-ids.pt")
         aux = torch.load(fn, weights_only=True, map_location="cpu")
         if attrib_idx[method] is None:
             attrib_idx[method] = aux
