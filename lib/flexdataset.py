@@ -67,6 +67,9 @@ class Dataset(torch.utils.data.Dataset):
             std=self.meta["image_std"] if self.znorm else 0.5,
             inplace=True,
         )
+        size = self.meta["image_size"][-1]
+        self.crop_random = torchvision.transforms.RandomCrop(size)
+        self.crop_center = torchvision.transforms.CenterCrop(size)
         # Print
         if self.verbose:
             print(f"  {conf.name} :: {self.split} :: {len(self.filenames)} images")
@@ -105,6 +108,10 @@ class Dataset(torch.utils.data.Dataset):
         tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
         i, x, y, c = tmp[:4]
         x = self.normalize(x.float() / 255)
+        if self.augment:
+            x = self.crop_random(x)
+        else:
+            x = self.crop_center(x)
         if y.ndim > 1:
             if self.augment:
                 r = torch.randint(len(y), (1,), generator=self.rng).item()
@@ -115,7 +122,7 @@ class Dataset(torch.utils.data.Dataset):
                 c = c[0]
         if self.return_extra:
             if len(tmp) > 4:
-                return i, x, y, c, tmp[4:]
+                return [i, x, y, c] + tmp[4:]
             return i, x, y, c
         return i, x, y
 

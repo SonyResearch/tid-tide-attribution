@@ -21,9 +21,7 @@ parser.add_argument("--images_folder", type=str, default="pt_files", required=Fa
 parser.add_argument("--max_sample", type=int, default=5000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
 parser.add_argument("--njobs", type=int, default=-1)
-parser.add_argument(
-    "--image_size", type=int, default=64, required=False
-)  # Use 512 for using VAE default size or 128 for latent EDM
+parser.add_argument("--image_size", type=int, default=64, required=False)
 parser.add_argument(
     "--path_clip_weights", type=str, default="pointer_to/cache/", required=False
 )
@@ -49,13 +47,11 @@ print("CLIP Model loaded")
 
 COCO_transforms = transforms.Compose(
     [
-        transforms.Resize(
-            args.image_size
-        ),  # Resize the shorter side to 128/512, preserves the aspect ratio of image
-        transforms.CenterCrop(args.image_size),
+        transforms.Resize(args.image_size),
         transforms.ToTensor(),
     ]
 )
+crop = transforms.CenterCrop(args.image_size)
 
 print("Extracting data...")
 ds_train = dset.CocoCaptions(
@@ -124,7 +120,7 @@ for split, dataset in zip(["train", "test"], [ds_train, ds_test]):
             if split == "train" and torch.rand(1).item() < args.max_sample / len(
                 ds_train
             ):
-                image_sample.append(x)
+                image_sample.append(crop(x))
             # Save
             idx_str = str(idx).zfill(strlen_idx)
             fn = os.path.join(args.images_folder, idx_str[-3:], idx_str + ".pt")
