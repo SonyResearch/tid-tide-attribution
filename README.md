@@ -18,28 +18,32 @@ ln -s /group2/ds/projects/rethinkattrib/joan_plots pointer_to/plots
 CIFAR10:
 
 ```bash
-python slurm/run.py --pyfile=scripts/preproc_data/cifar10.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
+OMP_NUM_THREADS=1 python scripts/preproc_data/cifar10.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
 
 CelebA:
 
 ```bash
-python slurm/run.py --pyfile=scripts/preproc_data/celeba.py --jobname=datapreproc --partition=ds_l40s --source_dir=/group2/ds/data/CelebA/ --dest_dir=pointer_to/data/celeba
+OMP_NUM_THREADS=1 python scripts/preproc_data/celeba.py --source_dir=/group2/ds/data/CelebA/ --dest_dir=pointer_to/data/celeba
 ```
 
-COCO Captions 
+COCO: 
 
 ```bash
-python slurm/run.py --pyfile=scripts/preproc_data/coco.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco
+srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name preproc_coco --partition ds_l40s --nodes 1 --gres gpu:1 python scripts/preproc_data/coco.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco/
 ```
+
+WikiArt:
+```bash
+OMP_NUM_THREADS=1 python scripts/preproc_data/wikiart.py --source_dir=/group2/ds/data/wikiart/ --dest_dir=pointer_to/data/wikiart/
+```
+
 
 CUB200
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
 ```
-
 CIFAR2:
-
 ```bash
 python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar2
 ```
