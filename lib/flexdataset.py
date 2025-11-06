@@ -61,15 +61,15 @@ class Dataset(torch.utils.data.Dataset):
                 idx = int(os.path.splitext(os.path.split(fullfn)[-1])[0])
                 i = torch.load(fullfn, weights_only=True, mmap="cpu")[0]
                 assert idx == i
-        # Transform
+        # Transforms
         self.normalize = torchvision.transforms.Normalize(
             mean=self.meta["image_mean"] if self.znorm else 0.5,
             std=self.meta["image_std"] if self.znorm else 0.5,
             inplace=True,
         )
-        size = self.meta["image_size"][-1]
-        self.crop_random = torchvision.transforms.RandomCrop(size)
-        self.crop_center = torchvision.transforms.CenterCrop(size)
+        self.crop_size = min(self.meta["image_size"][-1], self.meta["image_size"][-2])
+        self.crop_random = torchvision.transforms.RandomCrop(self.crop_size)
+        self.crop_center = torchvision.transforms.CenterCrop(self.crop_size)
         # Print
         if self.verbose:
             print(f"  {conf.name} :: {self.split} :: {len(self.filenames)} images")
@@ -105,13 +105,19 @@ class Dataset(torch.utils.data.Dataset):
             print(f"  Set dataset size to {n} (sampled data)")
 
     def __getitem__(self, idx):
+        # Load
         tmp = torch.load(self.filenames[idx], weights_only=True, mmap="cpu")
         i, x, y, c = tmp[:4]
+        # Proc x
         x = self.normalize(x.float() / 255)
         if self.augment:
             x = self.crop_random(x)
         else:
+            # special deterministic crop for long vertical portraits
+            if x.size(1) / x.size(2) > 1.3:
+                x = x[:, : max(self.crop_size, int(0.7 * x.size(1))), :]
             x = self.crop_center(x)
+        # Proc y
         if y.ndim > 1:
             if self.augment:
                 r = torch.randint(len(y), (1,), generator=self.rng).item()
@@ -120,6 +126,7 @@ class Dataset(torch.utils.data.Dataset):
             else:
                 y = y[0]
                 c = c[0]
+        # Return
         if self.return_extra:
             if len(tmp) > 4:
                 return [i, x, y, c] + tmp[4:]

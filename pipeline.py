@@ -38,12 +38,12 @@ for ae in args_extra:
 # Set num_removal and num_gen depending on data set
 if "cifar2" in args.job:
     args.num_removal = int(100 * args.topk_factor)
-    if args.num_attrib != 10:
-        input(f"CIFAR2: Sure you want to run with --num_attrib={args.num_attrib}? ")
 elif "cifar10" in args.job:
     args.num_removal = int(500 * args.topk_factor)
 elif "celeba" in args.job:
     args.num_removal = int(1628 * args.topk_factor)
+elif "wikiart" in args.job:
+    args.num_removal = int(736 * args.topk_factor)
 elif "coco" in args.job:
     args.num_removal = int(1183 * args.topk_factor)
 else:
