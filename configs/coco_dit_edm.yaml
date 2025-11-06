@@ -44,9 +44,9 @@ model:
   name: "dit_edm"
   arch:
     frontend:
-      channels: [8,16]
+      channels: [8,32]
       resample: [1,2]
-      kern: 5
+      kern: 3
       last_factor: 4
     dit:
       patch_size: [2,2]
@@ -65,7 +65,7 @@ model:
     num_steps: 32
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 6.0
+    cfg: 3.5
     rho: 7
     S_churn: 0
     S_min: 0
@@ -73,7 +73,7 @@ model:
     S_noise: 1.003
 
 training:
-  ema: 0.9992             # set to null for no EMA
+  ema: 0.9994             # set to null for no EMA
   batch_size: 256         # per GPU
   num_epochs: 150
   num_updates_train: 1000
