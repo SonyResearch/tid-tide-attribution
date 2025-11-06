@@ -181,7 +181,7 @@ with torch.inference_mode():
     fabric.barrier()
     i = 0
     for batch in progbar(dl_examples, desc="A few examples"):
-        _, x, y, c = batch
+        _, x, y, c = batch[:4]
         n = seeds_ex[i : i + len(x)]
         i += len(x)
         # Generate
