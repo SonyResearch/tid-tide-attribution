@@ -17,7 +17,7 @@ class Attributor(object):
         device="cpu",
         batchsize=32,
         gamma=1,
-        tinterval=[0.2, 0.6],
+        tinterval=[0, 0.5],
         tdown=None,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -117,7 +117,6 @@ class Attributor(object):
                         etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
                     d = (egen - etrain).pow(2).sum((-1, -2, -3))
-                    d /= (xgen[i] - xtrain).pow(2).sum((-1, -2, -3)) + 1e-4
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
@@ -127,7 +126,8 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Kernel and average
-            all_sim = (-self.gamma * all_dist).softmax(-1)
+            gamma = self.gamma / (all_dist.median(-1, keepdim=True).values + 1e-4)
+            all_sim = (-gamma * all_dist).exp()
             all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
