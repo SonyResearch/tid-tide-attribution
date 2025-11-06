@@ -95,14 +95,17 @@ for split, basenames in zip(["train", "test"], [bn_train, bn_test]):
                 c.append(txt)
                 y.append(aux)
             offset += ndim[tag]
-        c = ", ".join(c)
         # Augment label: pairwise union + all_of_them item on top
         new_y = y[:]
+        new_c = c[:]
+        cc = " ".join(c)
         for i in range(0, len(y)):
             for j in range(i + 1, len(y)):
                 new_y.append(y[i] + y[j])
+                new_c.append(" ".join([c[i], c[j]]))
         y = torch.stack(new_y, dim=0)
         y = torch.cat([y.amax(0, keepdim=True), y], dim=0)
+        c = [cc] + new_c
         # Sample
         if split == "train" and torch.rand(1).item() < args.max_sample / len(bn_train):
             image_sample.append(crop(x))
