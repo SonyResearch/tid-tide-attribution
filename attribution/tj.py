@@ -16,7 +16,6 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=3,
         tinterval=[0, 0.5],
         tdown=None,
     ):
@@ -28,7 +27,6 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
-        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
 
@@ -119,7 +117,7 @@ class Attributor(object):
                     dist += (egen - etrain) / (
                         egen.std((-1, -2, -3), keepdim=True) + 1e-3
                     )
-                dist = dist.sum(0).pow(2).mean((-1, -2, -3)).sqrt()
+                dist = dist.sum(0).pow(2).sum((-1, -2, -3)).sqrt()
                 # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
