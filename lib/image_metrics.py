@@ -85,17 +85,20 @@ class ImageMetrics:
             weight = 0
             for w, n in [
                 (1, "mse"),
+                (1, "cos"),
                 (1, "correl"),
-                (3, "lpips"),
-                (1, "clip"),
+                (2, "lpips"),
+                (2, "clip"),
                 (2, "dino"),
             ]:
                 if n == "mse":
                     tmp = torch.exp(-15 * self.calc("mse", x, y))
+                elif n == "cos":
+                    tmp = self.calc("cos", x, y).clamp(min=0)
                 elif n == "correl":
                     tmp = self.calc("correl", x, y).clamp(min=0)
                 elif n == "lpips":
-                    tmp = torch.exp(-3 * self.calc("lpips", x, y))
+                    tmp = (1 - 1.33 * self.calc("lpips", x, y)).clamp(min=0)
                 elif n == "clip":
                     tmp = self.calc("clip", x, y).clamp(min=0)
                 elif n == "dino":
