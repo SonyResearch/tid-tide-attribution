@@ -16,7 +16,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=1,
+        gamma=3,
         tinterval=[0, 0.5],
         tdown=None,
     ):
@@ -127,7 +127,7 @@ class Attributor(object):
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Kernel and average
             gamma = self.gamma / (all_dist.median(-1, keepdim=True).values + 1e-4)
-            all_sim = (-gamma * all_dist).softmax(-1)
+            all_sim = (-gamma * all_dist).exp()
             all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
