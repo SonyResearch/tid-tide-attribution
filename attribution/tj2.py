@@ -15,16 +15,24 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batch_size=128,
-        hpars=[0.5, 1],
+        batchsize=32,
+        tinterval=[0, 0.5],
+        tdown=None,
     ):
+        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
+
         self.conf = conf
         self.fabric = fabric
         self.model = model
         self.method_path = method_path
         self.device = device
-        self.batch_size = batch_size
-        self.alpha, self.beta = hpars
+        self.batchsize = batchsize
+        self.tinterval = torch.FloatTensor(tinterval)
+        self.tdown = 1 if tdown is None else max(1, int(tdown))
+
+        self.progbar = lambda it, desc=None: print_utils.myprogbar(
+            it, desc=desc, leave=True, doit=self.fabric.is_global_zero
+        )
 
     @torch.inference_mode()
     def run(
@@ -35,9 +43,12 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        # Dataloader with our batch size
+        ds_train = dl_train.dataset
+        # ds_train.set_num_datapoints(1000)
         dl_train = torch.utils.data.DataLoader(
-            dl_train.dataset,
-            batch_size=self.batch_size,
+            ds_train,
+            batch_size=self.batchsize,
             shuffle=False,
             num_workers=8,
             drop_last=False,
@@ -45,60 +56,75 @@ class Attributor(object):
             pin_memory=True,
         )
         dl_train = self.fabric.setup_dataloaders(dl_train)
-        progbar = lambda it, desc=None: print_utils.myprogbar(
-            it, desc=desc, leave=True, doit=self.fabric.is_global_zero
-        )
 
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg (c h w)")
-        ygen = samp_gen_attrib_y
-        noised1 = rearrange(extra["noised1"], "bg n c h w -> bg n (c h w)")
-        expect1 = rearrange(extra["expect1"], "bg n c h w -> bg n (c h w)")
-        tsteps = extra["t_steps"][:, :-1]  # bg,n
-        nt = tsteps.size(-1)
-        dim = xgen.size(-1)
-        radius = tsteps * (dim**0.5)
-        # sigma = tsteps * (2**0.5) / 2 ; var = tsteps.pow(2) / 2
+        # Get items we need
+        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        # ygen = samp_gen_attrib_y
+        ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
+        ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
+        egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
+        egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 c h w")
+        tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
+        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
-        all_idx = []
-        all_sim = []
+        # Select t interval
+        tmin, tmax = (self.tinterval * ng).long().tolist()
+        tmax += 1 if tmax == tmin else 0
+        t = torch.arange(tmin, tmax, self.tdown)
+        ngen1 = ngen1[:, t]
+        ngen2 = ngen2[:, t]
+        egen1 = egen1[:, t]
+        egen2 = egen2[:, t]
+        tsteps1 = tsteps[t]
+        tsteps2 = tsteps[t + 1]
+        ng = egen2.size(1)
 
-        for batch in progbar(dl_train):
-            # Prepare
-            if len(batch) >= 3:
-                idx, xtrain, ytrain = batch[:3]
-            else:
-                raise NotImplementedError
-            xtrain = rearrange(xtrain, "bt c h w -> bt (c h w)")
-            # Prompt similarity
-            sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
-            sim_y = rearrange(sim_y, "bg bt -> 1 bg bt")
-            sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
-            # Image similarity 1
-            n = rearrange(noised1, "bg n d -> (bg n) d")
-            r = rearrange(radius, "bg n -> (bg n) 1")
-            dist = tops.pairwise_distance_matrix(n, xtrain, mode="euc")
-            dist = (dist - r).abs() / (dim**0.5)
-            dist = rearrange(dist, "(bg n) bt -> n bg bt", n=nt)
-            if self.beta is None:
-                sim_x = 1
-            else:
-                sim_x = torch.exp(-self.beta * dist)
-            # Full similarity
-            sim = sim_y * sim_x
-            # Append
-            all_idx.append(idx.cpu())
-            all_sim.append(sim.cpu())
-        all_idx = torch.cat(all_idx, dim=0)
-        all_sim = torch.cat(all_sim, dim=-1)
+        # Prepare for looping
+        ngen1 -= xgen
+        ngen2 -= xgen
+        cfg = self.conf.model.sampler.cfg
+        self.model.eval()
 
-        # Softmax and average
-        all_sim = all_sim.softmax(-1).mean(0)
-
-        # Sort and get correct indices
-        ids = torch.argsort(all_sim, dim=-1, descending=True)
-        ids = ids[:, :top_k_attrib]
+        # Loop generated samples
         ret_idx = []
-        for i in range(len(ids)):
-            ret_idx.append(all_idx[ids[i]])
+        for i in range(bg):
+            desc = f"Sample {i+1:2d}/{bg:2d}"
+            # Loop training data
+            all_idx = []
+            all_dist = []
+            for batch in self.progbar(dl_train, desc=desc):
+                # Prepare
+                if len(batch) >= 3:
+                    idx, xtrain, ytrain = batch[:3]
+                else:
+                    raise NotImplementedError
+                bt = len(idx)
+                xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
+                ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
+                # Get predictions
+                dist = 0
+                for ngen, egen, tsteps in [
+                    (ngen1[i], egen1[i], tsteps1),
+                    (ngen2[i], egen2[i], tsteps2),
+                ]:
+                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
+                    tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
+                    etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+                    if cfg != 1:
+                        etrain += (1 - cfg) * self.model(ntrain, tstep)
+                    etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                    dist += egen - etrain
+                dist = dist.sum(0).pow(2).sum((-1, -2, -3)).sqrt()
+                # Append bt
+                all_idx.append(idx)
+                all_dist.append(dist)
+            all_idx = torch.cat(all_idx, dim=0)  # bt
+            all_dist = torch.cat(all_dist, dim=0)  # bt
+            # Collect indices
+            isort = all_dist.argsort(descending=False)
+            if len(isort) > top_k_attrib:
+                isort = isort[:top_k_attrib]
+            ret_idx.append(all_idx[isort].cpu())
         ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
