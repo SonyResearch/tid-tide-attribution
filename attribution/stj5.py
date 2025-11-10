@@ -17,11 +17,7 @@ class Attributor(object):
         device="cpu",
         batchsize=32,
         gamma=3,
-        tinterval=[0, 0.6],
-        tdown=None,
     ):
-        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
-
         self.conf = conf
         self.fabric = fabric
         self.model = model
@@ -29,8 +25,6 @@ class Attributor(object):
         self.device = device
         self.batchsize = batchsize
         self.gamma = gamma
-        self.tinterval = torch.FloatTensor(tinterval)
-        self.tdown = 1 if tdown is None else max(1, int(tdown))
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -57,7 +51,16 @@ class Attributor(object):
             persistent_workers=False,
             pin_memory=True,
         )
-        dl_train = self.fabric.setup_dataloaders(dl_train)
+        dl_aux = torch.utils.data.DataLoader(
+            ds_train,
+            batch_size=1024,
+            shuffle=True,
+            num_workers=8,
+            drop_last=True,
+            persistent_workers=False,
+            pin_memory=True,
+        )
+        dl_train, dl_aux = self.fabric.setup_dataloaders(dl_train, dl_aux)
 
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
@@ -67,19 +70,34 @@ class Attributor(object):
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 c h w")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
+        bg = len(xgen)
+
+        # Study distances
+        dist_min = torch.inf
+        dist_max = 0
+        xpre = None
+        for batch in self.progbar(dl_aux, desc="Distances"):
+            x = rearrange(batch[1], "b c h w -> b (c h w)")
+            if xpre is not None:
+                dist = tops.pairwise_distance_matrix(x, xpre, mode="euc")
+                dist_min = min(dist_min, dist.min())
+                dist_max = max(dist_max, dist.max())
+            xpre = x.clone()
+        print(f"Dmin = {dist_min.item():.2f}, Dmax = {dist_max.item():.2f}")
+        dim = samp_gen_attrib_x[0].numel()
+        radius = tsteps * (dim**0.5)
+        ti = (radius <= dist_max) & (2 * radius >= dist_min)
 
         # Select t interval
-        tmin, tmax = (self.tinterval * ng).long().tolist()
-        tmax += 1 if tmax == tmin else 0
-        t = torch.arange(tmin, tmax, self.tdown)
+        t = torch.arange(len(tsteps), device=ti.device)[ti]
         ngen1 = ngen1[:, t]
         ngen2 = ngen2[:, t]
         egen1 = egen1[:, t]
         egen2 = egen2[:, t]
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
-        ng = egen2.size(1)
+        ng = len(tsteps1)
+        print(f"Nsteps = {ng}")
 
         # Prepare for looping
         ngen1 -= xgen
