@@ -30,7 +30,7 @@ METRIC_NAME = {
     "correl": "Correlation",
     "comp": "Composite similarity",
 }
-NUM_MAX_VIZ_IMG = 20
+NUM_MAX_VIZ_IMG = 40
 
 ###############################################################################
 
@@ -108,7 +108,6 @@ def get_num_attrib(jobname):
 print("Select data, concatenate, and denormalize...")
 idx = {}
 xgen = {}
-num_attrib_min = torch.inf
 for method in args.methods:
     idx[method] = {}
     xgen[method] = {}
@@ -121,7 +120,6 @@ for method in args.methods:
             xgen[method][grp][pp] = None
             for job in args.jobs:
                 num_attrib = get_num_attrib(job)
-                num_attrib_min = min(num_attrib_min, num_attrib)
                 if grp == "control":
                     aux_idx = data[job][method][pp]["idx"][num_attrib:]
                     aux_xgen = data[job][method][pp]["xgen"][num_attrib:]
@@ -162,7 +160,7 @@ if args.calc_ref:
     args.methods = ["ref"] + args.methods
 
 # Metrics
-print("Compute metrics...")
+print("Init metrics...")
 torch.set_float32_matmul_precision("medium")
 fabric = lightning.Fabric(
     accelerator=args.device,
@@ -175,6 +173,7 @@ fabric.launch()
 fabric.barrier()
 img_metrics = image_metrics.ImageMetrics(which=args.metrics, device=fabric.device)
 
+print("Compute metrics...")
 with torch.inference_mode():
     metrics = {}
     metnames = []
@@ -192,7 +191,7 @@ with torch.inference_mode():
 
 # Viz xgen
 print("Viz images...")
-nmax = min(NUM_MAX_VIZ_IMG, num_attrib_min)
+nmax = min(NUM_MAX_VIZ_IMG, len(xgen[args.methods[0]]["targets"]["post"]))
 for grp in ["targets", "control"]:
     x = []
     for method in args.methods:
