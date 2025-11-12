@@ -58,7 +58,7 @@ class Attributor(object):
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen12 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
@@ -80,8 +80,6 @@ class Attributor(object):
         ng = egen2.size(1)
 
         # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
@@ -103,18 +101,21 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = 0
-                for ngen, egen, tsteps in [
-                    (ngen1[i], egen1[i], tsteps1),
-                    (ngen2[i], egen2[i], tsteps2),
+                for ngen, xgen, egen, tsteps, tdelta in [
+                    (ngen1[i], xgen12[i], egen1[i], tsteps1, tsteps2 - tsteps1),
+                    (ngen2[i], xgen12[i], egen2[i], tsteps2, tsteps2 - tsteps1),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen - xgen + xtrain  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     if cfg != 1:
                         etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    dist += egen - etrain
+                    ntrain = rearrange(ntrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                    tdelta = rearrange(tdelta, "ng -> ng 1 1 1 1")
+                    tstep = rearrange(tsteps, "ng -> ng 1 1 1 1")
+                    dist += 0.5 * tdelta * (ngen - ntrain - egen + etrain) / tstep
                 dist = dist.sum(0).pow(2).sum((-1, -2, -3)).sqrt()
                 # Append bt
                 all_idx.append(idx)

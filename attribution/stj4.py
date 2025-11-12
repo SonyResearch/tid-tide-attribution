@@ -16,8 +16,10 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
+        gamma=3,
         tinterval=[0, 0.5],
         tdown=None,
+        w=0.5,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -27,8 +29,10 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.batchsize = batchsize
+        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -58,7 +62,7 @@ class Attributor(object):
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen12 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
@@ -80,8 +84,6 @@ class Attributor(object):
         ng = egen2.size(1)
 
         # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
@@ -103,19 +105,18 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = []
-                for ngen, egen, tsteps in [
-                    (ngen1[i], egen1[i], tsteps1),
-                    (ngen2[i], egen2[i], tsteps2),
+                for ngen, xgen, egen, tsteps in [
+                    (ngen1[i], xgen12[i], egen1[i], tsteps1),
+                    (ngen2[i], xgen12[i], egen2[i], tsteps2),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     if cfg != 1:
                         etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    d = (egen - etrain).pow(2).mean((-1, -2, -3))
-                    d /= egen.var((-1, -2, -3)) + 1e-3
+                    d = (egen - etrain).pow(2).sum((-1, -2, -3))
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
@@ -125,9 +126,11 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Kernel and average
-            all_dist = all_dist.mean(0)
+            gamma = self.gamma / (all_dist.median(-1, keepdim=True).values + 1e-4)
+            all_sim = (-gamma * all_dist).exp()
+            all_sim = all_sim.mean(0)
             # Collect indices
-            isort = all_dist.argsort(descending=False)
+            isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
                 isort = isort[:top_k_attrib]
             ret_idx.append(all_idx[isort].cpu())
