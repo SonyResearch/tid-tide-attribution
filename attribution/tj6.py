@@ -17,7 +17,7 @@ class Attributor(object):
         device="cpu",
         tinterval=[0, 1],
         tdown=None,
-        hpars=[0.2, 2],
+        hpars=[10, 2],
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -110,10 +110,10 @@ class Attributor(object):
                     u = torch.nn.functional.normalize(ngen - xtrain, dim=-1)
                     r = rearrange(tsteps, "ng -> ng 1 1") * (dim**0.5)
                     ntrain = xtrain + r * u
-                    sigma = rearrange(tsteps, "ng -> ng 1") * (2**0.5) / 2
-                    d = (ngen - ntrain).pow(2).sum(-1) / (2 * sigma.pow(2))
-                    s = (-d).exp() / (sigma * ((2 * torch.pi) ** 0.5))
-                    s1 = s.pow(self.alpha)
+                    # sigma = rearrange(tsteps, "ng -> ng 1") * (2**0.5) / 2
+                    # d = (ngen - ntrain).pow(2).sum(-1) / (sigma.pow(2) * dim)
+                    d = (ngen - ntrain).pow(2).mean(-1)
+                    s1 = (-self.alpha * d).exp()
                     # Direction
                     v1c = torch.nn.functional.normalize(egenc - ngen, dim=-1)
                     v1u = torch.nn.functional.normalize(egenu - ngen, dim=-1)
