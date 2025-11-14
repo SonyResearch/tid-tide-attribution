@@ -15,10 +15,10 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batchsize=32,
-        gamma=3,
+        gamma=6,
         tinterval=[0, 0.5],
         tdown=None,
+        w=1,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -27,10 +27,10 @@ class Attributor(object):
         self.model = model
         self.method_path = method_path
         self.device = device
-        self.batchsize = batchsize
         self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -45,20 +45,6 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
-        # Dataloader with our batch size
-        ds_train = dl_train.dataset
-        # ds_train.set_num_datapoints(1000)
-        dl_train = torch.utils.data.DataLoader(
-            ds_train,
-            batch_size=self.batchsize,
-            shuffle=False,
-            num_workers=8,
-            drop_last=False,
-            persistent_workers=False,
-            pin_memory=True,
-        )
-        dl_train = self.fabric.setup_dataloaders(dl_train)
-
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
@@ -67,7 +53,7 @@ class Attributor(object):
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 c h w")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng, _, c, h, w = egen2.size()  # always discard last step (using egen2)
+        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
         # Select t interval
         tmin, tmax = (self.tinterval * ng).long().tolist()
@@ -98,12 +84,8 @@ class Attributor(object):
         egen2u = rearrange(egen2u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
         del aux_n, aux_y, aux_t
 
-        # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
-        cfg = self.conf.model.sampler.cfg
-
         # Loop generated samples
+        cfg = self.conf.model.sampler.cfg
         ret_idx = []
         for i in range(bg):
             desc = f"Sample {i+1:2d}/{bg:2d}"
@@ -125,7 +107,7 @@ class Attributor(object):
                     (ngen1[i], egen1c[i], egen1u[i], tsteps1),
                     (ngen2[i], egen2c[i], egen2u[i], tsteps2),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen[i])  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrainc = self.model(ntrain, tstep, y=ytrain)
@@ -136,8 +118,7 @@ class Attributor(object):
                         etrainu = rearrange(
                             etrainu, "(ng bt) c h w -> ng bt c h w", bt=bt
                         )
-                        du = (egenu - etrainu).pow(2).sum((-1, -2, -3))
-                        d += (1 - cfg) * du
+                        d += (1 - cfg) * (egenu - etrainu).pow(2).sum((-1, -2, -3))
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")

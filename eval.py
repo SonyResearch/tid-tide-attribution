@@ -31,6 +31,7 @@ METRIC_NAME = {
     "comp": "Composite similarity",
 }
 NUM_MAX_VIZ_IMG = 40
+BOXPLOT_WIDTH_FACTOR = 3
 
 ###############################################################################
 
@@ -39,7 +40,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="comp", required=False)
+parser.add_argument("--metrics", type=str, default="cos,comp", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
@@ -276,7 +277,9 @@ for i in range(overlap.size(0)):
 ###############################################################################
 
 # Print & plot
-fig, axes = plt.subplots(1, len(metnames), figsize=(14 * CM2I, 6 * CM2I), dpi=200)
+fig, axes = plt.subplots(
+    1, len(metnames), figsize=(7 * CM2I * BOXPLOT_WIDTH_FACTOR, 6 * CM2I), dpi=200
+)
 print("=" * 80)
 for i, met in enumerate(metnames):
     namemetric = METRIC_NAME[met] if met in METRIC_NAME else met

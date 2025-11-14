@@ -84,15 +84,15 @@ class ImageMetrics:
             metric = 0
             weight = 0
             for w, n in [
-                (1, "mse"),
-                (1, "cos"),
+                (1.25, "mse"),
+                (1.5, "cos"),
                 (1, "correl"),
-                (2, "lpips"),
-                (2, "clip"),
-                (2, "dino"),
+                (0.3, "lpips"),
+                (0.1, "clip"),
+                (0.1, "dino"),
             ]:
                 if n == "mse":
-                    tmp = torch.exp(-15 * self.calc("mse", x, y))
+                    tmp = torch.exp(-25 * self.calc("mse", x, y))
                 elif n == "cos":
                     tmp = self.calc("cos", x, y).clamp(min=0)
                 elif n == "correl":
