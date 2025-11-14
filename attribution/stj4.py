@@ -16,10 +16,10 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=3,
+        gamma=7,
         tinterval=[0, 0.5],
         tdown=None,
-        w=0.5,
+        w=0.75,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 

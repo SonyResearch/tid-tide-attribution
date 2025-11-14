@@ -17,8 +17,9 @@ class Attributor(object):
         device="cpu",
         batchsize=32,
         gamma=5,
-        tinterval=[0, 0.5],
+        tinterval=[0, 0.45],
         tdown=None,
+        w=0.75,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -31,6 +32,7 @@ class Attributor(object):
         self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -60,7 +62,7 @@ class Attributor(object):
         dl_train = self.fabric.setup_dataloaders(dl_train)
 
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen12 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
@@ -82,8 +84,6 @@ class Attributor(object):
         ng = egen2.size(1)
 
         # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
         cfg = self.conf.model.sampler.cfg
         self.model.eval()
 
@@ -105,11 +105,11 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = []
-                for ngen, egen, tsteps in [
-                    (ngen1[i], egen1[i], tsteps1),
-                    (ngen2[i], egen2[i], tsteps2),
+                for ngen, xgen, egen, tsteps in [
+                    (ngen1[i], xgen12[i], egen1[i], tsteps1),
+                    (ngen2[i], xgen12[i], egen2[i], tsteps2),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)

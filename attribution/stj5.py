@@ -16,8 +16,13 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=3,
+        gamma=5,
+        tinterval=[0, 0.5],
+        tdown=None,
+        w=0.75,
     ):
+        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
+
         self.conf = conf
         self.fabric = fabric
         self.model = model
@@ -25,6 +30,9 @@ class Attributor(object):
         self.device = device
         self.batchsize = batchsize
         self.gamma = gamma
+        self.tinterval = torch.FloatTensor(tinterval)
+        self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -51,61 +59,49 @@ class Attributor(object):
             persistent_workers=False,
             pin_memory=True,
         )
-        dl_aux = torch.utils.data.DataLoader(
-            ds_train,
-            batch_size=1024,
-            shuffle=True,
-            num_workers=8,
-            drop_last=True,
-            persistent_workers=False,
-            pin_memory=True,
-        )
-        dl_train, dl_aux = self.fabric.setup_dataloaders(dl_train, dl_aux)
+        dl_train = self.fabric.setup_dataloaders(dl_train)
 
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
-        # ygen = samp_gen_attrib_y
+        xgen12 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
         egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
         egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 c h w")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg = len(xgen)
-
-        # Study distances
-        dist_min = torch.inf
-        dist_max = 0
-        xpre = None
-        for batch in self.progbar(dl_aux, desc="Distances"):
-            x = rearrange(batch[1], "b c h w -> b (c h w)")
-            if xpre is not None:
-                dist = tops.pairwise_distance_matrix(x, xpre, mode="euc")
-                dist_min = min(dist_min, dist.min())
-                dist_max = max(dist_max, dist.max())
-            xpre = x.clone()
-        print(f"Dmin = {dist_min.item():.2f}, Dmax = {dist_max.item():.2f}")
-        dim = samp_gen_attrib_x[0].numel()
-        radius = tsteps * (dim**0.5)
-        ti = (radius <= dist_max) & (2 * radius >= dist_min)
+        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
 
         # Select t interval
-        t = torch.arange(len(tsteps), device=ti.device)[ti]
+        tmin, tmax = (self.tinterval * ng).long().tolist()
+        tmax += 1 if tmax == tmin else 0
+        t = torch.arange(tmin, tmax, self.tdown)
         ngen1 = ngen1[:, t]
         ngen2 = ngen2[:, t]
         egen1 = egen1[:, t]
         egen2 = egen2[:, t]
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
-        ng = len(tsteps1)
-        print(f"Nsteps = {ng}")
+        ng = egen2.size(1)
 
-        # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
-        cfg = self.conf.model.sampler.cfg
+        # Get expects
         self.model.eval()
+        aux_n = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
+        aux_y = repeat(ygen, "bg d -> (bg ng) d", ng=ng)
+        aux_t = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
+        egen1c = self.model(aux_n, aux_t, y=aux_y)
+        egen1c = rearrange(egen1c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        egen1u = self.model(aux_n, aux_t)
+        egen1u = rearrange(egen1u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        aux_n = rearrange(ngen2, "bg ng 1 c h w -> (bg ng) c h w")
+        aux_t = repeat(tsteps2, "ng -> (bg ng)", bg=bg)
+        egen2c = self.model(aux_n, aux_t, y=aux_y)
+        egen2c = rearrange(egen2c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        egen2u = self.model(aux_n, aux_t)
+        egen2u = rearrange(egen2u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        del aux_n, aux_y, aux_t
 
         # Loop generated samples
+        cfg = self.conf.model.sampler.cfg
         ret_idx = []
         for i in range(bg):
             desc = f"Sample {i+1:2d}/{bg:2d}"
@@ -123,18 +119,23 @@ class Attributor(object):
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = []
-                for ngen, egen, tsteps in [
-                    (ngen1[i], egen1[i], tsteps1),
-                    (ngen2[i], egen2[i], tsteps2),
+                for ngen, xgen, egenc, egenu, tsteps in [
+                    (ngen1[i], xgen12[i], egen1c[i], egen1u[i], tsteps1),
+                    (ngen2[i], xgen12[i], egen2c[i], egen2u[i], tsteps2),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
-                    etrain = cfg * self.model(ntrain, tstep, y=ytrain)
+                    etrainc = self.model(ntrain, tstep, y=ytrain)
+                    etrainc = rearrange(etrainc, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                    d = cfg * (egenc - etrainc).pow(2).sum((-1, -2, -3))
                     if cfg != 1:
-                        etrain += (1 - cfg) * self.model(ntrain, tstep)
-                    etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    d = (egen - etrain).pow(2).sum((-1, -2, -3))
+                        etrainu = self.model(ntrain, tstep)
+                        etrainu = rearrange(
+                            etrainu, "(ng bt) c h w -> ng bt c h w", bt=bt
+                        )
+                        du = (egenu - etrainu).pow(2).sum((-1, -2, -3))
+                        d += (1 - cfg) * du
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")

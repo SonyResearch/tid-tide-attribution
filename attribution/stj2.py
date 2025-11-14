@@ -16,9 +16,10 @@ class Attributor(object):
         method_path,
         device="cpu",
         batchsize=32,
-        gamma=3,
+        gamma=5,
         tinterval=[0, 0.5],
         tdown=None,
+        w=0.75,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -31,6 +32,7 @@ class Attributor(object):
         self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -102,22 +104,22 @@ class Attributor(object):
                 xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
-                dist = 0
+                dist = []
                 for ngen, xgen, egen, tsteps in [
                     (ngen1[i], xgen12[i], egen1[i], tsteps1),
                     (ngen2[i], xgen12[i], egen2[i], tsteps2),
                 ]:
-                    ntrain = ngen - xgen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrain = cfg * self.model(ntrain, tstep, y=ytrain)
                     if cfg != 1:
                         etrain += (1 - cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    ntrain = rearrange(ntrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    tstep = rearrange(tsteps, "ng -> ng 1 1 1 1")
-                    dist += (ngen - egen) / tstep - (ntrain - etrain) / tstep
-                dist = dist.pow(2).sum((-1, -2, -3))
+                    d = (egen - etrain).pow(2).sum((-1, -2, -3))
+                    # Append ng
+                    dist.append(d)
+                dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
                 # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
