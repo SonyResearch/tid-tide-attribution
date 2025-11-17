@@ -1,5 +1,4 @@
 import sys, os, argparse
-import time
 
 EXECUTE_CALLS = True
 NEED_TRAK_ENV = ("dtrak", "das")
