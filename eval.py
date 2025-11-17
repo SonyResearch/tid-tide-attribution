@@ -30,8 +30,8 @@ METRIC_NAME = {
     "correl": "Correlation",
     "comp": "Composite similarity",
 }
-NUM_MAX_VIZ_IMG = 40
-BOXPLOT_WIDTH_FACTOR = 3
+NUM_MAX_VIZ_IMG = 30
+BOXPLOT_WIDTH_FACTOR = 2
 
 ###############################################################################
 
@@ -277,10 +277,10 @@ for i in range(overlap.size(0)):
 ###############################################################################
 
 # Print & plot
+print("=" * 80)
 fig, axes = plt.subplots(
     1, len(metnames), figsize=(7 * CM2I * BOXPLOT_WIDTH_FACTOR, 6 * CM2I), dpi=200
 )
-print("=" * 80)
 for i, met in enumerate(metnames):
     namemetric = METRIC_NAME[met] if met in METRIC_NAME else met
     if len(metnames) > 1:
@@ -333,7 +333,7 @@ for i, met in enumerate(metnames):
                 hi - lo,
                 fill=True,
                 color="lightgreen" if method == "ref" else "lightcoral",
-                alpha=0.15,
+                alpha=0.1,
                 linewidth=0,
             )
             ax.add_patch(rect)
@@ -355,6 +355,6 @@ for i, met in enumerate(metnames):
     ax.tick_params(axis="x", labelsize=6)
     ax.tick_params(axis="y", labelsize=5)
     ax.set_ylabel(namemetric, fontsize=8)
-print("=" * 80)
 plt.tight_layout()
 plt.savefig(fn_base + "_boxplot" + fn_ext)
+print("=" * 80)
