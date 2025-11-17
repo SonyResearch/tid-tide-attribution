@@ -389,7 +389,7 @@ class AugmentPipe:
     def __call__(self, images):
         N, C, H, W = images.shape
         device = images.device
-        labels = [torch.zeros([images.shape[0], 0], device=device)]
+        labels = []
 
         # ---------------
         # Pixel blitting.
@@ -689,7 +689,7 @@ class AugmentPipe:
 
 class Augmentations:
 
-    def __init__(self, conf):
+    def __init__(self, conf, eps_aug=1e-6):
         self.prob = conf.prob
         aux = conf.types
         self.aug = AugmentPipe(
@@ -708,8 +708,12 @@ class Augmentations:
             hue=aux.hue,
             saturation=aux.saturation,
         )
+        self.skip_xflip = aux.xflip >= 1000
+        self.eps_aug = eps_aug
 
-    def __call__(self, x, thres=1e-6):
+    def __call__(self, x):
         x, a = self.aug(x)
-        a = (a.abs().sum(1) > thres).long()
+        if self.skip_xflip:
+            a[:, 0] *= 0
+        a = (a.abs().sum(1) > self.eps_aug).long()
         return x, a
