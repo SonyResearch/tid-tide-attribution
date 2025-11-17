@@ -19,12 +19,13 @@ class Attributor(object):
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
-        pc_cov=1,
+        pc_cov=0.2,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
         self.conf = conf
         self.fabric = fabric
+        self.fabric.seed_everything(45, workers=True)
         self.model = model
         self.method_path = method_path
         self.device = device
