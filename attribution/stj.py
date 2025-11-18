@@ -15,22 +15,24 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batchsize=32,
         gamma=3,
         tinterval=[0, 0.5],
         tdown=None,
+        w=1,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
         self.conf = conf
+        self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
         self.model = model
+        self.model.eval()
         self.method_path = method_path
         self.device = device
-        self.batchsize = batchsize
         self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
+        self.w = w
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -45,22 +47,8 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
-        # Dataloader with our batch size
-        ds_train = dl_train.dataset
-        # ds_train.set_num_datapoints(1000)
-        dl_train = torch.utils.data.DataLoader(
-            ds_train,
-            batch_size=self.batchsize,
-            shuffle=False,
-            num_workers=8,
-            drop_last=False,
-            persistent_workers=False,
-            pin_memory=True,
-        )
-        dl_train = self.fabric.setup_dataloaders(dl_train)
-
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen12 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         # ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
@@ -81,12 +69,6 @@ class Attributor(object):
         tsteps2 = tsteps[t + 1]
         ng = egen2.size(1)
 
-        # Prepare for looping
-        ngen1 -= xgen
-        ngen2 -= xgen
-        cfg = self.conf.model.sampler.cfg
-        self.model.eval()
-
         # Loop generated samples
         ret_idx = []
         for i in range(bg):
@@ -96,25 +78,22 @@ class Attributor(object):
             all_dist = []
             for batch in self.progbar(dl_train, desc=desc):
                 # Prepare
-                if len(batch) >= 3:
-                    idx, xtrain, ytrain = batch[:3]
-                else:
-                    raise NotImplementedError
+                idx, xtrain, ytrain = batch[:3]
                 bt = len(idx)
                 xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = []
-                for ngen, egen, tsteps in [
-                    (ngen1[i], egen1[i], tsteps1),
-                    (ngen2[i], egen2[i], tsteps2),
+                for ngen, egen, xgen, tsteps in [
+                    (ngen1[i], egen1[i], xgen12[i], tsteps1),
+                    (ngen2[i], egen2[i], xgen12[i], tsteps2),
                 ]:
-                    ntrain = ngen + xtrain  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
-                    etrain = cfg * self.model(ntrain, tstep, y=ytrain)
-                    if cfg != 1:
-                        etrain += (1 - cfg) * self.model(ntrain, tstep)
+                    etrain = self.cfg * self.model(ntrain, tstep, y=ytrain)
+                    if self.cfg != 1:
+                        etrain += (1 - self.cfg) * self.model(ntrain, tstep)
                     etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
                     d = (egen - etrain).pow(2).sum((-1, -2, -3))
                     # Append ng

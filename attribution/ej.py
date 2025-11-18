@@ -15,16 +15,20 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        gamma=3,
+        gamma=6,
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
+        seed=45,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
         self.conf = conf
+        self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
+        self.fabric.seed_everything(seed)
         self.model = model
+        self.model.eval()
         self.method_path = method_path
         self.device = device
         self.gamma = gamma
@@ -46,7 +50,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         # Get items we need
-        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen0 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
         ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
@@ -68,9 +72,9 @@ class Attributor(object):
         ng = egen2.size(1)
 
         # Get expects
-        self.model.eval()
-        aux_n = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
+        print("Compute cond/uncond predictions...")
         aux_y = repeat(ygen, "bg d -> (bg ng) d", ng=ng)
+        aux_n = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
         aux_t = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
         egen1c = self.model(aux_n, aux_t, y=aux_y)
         egen1c = rearrange(egen1c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
@@ -82,10 +86,45 @@ class Attributor(object):
         egen2c = rearrange(egen2c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
         egen2u = self.model(aux_n, aux_t)
         egen2u = rearrange(egen2u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
-        del aux_n, aux_y, aux_t
+        del aux_y, aux_n, aux_t
+
+        # Cov
+        print("Compute variance...")
+        tsteps = torch.cat([tsteps1, tsteps2[-1:]], dim=0)
+        tsteps = rearrange(tsteps, "ng1 -> ng1 1 1 1 1")
+        resvarc = 0
+        resvaru = 0
+        count = 0
+        for batch in self.progbar(dl_train):
+            # prepare
+            _, xtrain, ytrain = batch[:3]
+            bt = len(xtrain)
+            xtrain = repeat(xtrain, "bt c h w -> ng1 bt c h w", ng1=ng + 1)
+            ytrain = repeat(ytrain, "bt d -> (ng1 bt) d", ng1=ng + 1)
+            tsteps_ = repeat(tsteps, "ng1 1 1 1 1 -> (ng1 bt)", bt=bt)
+            # cond
+            noised = xtrain + tsteps * torch.randn_like(xtrain)
+            noised = rearrange(noised, "ng1 bt c h w -> (ng1 bt) c h w")
+            expc = self.model(noised, tsteps_, y=ytrain)
+            expc = rearrange(expc, "(ng1 bt) c h w -> ng1 bt c h w", bt=bt)
+            resvarc += (expc - xtrain).pow(2).sum(1, keepdim=True)
+            # uncond
+            noised = xtrain + tsteps * torch.randn_like(xtrain)
+            noised = rearrange(noised, "ng1 bt c h w -> (ng1 bt) c h w")
+            expu = self.model(noised, tsteps_)
+            expu = rearrange(expu, "(ng1 bt) c h w -> ng1 bt c h w", bt=bt)
+            resvaru += (expu - xtrain).pow(2).sum(1, keepdim=True)
+            # count
+            count += xtrain.size(1)
+        resvarc /= count - 1
+        resvaru /= count - 1
+        rvar1c, rvar1u = resvarc[:-1], resvaru[:-1]
+        rvar2c, rvar2u = resvarc[1:], resvaru[1:]
+        del resvarc, resvaru
+        print(resvarc)
 
         # Loop generated samples
-        cfg = self.conf.model.sampler.cfg
+        print("Loop...")
         ret_idx = []
         for i in range(bg):
             desc = f"Sample {i+1:2d}/{bg:2d}"
@@ -93,32 +132,32 @@ class Attributor(object):
             all_idx = []
             all_dist = []
             for batch in self.progbar(dl_train, desc=desc):
-                # Prepare
-                if len(batch) >= 3:
-                    idx, xtrain, ytrain = batch[:3]
-                else:
-                    raise NotImplementedError
+                idx, xtrain, ytrain = batch[:3]
                 bt = len(idx)
                 xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
                 ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 # Get predictions
                 dist = []
-                for ngen, egenc, egenu, tsteps in [
-                    (ngen1[i], egen1c[i], egen1u[i], tsteps1),
-                    (ngen2[i], egen2c[i], egen2u[i], tsteps2),
+                for ngen, egenc, egenu, xgen, tsteps, varc, varu in [
+                    (ngen1[i], egen1c[i], egen1u[i], xgen0[i], tsteps1, rvar1c, rvar1u),
+                    (ngen2[i], egen2c[i], egen2u[i], xgen0[i], tsteps2, rvar2c, rvar2u),
                 ]:
-                    ntrain = ngen + self.w * (xtrain - xgen[i])  # ng,bt,c,h,w
+                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
                     ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrainc = self.model(ntrain, tstep, y=ytrain)
                     etrainc = rearrange(etrainc, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    d = cfg * (egenc - etrainc).pow(2).sum((-1, -2, -3))
-                    if cfg != 1:
+                    d = self.cfg * ((egenc - etrainc).pow(2) / (varc + 1e-4)).mean(
+                        (-1, -2, -3)
+                    )
+                    if self.cfg != 1:
                         etrainu = self.model(ntrain, tstep)
                         etrainu = rearrange(
                             etrainu, "(ng bt) c h w -> ng bt c h w", bt=bt
                         )
-                        d += (1 - cfg) * (egenu - etrainu).pow(2).sum((-1, -2, -3))
+                        d += (1 - self.cfg) * (
+                            (egenu - etrainu).pow(2) / (varu + 1e-4)
+                        ).mean((-1, -2, -3))
                     # Append ng
                     dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
@@ -128,8 +167,7 @@ class Attributor(object):
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Kernel and average
-            gamma = self.gamma / (all_dist.median(-1, keepdim=True).values + 1e-4)
-            all_sim = (-gamma * all_dist).exp()
+            all_sim = (-self.gamma * all_dist).exp()
             all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
