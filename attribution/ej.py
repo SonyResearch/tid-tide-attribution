@@ -121,7 +121,6 @@ class Attributor(object):
         rvar1c, rvar1u = resvarc[:-1], resvaru[:-1]
         rvar2c, rvar2u = resvarc[1:], resvaru[1:]
         del resvarc, resvaru
-        print(resvarc)
 
         # Loop generated samples
         print("Loop...")
