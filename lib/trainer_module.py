@@ -71,6 +71,7 @@ class Trainer(object):
             cost_best = torch.inf if self.conf.monitor.mode == "min" else -torch.inf
             if self.conf.optim.sched.startswith("plateau"):
                 self.sched.step(cost_best)
+        epoch_best = start_epoch
         lr = self.sched.get_last_lr()[0]
 
         # Epoch loop
@@ -120,6 +121,7 @@ class Trainer(object):
             ):
                 is_best = True
                 cost_best = cost_current
+                epoch_best = epoch
                 report += "  *"
 
             # Checkpointing
@@ -129,7 +131,13 @@ class Trainer(object):
             # Done
             self.fabric.print(report)
             if self.conf.optim.min_lr is not None and lr < self.conf.optim.min_lr:
-                return "Minimum lr reached."
+                return "Minimum lr reached.", cost_best
+            if (
+                "num_epochs_no_improv" in self.conf
+                and self.conf.num_epochs_no_improv is not None
+                and epoch - epoch_best >= self.conf.num_epochs_no_improv
+            ):
+                return "No improvement.", cost_best
 
         return None, cost_best
 
