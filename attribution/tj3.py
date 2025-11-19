@@ -18,6 +18,7 @@ class Attributor(object):
         tinterval=[0.33, 0.66],
         tdown=None,
         w=1,
+        pc_var=0.15,
         seed=45,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -33,6 +34,7 @@ class Attributor(object):
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
+        self.pc_var = pc_var
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -93,13 +95,13 @@ class Attributor(object):
         for batch in self.progbar(dl_train, desc="Variance"):
             # prepare
             _, xtrain, ytrain = batch[:3]
-            bt = max(1, int(0.15 * len(xtrain)))
+            bt = max(1, int(self.pc_var * len(xtrain)))
             ri1 = torch.randperm(len(xtrain))[:bt]
             ri2 = torch.randperm(len(xtrain))[:bt]
             noise = torch.randn_like(xtrain[:bt])
             noise = repeat(noise, "bt c h w -> (ng bt) c h w", ng=ng)
             noise *= repeat(tsteps1, "ng -> (ng bt) 1 1 1", bt=bt)
-            pred = 0
+            diff = 0
             for ri, sig in [(ri1, 1), (ri2, -1)]:
                 xtra = xtrain[ri]
                 ytra = ytrain[ri]
@@ -108,11 +110,11 @@ class Attributor(object):
                 tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
                 tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
                 # denoise
-                pred += sig * heun_iter(xtra + noise, tstep1, tstep2, ytra)
-            pred = rearrange(pred, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                diff += sig * heun_iter(xtra + noise, tstep1, tstep2, ytra)
+            diff = rearrange(diff, "(ng bt) c h w -> ng bt c h w", bt=bt)
             # residual & count
-            resvar += pred.pow(2).sum(1, keepdim=True)
-            count += pred.size(1)
+            resvar += diff.pow(2).sum(1, keepdim=True)
+            count += diff.size(1)
             # if count > 1000:
             #     break
         resvar /= count - 1
