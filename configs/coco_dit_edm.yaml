@@ -75,7 +75,7 @@ model:
 training:
   ema: 0.999              # set to null for no EMA
   batch_size: 128         # per GPU
-  num_epochs: 200
+  num_epochs: 180
   num_updates_train: 1000
   num_updates_valid: null
   optim:
