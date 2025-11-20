@@ -15,11 +15,12 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0.33, 0.66],
+        tinterval=[0.1, 0.9],
         tdown=None,
         w=1,
         pc_var=0.15,
         seed=45,
+        eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
@@ -35,6 +36,7 @@ class Attributor(object):
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
         self.pc_var = pc_var
+        self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -78,7 +80,8 @@ class Attributor(object):
             if self.cfg != 1:
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             d2 = (noised2 - pred2) / tstep2_
-            pred = noised1 + (tstep2_ - tstep1_) * (d1 + d2) / 2
+            # pred = noised1 + (tstep2_ - tstep1_) * (d1 + d2) / 2
+            pred = (tstep2_ - tstep1_) * (d1 + d2) / 2
             return pred
 
         # pgen
@@ -101,6 +104,7 @@ class Attributor(object):
             noise = torch.randn_like(xtrain[:bt])
             noise = repeat(noise, "bt c h w -> (ng bt) c h w", ng=ng)
             noise *= repeat(tsteps1, "ng -> (ng bt) 1 1 1", bt=bt)
+            # denoise
             diff = 0
             for ri, sig in [(ri1, 1), (ri2, -1)]:
                 xtra = xtrain[ri]
@@ -109,13 +113,12 @@ class Attributor(object):
                 ytra = repeat(ytra, "bt d -> (ng bt) d", ng=ng)
                 tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
                 tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-                # denoise
                 diff += sig * heun_iter(xtra + noise, tstep1, tstep2, ytra)
             diff = rearrange(diff, "(ng bt) c h w -> ng bt c h w", bt=bt)
             # residual & count
             resvar += diff.pow(2).sum(1, keepdim=True)
             count += diff.size(1)
-            # if count > 1000:
+            # if count > 500:
             #     break
         resvar /= count - 1
 
@@ -140,9 +143,12 @@ class Attributor(object):
                 ptra = heun_iter(ntra, tstep1, tstep2, ytra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Difference
-                dist = (pgen[i] - ptra).pow(2) / (resvar + 1e-4)
+                dist = (pgen[i] - ptra).pow(2) / (resvar + self.eps)
                 dist = dist.mean((-1, -2, -3))
-                dist = dist.mean(0)
+                # print()
+                # print(dist[:, 10:19])
+                # input()
+                dist = dist.amin(0)
                 # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
