@@ -15,7 +15,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        gamma=3,
+        gamma=5,
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
@@ -109,15 +109,15 @@ class Attributor(object):
                     tstep = repeat(tsteps, "ng -> (ng bt)", bt=bt)
                     etrainc = self.model(ntrain, tstep, y=ytrain)
                     etrainc = rearrange(etrainc, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    d = (egenc - etrainc).pow(2).sum((-1, -2, -3))
-                    dist.append(d)
+                    d = self.cfg * (egenc - etrainc).pow(2).sum((-1, -2, -3))
                     if self.cfg != 1:
                         etrainu = self.model(ntrain, tstep)
                         etrainu = rearrange(
                             etrainu, "(ng bt) c h w -> ng bt c h w", bt=bt
                         )
-                        d = (egenu - etrainu).pow(2).sum((-1, -2, -3))
-                        dist.append(d)
+                        d += (1 - self.cfg) * (egenu - etrainu).pow(2).sum((-1, -2, -3))
+                    # Append ng
+                    dist.append(d)
                 dist = rearrange(torch.stack(dist, dim=0), "k ng bt -> (ng k) bt")
                 # Append bt
                 all_idx.append(idx)
