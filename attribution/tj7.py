@@ -3,8 +3,7 @@ import torch
 from einops import rearrange, repeat
 
 from utils import print_utils
-
-# from lib import tensor_ops as tops
+from lib import tensor_ops as tops
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
@@ -18,7 +17,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.4],
+        tinterval=[0.1, 0.2],
         tdown=None,
         w=1,
         eps=1e-9,
@@ -66,12 +65,6 @@ class Attributor(object):
         tsteps2 = tsteps[t + 1]
         ng = len(t)
 
-        # Helper function
-        def cosine_similarity(x, y, dim=-1):
-            x = torch.nn.functional.normalize(x, dim=dim)
-            y = torch.nn.functional.normalize(y, dim=dim)
-            return (x * y).sum(dim=dim)
-
         # Heun step
         def heun_pred(noised1, tstep1, tstep2, cond):
             # Prepare
@@ -90,7 +83,7 @@ class Attributor(object):
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
             # return tdelta_ * (-A * pred1 - B * pred2)
-            return -A * pred1 - B * pred2
+            return A * pred1 + B * pred2
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -102,40 +95,34 @@ class Attributor(object):
 
         # Loop generated samples
         print("Loop...")
-        ret_idx = []
         for i in range(bg):
-            desc = f"Sample {i+1:2d}/{bg:2d}"
             # Loop training data
-            all_idx = []
-            all_sim = []
-            for batch in self.progbar(dl_train, desc=desc):
+            dmax = -1
+            xmax = None
+            for batch in self.progbar(dl_train, desc="Loop 1"):
                 idx, xtrain, ytrain = batch[:3]
-                bt = len(idx)
                 xtra = rearrange(xtrain, "bt c h w -> 1 bt c h w")
-                ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
-                tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
-                tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-                # Get predictions
-                ntra = ngen1[i] + self.w * (xtra - xgen[i])
-                ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
-                ptra = heun_pred(ntra, tstep1, tstep2, ytra)
-                ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                # Similarity
-                sim = cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
-                # print()
-                # print(sim[:, 10:20])
-                # input()
-                sim = sim.mean(0)
+                dist = (pgen[i] - xtra).pow(2).sum((-1, -2, -3))  # ng,bt
+                dist = dist.mean(0)  # bt
+                d, k = dist.max(0)
+                if d > dmax:
+                    dmax = d
+                    xmax = xtrain[k]
+            xmax = rearrange(xmax, "c h w -> 1 c h w")
+            # Loop again
+            all_idx = []
+            all_dist = []
+            for batch in self.progbar(dl_train, desc="Loop 2"):
+                idx, xtrain, ytrain = batch[:3]
+                dist = (xmax - xtrain).pow(2).sum((-1, -2, -3))
                 # Append bt
                 all_idx.append(idx)
-                all_sim.append(sim)
-                # break
+                all_dist.append(dist)
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt
+            all_dist = torch.cat(all_dist, dim=0)  # bt
             # Collect indices
-            isort = all_sim.argsort(descending=True)
-            if len(isort) > top_k_attrib:
-                isort = isort[:top_k_attrib]
-            ret_idx.append(all_idx[isort].cpu())
-        ret_idx = torch.stack(ret_idx, dim=0)
+            isort = all_dist.argsort(descending=False)
+            ret_idx = all_idx[isort].cpu()
+            break
+        ret_idx = ret_idx[: top_k_attrib * len(xgen)].view(len(xgen), top_k_attrib)
         return ret_idx

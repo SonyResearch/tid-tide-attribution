@@ -3,10 +3,9 @@ import torch
 from einops import rearrange, repeat
 
 from utils import print_utils
+from lib import tensor_ops as tops
 
-# from lib import tensor_ops as tops
-
-torch.set_printoptions(precision=3, edgeitems=4, linewidth=120)
+torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 
 class Attributor(object):
@@ -18,12 +17,9 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        gamma=4,
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
-        pc_var=0.15,
-        seed=45,
         eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -31,16 +27,13 @@ class Attributor(object):
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
-        self.fabric.seed_everything(seed)
         self.model = model
         self.model.eval()
         self.method_path = method_path
         self.device = device
-        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
-        self.pc_var = pc_var
         self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -90,7 +83,7 @@ class Attributor(object):
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
             # return tdelta_ * (-A * pred1 - B * pred2)
-            return -A * pred1 - B * pred2
+            return A * pred1 + B * pred2
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -100,34 +93,6 @@ class Attributor(object):
         pgen = heun_pred(ngen, tstep1, tstep2, ygen)
         pgen = rearrange(pgen, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
 
-        # # Bootstrap typical variance
-        # resvar = 0
-        # count = 0
-        # for batch in self.progbar(dl_train, desc="Variance"):
-        #     # prepare
-        #     _, xtrain, ytrain = batch[:3]
-        #     bt = max(1, int(self.pc_var * len(xtrain)))
-        #     ri1 = torch.randperm(len(xtrain))[:bt]
-        #     ri2 = torch.randperm(len(xtrain))[:bt]
-        #     noise = torch.randn_like(xtrain[:bt])
-        #     noise = repeat(noise, "bt c h w -> (ng bt) c h w", ng=ng)
-        #     noise *= repeat(tsteps1, "ng -> (ng bt) 1 1 1", bt=bt)
-        #     tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
-        #     tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-        #     # denoise
-        #     diff = 0
-        #     for ri, sig in [(ri1, 1), (ri2, -1)]:
-        #         xtra = repeat(xtrain[ri], "bt c h w -> (ng bt) c h w", ng=ng)
-        #         ytra = repeat(ytrain[ri], "bt d -> (ng bt) d", ng=ng)
-        #         diff += sig * heun_pred(xtra + noise, tstep1, tstep2, ytra)
-        #     diff = rearrange(diff, "(ng bt) c h w -> ng bt c h w", bt=bt)
-        #     # residual & count
-        #     resvar += diff.pow(2).sum(1, keepdim=True)
-        #     count += diff.size(1)
-        #     if count > 500:
-        #         break
-        # resvar /= count - 1
-
         # Loop generated samples
         print("Loop...")
         ret_idx = []
@@ -135,7 +100,7 @@ class Attributor(object):
             desc = f"Sample {i+1:2d}/{bg:2d}"
             # Loop training data
             all_idx = []
-            all_dist = []
+            all_sim = []
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtrain, ytrain = batch[:3]
                 bt = len(idx)
@@ -148,24 +113,18 @@ class Attributor(object):
                 ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
                 ptra = heun_pred(ntra, tstep1, tstep2, ytra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                # Difference
-                # dist = (pgen[i] - ptra).pow(2) / (resvar + self.eps)
-                # dist = dist.mean((-1, -2, -3))
-                # dist = dist.mean(0)
-                dist = (pgen[i] - ptra).pow(2).sum((-1, -2, -3))
+                # Similarity
+                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
                 # print()
-                # print(dist[:, 10:20])
+                # print(sim[:, 10:20])
                 # input()
+                sim = sim.mean(0)
                 # Append bt
                 all_idx.append(idx)
-                all_dist.append(dist)
+                all_sim.append(sim)
                 # break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
-            # Kernel and average
-            all_dist /= all_dist.median(-1, keepdim=True).values + self.eps
-            all_sim = (-self.gamma * all_dist).exp()
-            all_sim = all_sim.mean(0)
+            all_sim = torch.cat(all_sim, dim=0)  # bt
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:

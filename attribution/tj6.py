@@ -3,8 +3,7 @@ import torch
 from einops import rearrange, repeat
 
 from utils import print_utils
-
-# from lib import tensor_ops as tops
+from lib import tensor_ops as tops
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
@@ -18,7 +17,8 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.6],
+        gamma=1,
+        tinterval=[0, 0.5],
         tdown=None,
         w=1,
         eps=1e-9,
@@ -32,6 +32,7 @@ class Attributor(object):
         self.model.eval()
         self.method_path = method_path
         self.device = device
+        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
@@ -66,12 +67,6 @@ class Attributor(object):
         tsteps2 = tsteps[t + 1]
         ng = len(t)
 
-        # Helper function
-        def cosine_similarity(x, y, dim=-1):
-            x = torch.nn.functional.normalize(x, dim=dim)
-            y = torch.nn.functional.normalize(y, dim=dim)
-            return (x * y).sum(dim=dim)
-
         # Heun step
         def heun_pred(noised1, tstep1, tstep2, cond):
             # Prepare
@@ -89,8 +84,7 @@ class Attributor(object):
             if self.cfg != 1:
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
-            # return tdelta_ * (-A * pred1 - B * pred2)
-            return -A * pred1 - B * pred2
+            return A * pred1 + B * pred2
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -121,11 +115,11 @@ class Attributor(object):
                 ptra = heun_pred(ntra, tstep1, tstep2, ytra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Similarity
-                sim = cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
-                # print()
-                # print(sim[:, 10:20])
-                # input()
-                sim = sim.mean(0)
+                # sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                div = (pgen[i] - ptra).pow(2).sum((-1, -2, -3)) / (
+                    ptra.pow(2).sum((-1, -2, -3)) + self.eps
+                )
+                sim = (-self.gamma * div).exp().mean(0)
                 # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)

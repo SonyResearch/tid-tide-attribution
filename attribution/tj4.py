@@ -3,8 +3,7 @@ import torch
 from einops import rearrange, repeat
 
 from utils import print_utils
-
-# from lib import tensor_ops as tops
+from lib import tensor_ops as tops
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
@@ -54,7 +53,6 @@ class Attributor(object):
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
-        ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
         bg, ng = ngen1.size()[:2]
 
@@ -63,19 +61,12 @@ class Attributor(object):
         tmax += 1 if tmax == tmin else 0
         t = torch.arange(tmin, tmax, self.tdown)
         ngen1 = ngen1[:, t]
-        ngen2 = ngen2[:, t]
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         ng = len(t)
 
-        # Helper function
-        def cosine_similarity(x, y, dim=-1):
-            x = torch.nn.functional.normalize(x, dim=dim)
-            y = torch.nn.functional.normalize(y, dim=dim)
-            return (x * y).sum(dim=dim)
-
         # Heun step
-        def heun_pred(noised1, tstep1, noised2, tstep2, cond):
+        def heun_pred(noised1, tstep1, tstep2, cond):
             # Prepare
             tstep1_ = rearrange(tstep1, "k -> k 1 1 1")
             tstep2_ = rearrange(tstep2, "k -> k 1 1 1")
@@ -86,21 +77,27 @@ class Attributor(object):
             pred1 = self.cfg * self.model(noised1, tstep1, y=cond)
             if self.cfg != 1:
                 pred1 += (1 - self.cfg) * self.model(noised1, tstep1)
+            noised2 = noised1 + tdelta_ * (noised1 - pred1) / tstep1_
             pred2 = self.cfg * self.model(noised2, tstep2, y=cond)
             if self.cfg != 1:
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
-            # return tdelta_ * (-A * pred1 - B * pred2)
-            return -A * pred1 - B * pred2
+            return A * pred1 + B * pred2
 
-        # pgen
-        ngen1_ = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
-        ngen2_ = rearrange(ngen2, "bg ng 1 c h w -> (bg ng) c h w")
-        ygen = repeat(ygen, "bg d -> (bg ng) d", ng=ng)
-        tstep1 = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
-        tstep2 = repeat(tsteps2, "ng -> (bg ng)", bg=bg)
-        pgen = heun_pred(ngen1_, tstep1, ngen2_, tstep2, ygen)
-        pgen = rearrange(pgen, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        # Preds
+        tstep = rearrange(tsteps1, "ng -> ng 1 1 1 1")
+        noises = []
+        k = 5
+        for _ in range(k):
+            noises.append(tstep * torch.randn_like(ngen1[0]))
+        noises = torch.stack(noises, dim=0)  # k,ng,1,c,h,w
+        ngen = rearrange(noises, "k ng 1 c h w -> 1 ng k c h w") + xgen  # bg,ng,k,c,h,w
+        ngen = rearrange(ngen, "bg ng k c h w -> (bg ng k) c h w")
+        ygen = repeat(ygen, "bg d -> (bg ng k) d", ng=ng, k=k)
+        tstep1 = repeat(tsteps1, "ng -> (bg ng k)", bg=bg, k=k)
+        tstep2 = repeat(tsteps2, "ng -> (bg ng k)", bg=bg, k=k)
+        pgen = heun_pred(ngen, tstep1, tstep2, ygen)
+        pgen = rearrange(pgen, "(bg ng k) c h w -> bg k ng 1 c h w", bg=bg, k=k)
 
         # Loop generated samples
         print("Loop...")
@@ -117,15 +114,16 @@ class Attributor(object):
                 ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
                 tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-                # Get predictions
-                ntra1 = ngen1[i] + self.w * (xtra - xgen[i])
-                ntra2 = ngen2[i] + self.w * (xtra - xgen[i])
-                ntra1 = rearrange(ntra1, "ng bt c h w -> (ng bt) c h w")
-                ntra2 = rearrange(ntra2, "ng bt c h w -> (ng bt) c h w")
-                ptra = heun_pred(ntra1, tstep1, ntra2, tstep2, ytra)
-                ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                # Similarity
-                sim = cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                # Loop noise
+                sim = 0
+                for j in range(len(noises)):
+                    # Get predictions
+                    ntra = noises[j] + xtra
+                    ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
+                    ptra = heun_pred(ntra, tstep1, tstep2, ytra)
+                    ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                    # Similarity
+                    sim += tops.cosine_similarity(pgen[i, j], ptra, dim=(-1, -2, -3))
                 # print()
                 # print(sim[:, 10:20])
                 # input()
