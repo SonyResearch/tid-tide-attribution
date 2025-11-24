@@ -50,7 +50,7 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=8,  # 8 for COCO
+        batch_size=8,
         num_workers=8,
         proj_dim=32768,  # faster when using 4096 dims for COCO
     ):
@@ -71,14 +71,15 @@ class Attributor(object):
         elif conf.data.name == "celeba":
             self.loss_time_samples = 100
             self.lamb = 5000
-            self.batch_size = 16
         elif conf.data.name == "coco":
-            self.loss_time_samples = 100
+            self.loss_time_samples = 50
             self.lamb = 5000
-            self.batch_size = 8
+        elif conf.data.name == "wikiart":
+            self.loss_time_samples = 50
+            self.lamb = 5000
         else:
-            self.loss_time_samples = 10
-            self.lamb = 100
+            self.loss_time_samples = 50
+            self.lamb = 5000
 
     def run(
         self,
