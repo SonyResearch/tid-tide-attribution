@@ -50,7 +50,7 @@ class Attributor(object):
         model,
         method_path,
         device="cuda",
-        batch_size=16,  # 8 for COCO
+        batch_size=8,  # 8 for COCO
         num_workers=8,
         proj_dim=32768,  # faster when using 4096 dims for COCO
     ):
