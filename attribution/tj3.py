@@ -18,7 +18,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tau=0.5,
+        tau=2,
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
