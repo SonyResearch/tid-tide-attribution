@@ -113,3 +113,12 @@ def pairwise_distance_matrix(x, y, mode="fro", p=2, eps=1e-6):
 
 
 ###################################################################################################
+
+
+def cosine_similarity(x, y, dim=-1, keepdim=False):
+    x = torch.nn.functional.normalize(x, dim=dim)
+    y = torch.nn.functional.normalize(y, dim=dim)
+    return (x * y).sum(dim=dim, keepdim=keepdim)
+
+
+###################################################################################################
