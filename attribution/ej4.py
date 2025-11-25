@@ -5,6 +5,8 @@ from einops import rearrange, repeat
 from utils import print_utils
 from lib import tensor_ops as tops
 
+torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
+
 
 class Attributor(object):
 
@@ -15,26 +17,24 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        gamma=6,
         tinterval=[0, 0.5],
         tdown=None,
         w=1,
-        seed=45,
+        eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
 
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
-        self.fabric.seed_everything(seed)
         self.model = model
         self.model.eval()
         self.method_path = method_path
         self.device = device
-        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
+        self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -50,77 +50,49 @@ class Attributor(object):
         top_k_attrib,
     ):
         # Get items we need
-        xgen0 = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
+        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
-        ngen2 = rearrange(extra["noised2"], "bg ng c h w -> bg ng 1 c h w")
-        egen1 = rearrange(extra["expect1"], "bg ng c h w -> bg ng 1 c h w")
-        egen2 = rearrange(extra["expect2"], "bg ng c h w -> bg ng 1 c h w")
         tsteps = extra["t_steps"][0, :-1]  # bg,ng+1 -> ng
-        bg, ng = egen2.size()[:2]  # always discard last step (using egen2)
+        bg, ng = ngen1.size()[:2]
 
         # Select t interval
-        tmin, tmax = (self.tinterval * ng).long().tolist()
+        tmin, tmax = (self.tinterval * (ng - 1)).long().tolist()
         tmax += 1 if tmax == tmin else 0
         t = torch.arange(tmin, tmax, self.tdown)
         ngen1 = ngen1[:, t]
-        ngen2 = ngen2[:, t]
-        egen1 = egen1[:, t]
-        egen2 = egen2[:, t]
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
-        ng = egen2.size(1)
+        ng = len(t)
 
-        # Get expects
-        print("Compute cond/uncond predictions...")
-        aux_y = repeat(ygen, "bg d -> (bg ng) d", ng=ng)
-        aux_n = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
-        aux_t = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
-        egen1c = self.model(aux_n, aux_t, y=aux_y)
-        egen1c = rearrange(egen1c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
-        egen1u = self.model(aux_n, aux_t)
-        egen1u = rearrange(egen1u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
-        aux_n = rearrange(ngen2, "bg ng 1 c h w -> (bg ng) c h w")
-        aux_t = repeat(tsteps2, "ng -> (bg ng)", bg=bg)
-        egen2c = self.model(aux_n, aux_t, y=aux_y)
-        egen2c = rearrange(egen2c, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
-        egen2u = self.model(aux_n, aux_t)
-        egen2u = rearrange(egen2u, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
-        del aux_y, aux_n, aux_t
+        # Heun step
+        def heun_pred(noised1, tstep1, tstep2, cond):
+            # Prepare
+            tstep1_ = rearrange(tstep1, "k -> k 1 1 1")
+            tstep2_ = rearrange(tstep2, "k -> k 1 1 1")
+            tdelta_ = tstep2_ - tstep1_
+            A = 1 / tstep1_ + tdelta_ / (tstep1_ * tstep2_)
+            B = 1 / tstep2_
+            # Predictions
+            pred1 = self.cfg * self.model(noised1, tstep1, y=cond)
+            if self.cfg != 1:
+                pred1 += (1 - self.cfg) * self.model(noised1, tstep1)
+            noised2 = noised1 + tdelta_ * (noised1 - pred1) / tstep1_
+            pred2 = self.cfg * self.model(noised2, tstep2, y=cond)
+            if self.cfg != 1:
+                pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
+            # Weighting
+            # return tdelta_ * (-A * pred1 - B * pred2)
+            # return A * pred1 + B * pred2
+            return (A * pred1 + B * pred2) / (A + B)
 
-        # Cov
-        print("Compute variance...")
-        tsteps = torch.cat([tsteps1, tsteps2[-1:]], dim=0)
-        tsteps = rearrange(tsteps, "ng1 -> ng1 1 1 1 1")
-        resvarc = 0
-        resvaru = 0
-        count = 0
-        for batch in self.progbar(dl_train):
-            # prepare
-            _, xtrain, ytrain = batch[:3]
-            bt = len(xtrain)
-            xtrain = repeat(xtrain, "bt c h w -> ng1 bt c h w", ng1=ng + 1)
-            ytrain = repeat(ytrain, "bt d -> (ng1 bt) d", ng1=ng + 1)
-            tsteps_ = repeat(tsteps, "ng1 1 1 1 1 -> (ng1 bt)", bt=bt)
-            # cond
-            noised = xtrain + tsteps * torch.randn_like(xtrain)
-            noised = rearrange(noised, "ng1 bt c h w -> (ng1 bt) c h w")
-            expc = self.model(noised, tsteps_, y=ytrain)
-            expc = rearrange(expc, "(ng1 bt) c h w -> ng1 bt c h w", bt=bt)
-            resvarc += (expc - xtrain).pow(2).sum(1, keepdim=True)
-            # uncond
-            noised = xtrain + tsteps * torch.randn_like(xtrain)
-            noised = rearrange(noised, "ng1 bt c h w -> (ng1 bt) c h w")
-            expu = self.model(noised, tsteps_)
-            expu = rearrange(expu, "(ng1 bt) c h w -> ng1 bt c h w", bt=bt)
-            resvaru += (expu - xtrain).pow(2).sum(1, keepdim=True)
-            # count
-            count += xtrain.size(1)
-        resvarc /= count - 1
-        resvaru /= count - 1
-        rvar1c, rvar1u = resvarc[:-1], resvaru[:-1]
-        rvar2c, rvar2u = resvarc[1:], resvaru[1:]
-        del resvarc, resvaru
+        # pgen
+        ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
+        ygen = repeat(ygen, "bg d -> (bg ng) d", ng=ng)
+        tstep1 = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
+        tstep2 = repeat(tsteps2, "ng -> (bg ng)", bg=bg)
+        pgen = heun_pred(ngen, tstep1, tstep2, ygen)
+        pgen = rearrange(pgen, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
 
         # Loop generated samples
         print("Loop...")
@@ -129,39 +101,35 @@ class Attributor(object):
             desc = f"Sample {i+1:2d}/{bg:2d}"
             # Loop training data
             all_idx = []
-            all_sim = []
+            all_dist = []
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtrain, ytrain = batch[:3]
                 bt = len(idx)
-                xtrain = rearrange(xtrain, "bt c h w -> 1 bt c h w")
-                ytrain = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
+                xtra = rearrange(xtrain, "bt c h w -> 1 bt c h w")
+                ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
+                tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
+                tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
                 # Get predictions
-                dist = []
-                for ngen, egen, xgen, tstep, ytra, rvar in [
-                    (ngen1[i], egen1c[i], xgen0[i], tsteps1, ytrain, rvar1c),
-                    (ngen1[i], egen1u[i], xgen0[i], tsteps1, None, rvar1u),
-                    (ngen2[i], egen2c[i], xgen0[i], tsteps2, ytrain, rvar2c),
-                    (ngen2[i], egen2u[i], xgen0[i], tsteps2, None, rvar2u),
-                ]:
-                    if self.cfg == 1 and ytrain is None:
-                        continue
-                    ntrain = ngen + self.w * (xtrain - xgen)  # ng,bt,c,h,w
-                    ntrain = rearrange(ntrain, "ng bt c h w -> (ng bt) c h w")
-                    tstep = repeat(tstep, "ng -> (ng bt)", bt=bt)
-                    etrain = self.model(ntrain, tstep, y=ytra)
-                    etrain = rearrange(etrain, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    d = ((egen - etrain).pow(2) / (rvar + 1e-4)).mean((-1, -2, -3))
-                    # Append ng
-                    dist.append(d)
-                dist = torch.stack(dist, dim=1)  # ng,k,bt
-                sim = (-self.gamma * dist).exp().mean((0, 1))
+                ntra = ngen1[i] + self.w * (xtra - xgen[i])
+                ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
+                ptra = heun_pred(ntra, tstep1, tstep2, ytra)
+                ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                # Similarity
+                dist = tops.euclidean_distance(pgen[i], ptra, dim=(-1, -2, -3))
                 # Append bt
                 all_idx.append(idx)
-                all_sim.append(sim)
+                all_dist.append(dist)
+                # break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt
+            all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
+            # Average t
+            all_dist /= all_dist.mean(-1, keepdim=True) + self.eps
+            # print()
+            # print(all_dist[:, 10:20])
+            # input()
+            all_dist = all_dist.mean(0)
             # Collect indices
-            isort = all_sim.argsort(descending=True)
+            isort = all_dist.argsort(descending=False)
             if len(isort) > top_k_attrib:
                 isort = isort[:top_k_attrib]
             ret_idx.append(all_idx[isort].cpu())

@@ -140,9 +140,9 @@ class Attributor(object):
         all_dist = torch.cat(all_dist, dim=-1)  # ng,bg,bt
         # Average t
         all_dist /= all_dist.mean(-1, keepdim=True) + self.eps
-        print()
-        print(all_dist[:, 0, 10:20])
-        all_dist = all_dist.mean(0)
+        # print()
+        # print(all_dist[:, 0, 10:20])
+        # all_dist = all_dist.mean(0)
         # Collect indices
         print("Collect indices...")
         ret_idx = []
