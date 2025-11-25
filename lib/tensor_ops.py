@@ -122,3 +122,26 @@ def cosine_similarity(x, y, dim=-1, keepdim=False):
 
 
 ###################################################################################################
+
+
+def euclidean_distance(x, y, dim=-1, keepdim=False, averaged=False, squared=False):
+    dif = (x - y).pow(2)
+    if averaged:
+        dif = dif.mean(dim, keepdim=keepdim)
+    else:
+        dif = dif.sum(dim, keepdim=keepdim)
+    if squared:
+        return dif
+    return dif.sqrt()
+
+
+###################################################################################################
+
+
+def zscore(x, dim=-1, eps=1e-9):
+    mu = x.mean(dim=dim, keepdim=True)
+    sigma = x.std(dim=dim, keepdim=True)
+    return (x - mu) / (sigma + eps)
+
+
+###################################################################################################
