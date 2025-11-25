@@ -2,7 +2,7 @@ import sys, os
 import torch
 from einops import rearrange, repeat
 
-from utils import print_utils, image_utils
+from utils import print_utils
 from lib import tensor_ops as tops
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
@@ -17,7 +17,8 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 1],
+        gamma=3,
+        tinterval=[0, 0.5],
         tdown=None,
         w=1,
         eps=1e-9,
@@ -31,6 +32,7 @@ class Attributor(object):
         self.model.eval()
         self.method_path = method_path
         self.device = device
+        self.gamma = gamma
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.w = w
@@ -49,12 +51,6 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
-        x = extra["expect1"]
-        xx = rearrange(x, "bg ng c h w -> (bg ng) c h w")
-        xx = (xx + 1) / 2
-        image_utils.save_image_grid(xx, "erase.png", ncols=x.size(1))
-        sys.exit()
-
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
@@ -89,7 +85,7 @@ class Attributor(object):
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
             # return tdelta_ * (-A * pred1 - B * pred2)
-            return -A * pred1 - B * pred2
+            return A * pred1 + B * pred2
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -106,31 +102,24 @@ class Attributor(object):
             desc = f"Sample {i+1:2d}/{bg:2d}"
             # Loop training data
             all_idx = []
-            all_sim = []
+            all_dist = []
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtrain, ytrain = batch[:3]
-                bt = len(idx)
                 xtra = rearrange(xtrain, "bt c h w -> 1 bt c h w")
-                ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
-                tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
-                tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-                # Get predictions
-                ntra = ngen1[i] + self.w * (xtra - xgen[i])
-                ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
-                ptra = heun_pred(ntra, tstep1, tstep2, ytra)
-                ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                # Similarity
-                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
-                # print()
-                # print(sim[:, 10:20])
-                # input()
-                sim = sim.mean(0)
+                dist = (xtra - pgen[i]).pow(2).sum((-1, -2, -3))
                 # Append bt
                 all_idx.append(idx)
-                all_sim.append(sim)
+                all_dist.append(dist)
                 # break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt
+            all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
+            # Softmax and avg
+            all_sim = (
+                -self.gamma
+                * all_dist
+                / (all_dist.median(-1, keepdim=True).values + self.eps)
+            ).softmax(-1)
+            all_sim = all_sim.mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
