@@ -142,7 +142,7 @@ class Attributor(object):
         all_dist /= all_dist.mean(-1, keepdim=True) + self.eps
         # print()
         # print(all_dist[:, 0, 10:20])
-        # all_dist = all_dist.mean(0)
+        all_dist = all_dist.mean(0)
         # Collect indices
         print("Collect indices...")
         ret_idx = []
