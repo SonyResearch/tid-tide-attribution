@@ -8,7 +8,7 @@ from lib import lib_dinov2, lib_clip, lib_lpips
 
 class ImageMetrics:
 
-    def __init__(self, which=[], device="cpu"):
+    def __init__(self, which=[], batch_size=256, device="cpu"):
         if type(which) != list:
             which = [which]
         for w in which:
@@ -23,6 +23,7 @@ class ImageMetrics:
                 "comp",
                 "bin",
             )
+        self.batch_size = batch_size
         self.device = device
         if "lpips" in which or "comp" in which:
             self.lpips_loss = lib_lpips.get_model(device=self.device)
@@ -36,12 +37,25 @@ class ImageMetrics:
             self.dino_model = lib_dinov2.get_model(device=self.device)
             self.dino_model.eval()
 
-    def calc(self, name, x, y):
+    def check_inputs(self, x, y):
         assert x.ndim == 4 and y.ndim == 4, "Format is b,c,h,w"
-        assert x.min() >= 0 and x.max() <= 1, "Only accepts images between 0 and 1"
+        assert (
+            x.min() >= 0 and x.max() <= 1 and y.min() >= 0 and y.max() <= 1
+        ), "Only accepts images between 0 and 1"
         for i in range(x.ndim):
             assert x.size(i) == y.size(i), f"Size mismatch in dim {i}"
 
+    def calc(self, name, x, y):
+        self.check_inputs(x, y)
+        met = []
+        for i in range(0, len(x), self.batch_size):
+            lo, hi = i, min(i + self.batch_size, len(x))
+            met.append(self.calc_(name, x[lo:hi], y[lo:hi]))
+        met = torch.cat(met, dim=0)
+        return met
+
+    def calc_(self, name, x, y):
+        self.check_inputs(x, y)
         x = x.to(self.device)
         y = y.to(self.device)
 
