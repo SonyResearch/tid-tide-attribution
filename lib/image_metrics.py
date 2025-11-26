@@ -9,6 +9,8 @@ from lib import lib_dinov2, lib_clip, lib_lpips
 class ImageMetrics:
 
     def __init__(self, which=[], device="cpu"):
+        if type(which) != list:
+            which = [which]
         for w in which:
             assert w in (
                 "euc",
