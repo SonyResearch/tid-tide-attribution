@@ -125,14 +125,18 @@ def cosine_similarity(x, y, dim=-1, keepdim=False):
 
 
 def euclidean_distance(x, y, dim=-1, keepdim=False, averaged=False, squared=False):
-    dif = (x - y).pow(2)
+    return l2norm(x - y, dim=dim, keepdim=keepdim, averaged=averaged, squared=squared)
+
+
+def l2norm(x, dim=-1, keepdim=False, averaged=False, squared=False):
+    x = x.pow(2)
     if averaged:
-        dif = dif.mean(dim, keepdim=keepdim)
+        x = x.mean(dim, keepdim=keepdim)
     else:
-        dif = dif.sum(dim, keepdim=keepdim)
+        x = x.sum(dim, keepdim=keepdim)
     if squared:
-        return dif
-    return dif.sqrt()
+        return x
+    return x.sqrt()
 
 
 ###################################################################################################
