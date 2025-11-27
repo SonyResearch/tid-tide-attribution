@@ -15,7 +15,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        eps=1e-8,
+        eps=1e-5,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -48,7 +48,7 @@ class Attributor(object):
                     raise NotImplementedError
                 s = tops.pairwise_distance_matrix(ygen, y, mode="cossim")
                 s = s.clamp(min=0)
-                s -= self.eps * torch.rand_like(s)
+                s += self.eps * torch.randn_like(s)
                 all_idx.append(idx.cpu())
                 all_scores.append(s.cpu())
             all_idx = torch.cat(all_idx, dim=0)

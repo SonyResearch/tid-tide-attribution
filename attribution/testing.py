@@ -37,10 +37,6 @@ class Attributor(object):
         self.w = w
         self.eps = eps
 
-        self.metric = image_metrics.ImageMetrics(
-            which="dino", device=self.fabric.device
-        )
-
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
@@ -54,6 +50,18 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        # ds_train = dl_train.dataset
+        # dl_train = torch.utils.data.DataLoader(
+        #     ds_train,
+        #     batch_size=32,
+        #     shuffle=False,
+        #     num_workers=8,
+        #     drop_last=False,
+        #     persistent_workers=False,
+        #     pin_memory=True,
+        # )
+        # dl_train = self.fabric.setup_dataloaders(dl_train)
+
         # Get items we need
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = samp_gen_attrib_y
@@ -69,6 +77,10 @@ class Attributor(object):
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         ng = len(t)
+        # w = rearrange(
+        #     torch.linspace(self.w, 0.01, ng, device=self.fabric.device),
+        #     "ng -> ng 1 1 1 1",
+        # )
 
         # Heun step
         def model_prediction(noised1, tstep1, tstep2, cond, heun_weight=True):
@@ -146,22 +158,13 @@ class Attributor(object):
                 ptra = model_prediction(ntra, tstep1, tstep2, ytra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Similarity
-                # sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
-                # dist = tops.euclidean_distance(pgen[i], ptra, dim=(-1, -2, -3))
-                x = repeat(pgen[i], "ng 1 c h w -> (ng bt) c h w", bt=bt)
-                y = rearrange(ptra, "ng bt c h w -> (ng bt) c h w")
-                x = ((x + 1) / 2).clamp(0, 1)
-                y = ((y + 1) / 2).clamp(0, 1)
-                sim = self.metric.calc("dino", x, y)
-                sim = rearrange(sim, "(ng bt) -> ng bt", bt=bt)
-                # print()
-                # print(sim[:, 10:20])
-                # input()
+                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
 
-                isort = sim[-1].argsort(descending=True)
+                isort = sim[0].argsort(descending=True)
                 x = (torch.cat([pgen[i], ptra[:, isort[:10]]], dim=1) + 1) / 2
                 x = rearrange(x, "ng k c h w -> (k ng) c h w")
                 image_utils.save_image_grid(x, "erase.png", ncols=ng)
+                sys.exit()
                 input("\nExported")
                 continue
 

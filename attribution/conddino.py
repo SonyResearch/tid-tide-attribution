@@ -16,12 +16,14 @@ class Attributor(object):
         method_path,
         device="cpu",
         alpha=0.5,
+        beta=0.5,
     ):
         self.conf = conf
         self.fabric = fabric
         self.method_path = method_path
         self.device = device
         self.alpha = alpha
+        self.beta = beta
 
         self.model = lib_dinov2.get_model(device=self.device)
 
@@ -58,6 +60,7 @@ class Attributor(object):
             xtrain = ds_train.denormalize(xtrain)
             xtrain = lib_dinov2.get_features(self.model, xtrain)
             sim_x = tops.pairwise_distance_matrix(xgen, xtrain, mode="cossim")
+            sim_x = self.beta * sim_x.clamp(min=0) + 1 - self.beta
             sim = sim_y * sim_x
             all_idx.append(idx.cpu())
             all_sim.append(sim.cpu())
