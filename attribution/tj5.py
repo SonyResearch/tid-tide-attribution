@@ -19,7 +19,7 @@ class Attributor(object):
         device="cpu",
         tinterval=[0, 0.5],
         tdown=None,
-        num_alphas=4,
+        alpha=0.25,
         eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -33,13 +33,11 @@ class Attributor(object):
         self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
-        self.alpha_steps = (
-            (torch.arange(num_alphas) + 1).float() / num_alphas
-        ).tolist()
+        self.alpha = alpha
         self.eps = eps
 
-        self.progbar = lambda it, desc=None, leave=True: print_utils.myprogbar(
-            it, desc=desc, leave=leave, doit=self.fabric.is_global_zero
+        self.progbar = lambda it, desc=None: print_utils.myprogbar(
+            it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
     @torch.inference_mode()
@@ -110,21 +108,18 @@ class Attributor(object):
                 ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
                 tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
                 tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
-                # Get predictions and similarities
-                sim = [torch.ones(ng, bt, device=self.fabric.device)]
-                for alpha in self.progbar(self.alpha_steps, desc="Alphas", leave=False):
-                    ntra = ngen1[i] + alpha * (xtra - xgen[i])
-                    ctra = (1 - alpha) * ygen[i] + alpha * ytra  # l2norm?
-                    ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
-                    ptra = heun_pred(ntra, tstep1, tstep2, ctra)
-                    ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-                    sim.append(tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3)))
-                sim = torch.stack(sim, dim=0)
+                # Get predictions
+                ntra = ngen1[i] + self.alpha * (xtra - xgen[i])
+                ctra = (1 - self.alpha) * ygen[i] + self.alpha * ytra
+                ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
+                ptra = heun_pred(ntra, tstep1, tstep2, ctra)
+                ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                # Similarity
+                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
                 # print()
-                # for k in range(bt):
-                #     print(sim[:,:,k])
-                #     input()
-                sim = sim.clamp(min=0).mean((0, 1))
+                # print(sim[:, 10:20])
+                # input()
+                sim = sim.mean(0)
                 # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)
