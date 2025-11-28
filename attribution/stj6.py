@@ -129,8 +129,8 @@ class Attributor(object):
                 # Append bt
                 all_idx.append(idx)
                 all_dist.append(dist)
-                if len(all_dist) > 5:
-                    break
+                # if len(all_dist) > 5:
+                #     break
             all_idx = torch.cat(all_idx, dim=0)  # bt
             all_dist = torch.cat(all_dist, dim=-1)  # ng,bt
             # Average ng
