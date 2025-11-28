@@ -30,6 +30,7 @@ class Trainer(object):
         sched,
         augment=None,
         limit_batches=None,
+        seed_valid=45,
     ):
         # Global stuff
         self.conf = conf.training
@@ -45,6 +46,7 @@ class Trainer(object):
         # Local stuff
         self.augment = augment
         self.limit_batches = limit_batches
+        self.seed_valid = seed_valid
         # Utils
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=False, doit=self.fabric.is_global_zero
@@ -191,7 +193,12 @@ class Trainer(object):
         else:
             raise NotImplementedError
         a = None
-        if not training:
+        if training:
+            rng = None
+        else:
+            rng = pytorch_utils.StackedRandomGenerator(
+                seeds=self.seed_valid + idx, device=x.device
+            )
             idx = None
         # Augmentations
         if training:
@@ -200,7 +207,7 @@ class Trainer(object):
                     x, a = self.augment(x)
                 x, a = x.clone(), a.clone()
         # Loss
-        loss, logdict_iter = model.loss(x, y=y, a=a, idx=idx)
+        loss, logdict_iter = model.loss(x, y=y, a=a, idx=idx, rng=rng)
         # Backward
         if training:
             self.optim.zero_grad(set_to_none=True)
