@@ -76,7 +76,7 @@ class Model(torch.nn.Module):
                 )
             )
             cla_adapters.append(
-                torch.nn.Linear(conf.arch.dit.num_channels, 2048, bias=False)
+                torch.nn.Linear(conf.arch.dit.num_channels, 256, bias=False)
             )
         self.dit_backbone = torch.nn.ModuleList(blocks)
         self.dit_cla_adapters = torch.nn.ModuleList(cla_adapters)
@@ -86,9 +86,11 @@ class Model(torch.nn.Module):
             p_drop=conf.arch.dit.p_drop,
         )
         self.dit_cla = torch.nn.Sequential(
-            torch.nn.ReLU(),
-            torch.nn.Linear(2048, len(metadata["filenames"]["train"])),
+            nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
+            nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
+            nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
         )
+        self.dit_cla_lin = torch.nn.Linear(256, len(metadata["filenames"]["train"]))
         # Unpatchify
         self.unpatchify = nn.PatchRecoverer(
             conf.arch.dit.num_channels,
@@ -139,12 +141,12 @@ class Model(torch.nn.Module):
         # Backbone
         proj, num = 0, 0
         for block, adapter in zip(self.dit_backbone, self.dit_cla_adapters):
-            proj += adapter(x.detach().mean(1))
+            proj += adapter(x.detach())
             num += 1
             x = block(x, c)
         proj /= num
         x = self.dit_final(x, c)
-        logits = self.dit_cla(proj)
+        logits = self.dit_cla(proj).mean(1)
         # Output
         x = x[:, self.extra_tokens :, :]
         x = self.unpatchify(x)
@@ -172,7 +174,7 @@ class Model(torch.nn.Module):
         loss = (weight * (xhat - x).pow(2)).mean()
         if self.training:
             loss += 0.1 * torch.nn.functional.cross_entropy(
-                logits, idx, label_smoothing=0.1
+                self.dit_cla_lin(logits), idx, label_smoothing=0.1
             )
         # Logging
         logdict = {
@@ -235,8 +237,7 @@ class Model(torch.nn.Module):
             if cfg == 1:
                 return Dx, logits1
             Dx2, logits2 = self(x, t)
-            logits = cfg * logits1 + (1 - cfg) * logits2
-            return cfg * Dx + (1 - cfg) * Dx2, logits
+            return cfg * Dx + (1 - cfg) * Dx2, cfg * logits1 + (1 - cfg) * logits2
 
         # Time step discretization
         step_indices = torch.arange(num_steps, device=y.device)
@@ -253,7 +254,7 @@ class Model(torch.nn.Module):
             noised1, noised2 = [], []
             expect1, expect2 = [], []
             score1, score2 = [], []
-            softmax = 0
+            logits1, logits2 = [], []
         for i, (t_cur, t_next) in enumerate(zip(t_steps[:-1], t_steps[1:])):
             x_cur = x_next
             # Increase noise temporarily
@@ -274,7 +275,7 @@ class Model(torch.nn.Module):
                 noised1.append(x_hat.cpu())
                 expect1.append(d_phi.cpu())
                 score1.append(((t_next - t_hat) * d_cur).cpu())
-                softmax += logits.softmax(-1).cpu()
+                logits1.append(logits.cpu())
             # 2nd order correction
             if i < num_steps - 1:
                 d_phi, logits = denoise(x_next, t_next)
@@ -286,7 +287,7 @@ class Model(torch.nn.Module):
                     score2.append(
                         ((t_next - t_hat) * (0.5 * d_cur + 0.5 * d_prime)).cpu()
                     )
-                    softmax += logits.softmax(-1).cpu()
+                    logits2.append(logits.cpu())
         if return_extra:
             extra = {
                 "t_steps": repeat(
@@ -296,9 +297,10 @@ class Model(torch.nn.Module):
                 "noised2": torch.stack(noised2, dim=1),
                 "expect1": torch.stack(expect1, dim=1),
                 "expect2": torch.stack(expect2, dim=1),
-                "score1": torch.stack(score1, dim=1),
-                "score2": torch.stack(score2, dim=1),
-                "softmax": softmax / (2 * len(t_steps) - 3),
+                # "score1": torch.stack(score1, dim=1),
+                # "score2": torch.stack(score2, dim=1),
+                "logits1": torch.stack(logits1, dim=1),
+                "logits2": torch.stack(logits2, dim=1),
             }
             return x_next, extra
         return x_next

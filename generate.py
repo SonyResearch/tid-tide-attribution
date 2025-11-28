@@ -157,7 +157,8 @@ with torch.inference_mode():
         "noised1": [],
         "expect2": [],
         "noised2": [],
-        "softmax": [],
+        "logits1": [],
+        "logits2": [],
     }  # Include all the keywords we want to export
     #    they should be (at least) tensors of ndim=2, first dim being the batch one
 

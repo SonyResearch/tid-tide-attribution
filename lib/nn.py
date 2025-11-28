@@ -493,3 +493,29 @@ class Linear(torch.nn.Module):
 
 
 ###############################################################################
+
+
+class TrafoBlock(torch.nn.Module):
+
+    def __init__(self, num_cha, num_heads, mlp_ratio, bias=True, p_drop=0):
+        super().__init__()
+        num_hidden = int(num_cha * mlp_ratio)
+        self.norm1 = torch.nn.LayerNorm(num_cha, elementwise_affine=True)
+        self.attention = SelfAttention(
+            num_cha,
+            num_heads,
+            p_drop=p_drop,
+            proj_bias=bias,
+        )
+        self.norm2 = torch.nn.LayerNorm(num_cha, elementwise_affine=True)
+        self.mlp = torch.nn.Sequential(
+            torch.nn.Linear(num_cha, num_hidden, bias=bias),
+            torch.nn.GELU(approximate="tanh"),
+            torch.nn.Dropout(p_drop),
+            torch.nn.Linear(num_hidden, num_cha, bias=bias),
+        )
+
+    def forward(self, x):
+        x = x + self.attention(self.norm1(x))
+        x = x + self.mlp(self.norm2(x))
+        return x
