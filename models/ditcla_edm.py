@@ -90,6 +90,7 @@ class Model(torch.nn.Module):
             nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
             nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
         )
+        self.dit_cla_bn = torch.nn.BatchNorm1d(256, affine=False)
         self.dit_cla_lin = torch.nn.Linear(256, len(metadata["filenames"]["train"]))
         # Unpatchify
         self.unpatchify = nn.PatchRecoverer(
@@ -146,7 +147,7 @@ class Model(torch.nn.Module):
             x = block(x, c)
         proj /= num
         x = self.dit_final(x, c)
-        logits = self.dit_cla(proj).mean(1)
+        logits = self.dit_cla_bn(self.dit_cla(proj).mean(1))
         # Output
         x = x[:, self.extra_tokens :, :]
         x = self.unpatchify(x)
@@ -173,12 +174,19 @@ class Model(torch.nn.Module):
         weight = (sigma**2 + self.sigma_data**2) / (sigma * self.sigma_data) ** 2
         loss = (weight * (xhat - x).pow(2)).mean()
         if self.training:
-            loss += 0.1 * torch.nn.functional.cross_entropy(
+            loss_aux = torch.nn.functional.cross_entropy(
                 self.dit_cla_lin(logits), idx, label_smoothing=0.1
             )
+            # if torch.rand(1).item() < 0.01:
+            #     print()
+            #     print(loss_aux.item())
+        else:
+            loss_aux = 0 * loss
+        loss += 0.1 * loss_aux
         # Logging
         logdict = {
             "l_main": loss,
+            "l_cla": loss_aux,
         }
         return loss, logdict
 

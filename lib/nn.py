@@ -519,3 +519,26 @@ class TrafoBlock(torch.nn.Module):
         x = x + self.attention(self.norm1(x))
         x = x + self.mlp(self.norm2(x))
         return x
+
+
+###############################################################################
+
+
+class GeMPool(torch.nn.Module):
+
+    def __init__(self, ncha=1, init=3, eps=1e-6):
+        super().__init__()
+        self.softplus = torch.nn.Softplus()
+        pinit = math.log(math.exp(init - 1) - 1)
+        self.p = torch.nn.Parameter(pinit * torch.ones(1, 1, ncha))
+        self.eps = eps
+
+    def forward(self, h):
+        # b,t,c
+        pow = 1 + self.softplus(self.p)
+        h = h.clamp(min=self.eps).pow(pow)
+        h = h.mean(1).pow(1 / pow[:, 0, :])
+        return h
+
+
+###############################################################################
