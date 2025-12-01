@@ -101,8 +101,7 @@ class Attributor(object):
             ntra = xtra + tstep1_ * torch.randn_like(xtra)
             ptra = heun_pred(ntra, tstep1, tstep2, ytra)
             ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-            xtra = rearrange(xtra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-            sigma += (xtra - ptra).pow(2).sum(1, keepdim=True)
+            sigma += ptra.pow(2).sum(1, keepdim=True)
             num += ptra.size(1)
             # if num > 500:
             #     break
@@ -138,19 +137,19 @@ class Attributor(object):
                 ptra = heun_pred(ntra, tstep1, tstep2, ctra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Similarity
-                sim = tops.cosine_similarity(
-                    pgen[i] / sigma, ptra / sigma, dim=(-1, -2, -3)
-                )
+                sim = -((pgen[i] - ptra).pow(2) / sigma).mean((-1, -2, -3))
                 # print()
                 # print(sim[:, 10:20])
+                # #print(sim.mean(-1), sim.std(-1))
                 # input()
-                sim = sim.mean(0)
                 # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)
                 # break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt
+            all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
+            # Average ng
+            all_sim = tops.zscore(all_sim, dim=-1).mean(0)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
