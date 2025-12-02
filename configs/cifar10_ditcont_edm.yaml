@@ -41,7 +41,7 @@ augmentation:
     saturation: 0       #0
 
 model:
-  name: "ditcla2_edm"
+  name: "ditcont_edm"
   arch:
     frontend:
       channels: [4,4]
@@ -74,7 +74,7 @@ model:
 
 training:
   ema: 0.999              # set to null for no EMA
-  batch_size: 128         # per GPU
+  batch_size: 64          # per GPU
   num_epochs: 200
   num_epochs_no_improv: 50
   num_updates_train: 1000

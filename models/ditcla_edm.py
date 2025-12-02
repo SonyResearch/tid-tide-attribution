@@ -85,6 +85,7 @@ class Model(torch.nn.Module):
             num_cha_cond=conf.arch.dit.num_channels_cond,
             p_drop=conf.arch.dit.p_drop,
         )
+        self.dit_cla_emb = torch.nn.Parameter(torch.randn(1, 1, 256))
         self.dit_cla = torch.nn.Sequential(
             nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
             nn.TrafoBlock(256, 4, conf.arch.dit.mlp_ratio),
@@ -147,7 +148,11 @@ class Model(torch.nn.Module):
             x = block(x, c)
         proj /= num
         x = self.dit_final(x, c)
-        logits = self.dit_cla_bn(self.dit_cla(proj).mean(1))
+        if self.training:
+            mask = torch.rand_like(proj[:, :, :1]) < 0.25
+            proj = torch.where(mask, self.dit_cla_emb, proj)
+        logits = self.dit_cla(proj)
+        logits = self.dit_cla_bn(logits.mean(1))
         # Output
         x = x[:, self.extra_tokens :, :]
         x = self.unpatchify(x)
