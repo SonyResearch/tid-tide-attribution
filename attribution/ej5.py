@@ -17,9 +17,10 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
+        tinterval=[0, 0.55],
         tdown=None,
         alpha=1,
+        seed=45,
         eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -27,6 +28,7 @@ class Attributor(object):
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
+        self.fabric.seed_everything(seed, workers=True)
         self.model = model
         self.model.eval()
         self.method_path = method_path
@@ -67,12 +69,43 @@ class Attributor(object):
 
         # Heun step
         def heun_pred(noised1, tstep1, tstep2, cond):
+            # Prepare
+            tstep1_ = rearrange(tstep1, "k -> k 1 1 1")
+            tstep2_ = rearrange(tstep2, "k -> k 1 1 1")
+            tdelta_ = tstep2_ - tstep1_
+            A = 1 / tstep1_ + tdelta_ / (tstep1_ * tstep2_)
+            B = 1 / tstep2_
             # Predictions
             pred1 = self.cfg * self.model(noised1, tstep1, y=cond)
             if self.cfg != 1:
                 pred1 += (1 - self.cfg) * self.model(noised1, tstep1)
+            noised2 = noised1 + tdelta_ * (noised1 - pred1) / tstep1_
+            pred2 = self.cfg * self.model(noised2, tstep2, y=cond)
+            if self.cfg != 1:
+                pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
-            return pred1
+            # return tdelta_ * (-A * pred1 - B * pred2)
+            return (A * pred1 + B * pred2) / (A + B)
+
+        # Estimate typical variability
+        sigma = 0
+        num = 0
+        for batch in self.progbar(dl_train, desc="Typical variability"):
+            idx, xtrain, ytrain = batch[:3]
+            bt = len(idx)
+            xtra = repeat(xtrain, "bt c h w -> (ng bt) c h w", ng=ng)
+            ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
+            tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
+            tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
+            tstep1_ = rearrange(tstep1, "b -> b 1 1 1")
+            ntra = xtra + tstep1_ * torch.randn_like(xtra)
+            ptra = heun_pred(ntra, tstep1, tstep2, ytra)
+            ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+            sigma += ptra.pow(2).sum(1, keepdim=True)
+            num += ptra.size(1)
+            # if num > 1000:
+            #     break
+        sigma = (sigma / (num - 1)).sqrt() + self.eps
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -104,7 +137,9 @@ class Attributor(object):
                 ptra = heun_pred(ntra, tstep1, tstep2, ctra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Similarity
-                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                sim = tops.cosine_similarity(
+                    pgen[i] / sigma, ptra / sigma, dim=(-1, -2, -3)
+                )
                 # print()
                 # print(sim[:, 10:20])
                 # input()

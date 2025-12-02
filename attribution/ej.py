@@ -103,7 +103,7 @@ class Attributor(object):
             ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
             sigma += ptra.pow(2).sum(1, keepdim=True)
             num += ptra.size(1)
-            # if num > 500:
+            # if num > 1000:
             #     break
         sigma = (sigma / (num - 1)).sqrt() + self.eps
 

@@ -20,6 +20,8 @@ class Attributor(object):
         tinterval=[0, 0.5],
         tdown=None,
         alpha=1,
+        wy=0.3,
+        seed=45,
         eps=1e-9,
     ):
         assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
@@ -27,6 +29,7 @@ class Attributor(object):
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
+        self.fabric.seed_everything(seed, workers=True)
         self.model = model
         self.model.eval()
         self.method_path = method_path
@@ -34,6 +37,7 @@ class Attributor(object):
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = 1 if tdown is None else max(1, int(tdown))
         self.alpha = alpha
+        self.wy = wy
         self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -71,8 +75,8 @@ class Attributor(object):
             tstep1_ = rearrange(tstep1, "k -> k 1 1 1")
             tstep2_ = rearrange(tstep2, "k -> k 1 1 1")
             tdelta_ = tstep2_ - tstep1_
-            # A = 1 / tstep1_ + tdelta_ / (tstep1_ * tstep2_)
-            # B = 1 / tstep2_
+            A = 1 / tstep1_ + tdelta_ / (tstep1_ * tstep2_)
+            B = 1 / tstep2_
             # Predictions
             pred1 = self.cfg * self.model(noised1, tstep1, y=cond)
             if self.cfg != 1:
@@ -83,8 +87,27 @@ class Attributor(object):
                 pred2 += (1 - self.cfg) * self.model(noised2, tstep2)
             # Weighting
             # return tdelta_ * (-A * pred1 - B * pred2)
-            # return (A * pred1 + B * pred2) / (A + B)
-            return (pred1 + pred2) / 2
+            return (A * pred1 + B * pred2) / (A + B)
+
+        # Estimate typical variability
+        sigma = 0
+        num = 0
+        for batch in self.progbar(dl_train, desc="Typical variability"):
+            idx, xtrain, ytrain = batch[:3]
+            bt = len(idx)
+            xtra = repeat(xtrain, "bt c h w -> (ng bt) c h w", ng=ng)
+            ytra = repeat(ytrain, "bt d -> (ng bt) d", ng=ng)
+            tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
+            tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
+            tstep1_ = rearrange(tstep1, "b -> b 1 1 1")
+            ntra = xtra + tstep1_ * torch.randn_like(xtra)
+            ptra = heun_pred(ntra, tstep1, tstep2, ytra)
+            ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+            sigma += ptra.pow(2).sum(1, keepdim=True)
+            num += ptra.size(1)
+            # if num > 1000:
+            #     break
+        sigma = (sigma / (num - 1)).sqrt() + self.eps
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -116,11 +139,16 @@ class Attributor(object):
                 ptra = heun_pred(ntra, tstep1, tstep2, ctra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 # Similarity
-                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                sim_x = tops.cosine_similarity(
+                    pgen[i] / sigma, ptra / sigma, dim=(-1, -2, -3)
+                )
                 # print()
                 # print(sim[:, 10:20])
                 # input()
-                sim = sim.mean(0)
+                sim_x = sim_x.mean(0)
+                sim_y = tops.pairwise_distance_matrix(ygen[i], ytrain, mode="cossim")[0]
+                sim_y = sim_y.clamp(min=0)
+                sim = (self.wy * sim_y + 1 - self.wy) * sim_x
                 # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)

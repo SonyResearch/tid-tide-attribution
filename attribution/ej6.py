@@ -1,6 +1,5 @@
 import sys, os
 import torch
-from torch.nn.functional import normalize
 from einops import rearrange, repeat
 
 from utils import print_utils
@@ -18,9 +17,9 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
+        tinterval=[0, 0.45],
         tdown=None,
-        alpha=0.5,
+        alpha=1,
         seed=45,
         eps=1e-9,
     ):
@@ -53,8 +52,6 @@ class Attributor(object):
         top_k_attrib,
     ):
         # Get items we need
-        sqrtxdim = rearrange(samp_gen_attrib_x, "b c h w -> b (c h w)").size(-1) ** 0.5
-        sqrtydim = samp_gen_attrib_y.size(-1) ** 0.5
         xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 1 c h w")
         ygen = rearrange(samp_gen_attrib_y, "bg d -> bg 1 d")
         ngen1 = rearrange(extra["noised1"], "bg ng c h w -> bg ng 1 c h w")
@@ -106,7 +103,7 @@ class Attributor(object):
             ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
             sigma += ptra.pow(2).sum(1, keepdim=True)
             num += ptra.size(1)
-            # if num > 500:
+            # if num > 1000:
             #     break
         sigma = (sigma / (num - 1)).sqrt() + self.eps
 
@@ -120,8 +117,6 @@ class Attributor(object):
 
         # Loop generated samples
         print("Loop...")
-        alpha_x = self.alpha * sqrtxdim
-        alpha_y = self.alpha * sqrtydim
         ret_idx = []
         for i in range(bg):
             desc = f"Sample {i+1:2d}/{bg:2d}"
@@ -136,8 +131,8 @@ class Attributor(object):
                 tstep1 = repeat(tsteps1, "ng -> (ng bt)", bt=bt)
                 tstep2 = repeat(tsteps2, "ng -> (ng bt)", bt=bt)
                 # Get predictions
-                ntra = ngen1[i] + alpha_x * normalize(xtra - xgen[i])
-                ctra = ygen[i] + alpha_y * normalize(ytra - ygen[i])
+                ntra = ngen1[i] + self.alpha * (xtra - xgen[i])
+                ctra = (1 - self.alpha) * ygen[i] + self.alpha * ytra
                 ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
                 ptra = heun_pred(ntra, tstep1, tstep2, ctra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)

@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 
 from utils import print_utils
 from lib import tensor_ops as tops
+from lib import runningstats
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
@@ -88,8 +89,7 @@ class Attributor(object):
             return (A * pred1 + B * pred2) / (A + B)
 
         # Estimate typical variability
-        sigma = 0
-        num = 0
+        stats = runningstats.Stats(dim=1, eps=self.eps)
         for batch in self.progbar(dl_train, desc="Typical variability"):
             idx, xtrain, ytrain = batch[:3]
             bt = len(idx)
@@ -101,11 +101,9 @@ class Attributor(object):
             ntra = xtra + tstep1_ * torch.randn_like(xtra)
             ptra = heun_pred(ntra, tstep1, tstep2, ytra)
             ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
-            sigma += ptra.pow(2).sum(1, keepdim=True)
-            num += ptra.size(1)
-            # if num > 500:
+            stats.add(ptra)
+            # if stats.count > 1000:
             #     break
-        sigma = (sigma / (num - 1)).sqrt() + self.eps
 
         # pgen
         ngen = rearrange(ngen1, "bg ng 1 c h w -> (bg ng) c h w")
@@ -113,7 +111,9 @@ class Attributor(object):
         tstep1 = repeat(tsteps1, "ng -> (bg ng)", bg=bg)
         tstep2 = repeat(tsteps2, "ng -> (bg ng)", bg=bg)
         pgen = heun_pred(ngen, tstep1, tstep2, cgen)
-        pgen = rearrange(pgen, "(bg ng) c h w -> bg ng 1 c h w", bg=bg)
+        pgen = rearrange(pgen, "(bg ng) c h w -> ng bg c h w", bg=bg)
+        pgen = stats.zscore(pgen)
+        pgen = rearrange(pgen, "ng bg c h w -> bg ng 1 c h w")
 
         # Loop generated samples
         print("Loop...")
@@ -136,20 +136,19 @@ class Attributor(object):
                 ntra = rearrange(ntra, "ng bt c h w -> (ng bt) c h w")
                 ptra = heun_pred(ntra, tstep1, tstep2, ctra)
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
+                ptra = stats.zscore(ptra)
                 # Similarity
-                sim = -((pgen[i] - ptra).pow(2) / sigma).mean((-1, -2, -3))
+                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
                 # print()
                 # print(sim[:, 10:20])
-                # #print(sim.mean(-1), sim.std(-1))
                 # input()
+                sim = sim.mean(0)
                 # Append bt
                 all_idx.append(idx)
                 all_sim.append(sim)
                 # break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=-1)  # ng,bt
-            # Average ng
-            all_sim = tops.zscore(all_sim, dim=-1).mean(0)
+            all_sim = torch.cat(all_sim, dim=0)  # bt
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:

@@ -17,7 +17,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
+        tinterval=[0.25, 0.55],
         tdown=None,
         alpha=1,
         seed=45,
@@ -103,7 +103,7 @@ class Attributor(object):
             ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
             sigma += ptra.pow(2).sum(1, keepdim=True)
             num += ptra.size(1)
-            # if num > 500:
+            # if num > 1000:
             #     break
         sigma = (sigma / (num - 1)).sqrt() + self.eps
 
@@ -139,7 +139,7 @@ class Attributor(object):
                 # Similarity
                 sim = tops.cosine_similarity(
                     pgen[i] / sigma, ptra / sigma, dim=(-1, -2, -3)
-                ).clamp(min=0)
+                )
                 # print()
                 # print(sim[:, 10:20])
                 # input()
