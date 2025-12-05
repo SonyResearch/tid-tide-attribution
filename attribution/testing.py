@@ -62,11 +62,12 @@ class Attributor(object):
         ng = len(tsteps)
 
         # Select t interval
-        tmin, tmax = (self.tinterval * (ng - 1)).long().tolist()
+        # tsteps = tsteps[::2]
+        tmin, tmax = (self.tinterval * (len(tsteps) - 1)).long().tolist()
         tmax += 1 if tmax == tmin else 0
         tsteps1 = tsteps[tmin:tmax]
         tsteps2 = tsteps[tmin + 1 : tmax + 1]
-        includes_last_sampling_step = tmax + 1 == ng
+        includes_last_sampling_step = tsteps2[-1] < self.eps
         ng = len(tsteps1)
 
         # Heun predictions
@@ -160,8 +161,8 @@ class Attributor(object):
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # ptra
-                ntrax = ngenx[ii] + self.alpha * (xtra - xgen[ii])
-                ctra = ygen[ii] + self.alpha * (ytra - ygen[ii])
+                ntrax = ngenx[ii] + 1 * (xtra - xgen[ii])
+                ctra = ygen[ii] + 1 * (ytra - ygen[ii])
                 _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra)
                 # Different
                 dist = (pgen[ii] - ptra).pow(2)  # bt,ng,c,h,w

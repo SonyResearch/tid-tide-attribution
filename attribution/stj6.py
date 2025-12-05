@@ -18,9 +18,8 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
-        tdown=None,
-        alpha=1,
+        tinterval=[0, 1],
+        alphas=[1.7, 0.2],
         seed=45,
         eps=1e-9,
     ):
@@ -35,8 +34,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
-        self.tdown = 1 if tdown is None else max(1, int(tdown))
-        self.alpha = alpha
+        self.alphax, self.alpha_y = alphas
         self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -63,11 +61,10 @@ class Attributor(object):
         # Select t interval
         tmin, tmax = (self.tinterval * (ng - 1)).long().tolist()
         tmax += 1 if tmax == tmin else 0
+        tsteps1 = tsteps[tmin:tmax]
+        tsteps2 = tsteps[tmin + 1 : tmax + 1]
         includes_last_sampling_step = tmax + 1 == ng
-        t = torch.arange(tmin, tmax, self.tdown)
-        tsteps1 = tsteps[t]
-        tsteps2 = tsteps[t + 1]
-        ng = len(t)
+        ng = len(tsteps1)
 
         # Heun predictions
         def heun_pred_loop(
@@ -160,13 +157,13 @@ class Attributor(object):
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # ptra
-                ntrax = ngenx[ii] + self.alpha * (xtra - xgen[ii])
-                ctra = ygen[ii] + self.alpha * (ytra - ygen[ii])
+                ntrax = ngenx[ii] + self.alpha_x * (xtra - xgen[ii])
+                ctra = ygen[ii] + self.alpha_y * (ytra - ygen[ii])
                 _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra)
                 # Different
-                dist = 1 - tops.cosine_similarity(
-                    pgen[ii], ptra, dim=(-1, -2, -3)
-                )  # bt,ng
+                dist = (pgen[ii] - ptra).pow(2)  # bt,ng,c,h,w
+                # dist = stats.zscore(dist)
+                dist = dist.mean((-1, -2, -3)).sqrt()  # bt,ng
                 # print()
                 # print(dist[10:20].T)
                 # input()
