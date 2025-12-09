@@ -19,7 +19,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         tinterval=[0, 1],
-        alphas=[1.7, 0.2],
+        alphas=[10, 0.5],
         seed=45,
         eps=1e-9,
     ):

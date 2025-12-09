@@ -19,6 +19,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         tinterval=[0, 1],
+        tdown=None,
         alpha=1,
         seed=45,
         eps=1e-9,
@@ -34,6 +35,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
+        self.tdown = tdown
         self.alpha = alpha
         self.eps = eps
 
@@ -59,11 +61,13 @@ class Attributor(object):
         ng = len(tsteps)
 
         # Select t interval
-        tmin, tmax = (self.tinterval * (ng - 1)).long().tolist()
+        if self.tdown is not None:
+            tsteps = tsteps[:: self.tdown]
+        tmin, tmax = (self.tinterval * (len(tsteps) - 1)).long().tolist()
         tmax += 1 if tmax == tmin else 0
         tsteps1 = tsteps[tmin:tmax]
         tsteps2 = tsteps[tmin + 1 : tmax + 1]
-        includes_last_sampling_step = tmax + 1 == ng
+        includes_last_sampling_step = tsteps2[-1] < self.eps
         ng = len(tsteps1)
 
         # Heun predictions

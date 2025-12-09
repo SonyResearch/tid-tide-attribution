@@ -138,7 +138,8 @@ class Attributor(object):
                 ptra = rearrange(ptra, "(ng bt) c h w -> ng bt c h w", bt=bt)
                 ptra = stats.zscore(ptra)
                 # Similarity
-                sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                # sim = tops.cosine_similarity(pgen[i], ptra, dim=(-1, -2, -3))
+                sim = (pgen[i] * ptra).mean((-1, -2, -3))
                 # print()
                 # print(sim[:, 10:20])
                 # input()
