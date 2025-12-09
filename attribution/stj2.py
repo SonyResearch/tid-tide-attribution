@@ -19,8 +19,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         tinterval=[0, 1],
-        tdown=None,
-        alpha=0.1,
+        tdown=2,
+        alphas=[0.1, 1],
         seed=45,
         eps=1e-9,
     ):
@@ -36,7 +36,7 @@ class Attributor(object):
         self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = tdown
-        self.alpha = alpha
+        self.alpha_x, self.alpha_y = alphas
         self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -72,7 +72,7 @@ class Attributor(object):
 
         # Heun predictions
         def heun_pred_loop(
-            noised, tstep1, tstep2, cond, interm_noises=None, interm_t=None, direct=0
+            noised, tstep1, tstep2, cond, interm_noises=None, interm_t=None
         ):
             # Prepare
             tstep1_ = rearrange(tstep1, "k -> 1 k 1 1 1")
@@ -104,13 +104,13 @@ class Attributor(object):
                     x_hat = x_cur
                     t_hat = t_cur
                 # 1st order
-                d_phi = denoise(x_hat + direct, t_hat, cond)
+                d_phi = denoise(x_hat, t_hat, cond)
                 d_cur = (x_hat - d_phi) / t_hat
                 x_next = x_hat + (t_next - t_hat) * d_cur
                 pred1.append(d_phi)
                 # 2nd order
                 if not (includes_last_sampling_step and i == len(tstep2) - 1):
-                    d_phi = denoise(x_next + direct, t_next, cond)
+                    d_phi = denoise(x_next, t_next, cond)
                     d_prime = (x_next - d_phi) / t_next
                     x_next = x_hat + (t_next - t_hat) * (d_cur + d_prime) / 2
                 pred2.append(d_phi)
@@ -147,7 +147,7 @@ class Attributor(object):
         #     #     break
 
         # pgen
-        _, pgen = heun_pred_loop(ngenx, tsteps1, tsteps2, ygen)
+        xgen, pgen = heun_pred_loop(ngenx, tsteps1, tsteps2, ygen)
 
         # Loop generated samples
         print("Loop...")
@@ -161,10 +161,9 @@ class Attributor(object):
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # ptra
-                ntrax = ngenx[ii]
-                direct = self.alpha * (xtra - xgen[ii])
-                ctra = ygen[ii] + self.alpha * (ytra - ygen[ii])
-                _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra, direct=direct)
+                ntrax = ngenx[ii] + self.alpha_x * (xtra - xgen[ii])
+                ctra = ygen[ii] + self.alpha_y * (ytra - ygen[ii])
+                _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra)
                 # Different
                 dist = (pgen[ii] - ptra).pow(2)  # bt,ng,c,h,w
                 # dist = stats.zscore(dist)

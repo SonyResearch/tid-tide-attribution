@@ -19,8 +19,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         tinterval=[0, 1],
-        tdown=None,
-        alpha=1,
+        tdown=2,
+        alphas=[0.1, 0.1],
         seed=45,
         eps=1e-9,
     ):
@@ -36,7 +36,7 @@ class Attributor(object):
         self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = tdown
-        self.alpha = alpha
+        self.alpha_x, self.alpha_y = alphas
         self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -147,7 +147,7 @@ class Attributor(object):
         #     #     break
 
         # pgen
-        _, pgen = heun_pred_loop(ngenx, tsteps1, tsteps2, ygen)
+        xgen, pgen = heun_pred_loop(ngenx, tsteps1, tsteps2, ygen)
 
         # Loop generated samples
         print("Loop...")
@@ -161,8 +161,8 @@ class Attributor(object):
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # ptra
-                ntrax = ngenx[ii] + self.alpha * (xtra - xgen[ii])
-                ctra = ygen[ii] + self.alpha * (ytra - ygen[ii])
+                ntrax = ngenx[ii] + self.alpha_x * (xtra - xgen[ii])
+                ctra = ygen[ii] + self.alpha_y * (ytra - ygen[ii])
                 _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra)
                 # Different
                 dist = (pgen[ii] - ptra).pow(2)  # bt,ng,c,h,w
