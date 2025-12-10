@@ -379,3 +379,46 @@ def count_model_parameters(model):
 
 
 ###################################################################################################
+
+
+class MultiTensorList:
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.l = []
+
+    @torch.inference_mode()
+    def append(self, l):
+        if type(l) != list:
+            l = [l]
+        if len(self.l) == 0:
+            for item in l:
+                self.l.append([item])
+        else:
+            assert len(self.l) == len(l)
+            for i in range(len(self.l)):
+                self.l[i].append(l[i])
+
+    @torch.inference_mode()
+    def stack(self, dim=0):
+        for i in range(len(self.l)):
+            self.l[i] = torch.stack(self.l[i], dim=dim)
+
+    @torch.inference_mode()
+    def cat(self, dim=0):
+        for i in range(len(self.l)):
+            self.l[i] = torch.cat(self.l[i], dim=dim)
+
+    @torch.inference_mode()
+    def items(self, indices=None):
+        if indices is None:
+            return self.l
+        ret = []
+        for i in indices:
+            ret.append(self.l[i])
+        return ret
+
+
+###################################################################################################
