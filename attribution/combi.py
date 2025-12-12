@@ -23,16 +23,27 @@ class Attributor(object):
         tinterval=[0, 0.5],
         tdown=None,
         tweight=None,  # "pow_0.2",
-        deltas=[0.5, 1],
-        alphas=[1, 1, 1],
-        eps=1e-8,
+        deltas=[1, 1],
+        alphas={
+            # "x": 1,
+            # "y": 1,
+            "F": 1,
+            # "A": 1,
+            # "gFp": 1,
+            # "gFx": 1,
+            # "gFy": 1,
+            # "gLp": 1,
+            # "gLx": 1,
+            # "gLy": 1,
+        },
         normalize=True,
+        use_dotproduct=False,
         use_cfg=True,
-        use_heun=False,
+        use_heun=True,
+        use_noise2=True,
+        eps=1e-9,
         seed=45,
     ):
-        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
-
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
@@ -46,11 +57,27 @@ class Attributor(object):
         self.tdown = max(1, int(tdown)) if tdown is not None else 1
         self.tweight = tweight
         self.delta_x, self.delta_y = deltas
-        self.alphas = torch.FloatTensor(alphas).unsqueeze(0).to(self.fabric.device)
-        self.eps = eps
+        self.alphas = alphas
+        self.keys = list(self.alphas.keys())
         self.normalize = normalize
+        self.use_dotproduct = use_dotproduct
         self.use_cfg = use_cfg
         self.use_heun = use_heun
+        self.use_noise2 = use_noise2
+        self.eps = eps
+
+        self.activation = {}
+
+        def getActivation(name):
+            def hook(model, input, output):
+                self.activation[name] = output.detach()
+
+            return hook
+
+        self.hooks = []
+        for name, module in self.model.named_modules():
+            if "." in name and name.split(".")[-2] == "dit_backbone":
+                self.hooks.append(module.register_forward_hook(getActivation(name)))
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -66,6 +93,7 @@ class Attributor(object):
     ):
         if DEBUG_MODE:
             print("!!!!! Running in DEBUG mode !!!!!")
+
         # Dataloader
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
@@ -81,7 +109,7 @@ class Attributor(object):
         xgen = samp_gen_attrib_x  # bg,c,h,w
         ygen = samp_gen_attrib_y  # bg,d
         nxgen1 = extra["noised1"]  # bg,ng,c,h,w
-        # nxgen2 = extra["noised2"]  # bg,ng,c,h,w
+        nxgen2 = torch.cat([extra["noised2"], nxgen1[:, -1:]], dim=1)  # bg,ng,c,h,w
         tsteps = extra["t_steps"][0]  # ng+1
 
         # Select t interval
@@ -89,6 +117,7 @@ class Attributor(object):
         tmax += 1 if tmax == tmin else 0
         t = torch.arange(tmin, tmax + 1, self.tdown)
         nxgen1 = nxgen1[:, t]
+        nxgen2 = nxgen2[:, t]
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         tsteps_w = self.get_t_weight(tsteps1, self.tweight)
@@ -98,35 +127,38 @@ class Attributor(object):
 
         # Get gradient stats
         if self.normalize:
-            gsigma = None
+            sigma = {}
             count = 0
             for batch in self.progbar(dl_train, desc="Stats"):
                 idx, xtra, ytra = batch[:3]
                 tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
-                noised = xtra + tsteps1_ * torch.randn_like(xtra)
+                tsteps2_ = rearrange(tsteps2, "ng -> ng 1 1 1")
+                rand = torch.randn_like(xtra)
+                noised1 = xtra + tsteps1_ * rand
+                noised2 = xtra + 0.99 * tsteps2_ * (
+                    rand + 0.01 * torch.randn_like(xtra)
+                )  # hacky...
                 cond = repeat(ytra, "1 d -> ng d", ng=ng)
                 target = repeat(xtra, "1 c h w -> ng c h w", ng=ng)
-                grad = self.collect_gradients(
-                    noised, tsteps1, tsteps2, tsteps_w, cond, target
+                values = self.collect_values(
+                    noised1, noised2, tsteps1, tsteps2, tsteps_w, cond, target, target
                 )
                 with torch.inference_mode():
-                    if gsigma is None:
-                        gsigma = [0] * len(grad)
-                    for k in range(len(gsigma)):
-                        gsigma[k] += grad[k].pow(2)
+                    for key in self.keys:
+                        if key not in sigma:
+                            sigma[key] = 0
+                        sigma[key] += values[key].pow(2)
                     count += 1
-                    if DEBUG_MODE and count >= 500:
+                    if DEBUG_MODE and count >= 250:
                         break
             with torch.inference_mode():
-                gmask = []
-                for k in range(len(gsigma)):
-                    gsigma[k] = (gsigma[k] / count).sqrt()
-                    gmask.append(gsigma[k] > self.eps)
+                mask = {}
+                for key in self.keys:
+                    sigma[key] = (sigma[key] / count).sqrt()
                     print(
-                        f"Sigma stats ({k+1}) = {gsigma[k].min():.2e}, {gsigma[k].mean():.2e}, {gsigma[k].max():.2e}"
+                        f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
                     )
-        else:
-            gsigma = gmask = [1, 1, 1]
+                    mask[key] = sigma[key] > self.eps
 
         # Compare gradients
         ret_idx = []
@@ -135,9 +167,12 @@ class Attributor(object):
             desc = f"Sample {i+1:2d}/{bg:2d}"
             # Get generated info
             ngen1 = nxgen1[i]  # ng,c,h,w
+            ngen2 = nxgen2[i]  # ng,c,h,w
             cgen = repeat(ygen[ii], "1 d -> ng d", ng=ng)
             tgen = repeat(xgen[i], "c h w -> ng c h w", ng=ng)
-            ggen = self.collect_gradients(ngen1, tsteps1, tsteps2, tsteps_w, cgen, tgen)
+            vgen = self.collect_values(
+                ngen1, ngen2, tsteps1, tsteps2, tsteps_w, cgen, tgen, tgen
+            )
             # Loop timesteps
             all_idx = []
             all_sim = []
@@ -146,35 +181,51 @@ class Attributor(object):
                 idx, xtra, ytra = batch[:3]
                 # Get trainpoint info
                 ntra1 = nxgen1[i] + self.delta_x * (xtra - xgen[ii])
+                ntra2 = nxgen2[i] + self.delta_x * (xtra - xgen[ii])
                 ctra = ygen[ii] + self.delta_y * (ytra - ygen[ii])
                 ctra = repeat(ctra, "1 d -> ng d", ng=ng)
-                ttra = repeat(xgen[i], "c h w -> ng c h w", ng=ng)
-                gtra = self.collect_gradients(
-                    ntra1, tsteps1, tsteps2, tsteps_w, ctra, ttra
+                ttra = xgen[ii] + self.delta_x * (xtra - xgen[ii])
+                ttra = repeat(ttra, "1 c h w -> ng c h w", ng=ng)
+                vtra = self.collect_values(
+                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, tgen, ttra
                 )
                 # Compute similarity
                 with torch.inference_mode():
                     sim = []
-                    for s, m, gg, gt in zip(gsigma, gmask, ggen, gtra):
+                    for key in self.keys:
+                        vg, vt = vgen[key], vtra[key]
                         if self.normalize:
-                            gg = gg[m] / s[m]
-                            gt = gt[m] / s[m]
-                        sim.append(tops.cosine_similarity(gg, gt, keepdim=True))
-                    sim = torch.stack(sim, dim=-1)  # 1,3
+                            vg = torch.where(mask[key], vg / sigma[key], 0)
+                            vt = torch.where(mask[key], vt / sigma[key], 0)
+                        if self.use_dotproduct:
+                            tmp = (vg * vt).mean(-1, keepdim=True)
+                        else:
+                            tmp = tops.cosine_similarity(vg, vt, dim=-1, keepdim=True)
+                        tmp = tmp.mean(0, keepdim=True)
+                        sim.append(tmp)
+                    sim = torch.cat(sim, dim=-1)  # 1,n
                     all_idx.append(idx)
                     all_sim.append(sim)
                     if DEBUG_MODE and len(all_sim) >= 32:
                         break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt,3
+            all_sim = torch.cat(all_sim, dim=0)  # bt,n
             # --- Analysis ---
             if DEBUG_MODE:
                 print()
+                print(self.keys)
+                print(all_sim.size())
                 print(all_sim)
-                sys.exit()
+                print(torch.corrcoef(all_sim.T))
+                input()
+                # sys.exit()
             # ----------------
             # Similarity weights
-            all_sim = (all_sim * self.alphas).sum(-1)
+            all_sim -= all_sim.median(0, keepdim=True).values
+            all_sim /= all_sim.abs().amax(0, keepdim=True) + self.eps
+            for k, key in enumerate(self.keys):
+                all_sim[:, k] *= self.alphas[key]
+            all_sim = all_sim.sum(-1)
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
@@ -183,43 +234,81 @@ class Attributor(object):
         ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
 
-    def collect_gradients(self, nx1, t1, t2, t_weight, y, x, nx2=None):
-        # Forward-backward
+    def collect_values(self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt):
+        # Prepare
+        self.activation = {}
+        ret = {}
+        # x and y
+        if self.do("x"):
+            ret["x"] = rearrange(xalt.detach(), "b c h w -> b (c h w)")
+        if self.do("y"):
+            ret["y"] = y.detach()
+        # F and A
         nx1 = nx1.clone().requires_grad_(True)
-        p = self.model_prediction(nx1, t1, t2, y, nx2=nx2)
-        loss = (t_weight.pow(2) * (x - p).pow(2)).mean()
-        self.model.zero_grad()
-        self.fabric.backward(loss)
-        # Collect
-        pred = (t_weight * p).mean(0).flatten()
-        gx = (t_weight * nx1.grad).mean(0).flatten()
-        grads = []
-        for par in self.model.parameters():
-            grads.append(par.grad.flatten())
-        grads = torch.cat(grads, dim=0)
+        nx2 = nx2.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        p = self.model_prediction(nx1, nx2, t1, t2, y)
+        if self.do("F"):
+            ret["F"] = rearrange(p.detach(), "b c h w -> b (c h w)")
+        if self.do("A"):
+            activ = []
+            for val in self.activation.values():
+                val = val.detach().contiguous().view(len(val), -1)
+                # val = (val - val.mean(-1, keepdim=True)) / (
+                #     val.std(-1, keepdim=True) + self.eps
+                # )
+                activ.append(val)
+            ret["A"] = torch.cat(activ, dim=-1)
+        # gL
+        if self.do("gL", flex=True):
+            loss = (t_weight * (xtrue - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gLp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gLp"] = torch.cat(grads, dim=-1)
+            if self.do("gLx"):
+                ret["gLx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
+                ret["gLx"] *= 1000
+            if self.do("gLy"):
+                ret["gLy"] = y.grad.detach()
+                ret["gLy"] *= 10
+        # gF
+        if self.do("gF", flex=True):
+            loss = (t_weight * p).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gFp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gFp"] = torch.cat(grads, dim=-1)
+            if self.do("gFx"):
+                ret["gFx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gFx"] = torch.cat([ret["gFx"], aux], dim=0)
+                ret["gFx"] *= 1000
+            if self.do("gFy"):
+                ret["gFy"] = y.grad.detach()
+                ret["gFy"] *= 10
         # Return
-        ret = [pred, grads, gx]
         return ret
 
-    def get_t_weight(self, t, name):
-        if name is None or name == "ones":
-            weight = torch.ones_like(t)
-        elif name == "edm_loss":
-            weight = (
-                (t**2 + self.model.sigma_data**2) / (t * self.model.sigma_data) ** 2
-            ).sqrt()
-        elif name == "score":
-            weight = 1 / t
-        elif name.startswith("pow_"):
-            _, exp = name.split("_")
-            weight = t.pow(float(exp))
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "ng -> ng 1 1 1")
-
-    def model_prediction(self, nx1, t1, t2, y, nx2=None):
+    def model_prediction(self, nx1, nx2, t1, t2, y):
         # Expects:
-        #    nx = b,c,h,w
+        #    nx1,nx2 = b,c,h,w
         #    t1,t2 = b
         #    y = b,d
         assert t1.min() > self.eps
@@ -242,7 +331,7 @@ class Attributor(object):
             p1 = self.model(nx1, t1, y=y)
         if not self.use_heun:
             return p1
-        if nx2 is None:
+        if not self.use_noise2:
             nx2 = nx1 + (t2_ - t1_) * (nx1 - p1) / t1_
         if self.use_cfg:
             p2 = self.cfg * self.model(nx2, t2, y=y) + (1 - self.cfg) * self.model(
@@ -252,3 +341,29 @@ class Attributor(object):
             p2 = self.model(nx2, t2, y=y)
         # Weighting
         return (A * p1 + B * p2) / (A + B)
+
+    def get_t_weight(self, t, name):
+        if name is None or name == "ones":
+            weight = torch.ones_like(t)
+        elif name == "edm_loss":
+            weight = (
+                (t**2 + self.model.sigma_data**2) / (t * self.model.sigma_data) ** 2
+            ).sqrt()
+        elif name == "score":
+            weight = 1 / t
+        elif name.startswith("pow_"):
+            _, exp = name.split("_")
+            weight = t.pow(float(exp))
+        else:
+            raise NotImplementedError
+        return rearrange(weight, "ng -> ng 1 1 1")
+
+    def do(self, txt, flex=False):
+        for key in self.keys:
+            if flex:
+                if txt in key:
+                    return True
+            else:
+                if txt == key:
+                    return True
+        return False

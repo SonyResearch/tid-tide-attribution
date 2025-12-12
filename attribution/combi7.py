@@ -24,16 +24,23 @@ class Attributor(object):
         tdown=None,
         tweight=None,  # "pow_0.2",
         deltas=[0.5, 1],
-        alphas=[1, 1, 1],
+        alphas=[
+            1,  # f(x)
+            1,  # activ
+            1,  # grad
+            1,  # grad_nx1
+            # 1, # grad_nx2
+            1,  # grad_y
+        ],
         eps=1e-9,
         normalize=True,
+        use_dotproduct=False,
         use_cfg=True,
         use_heun=False,
         use_noise2=False,
+        use_output_backward=False,
         seed=45,
     ):
-        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
-
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
@@ -50,9 +57,24 @@ class Attributor(object):
         self.alphas = torch.FloatTensor(alphas).unsqueeze(0).to(self.fabric.device)
         self.eps = eps
         self.normalize = normalize
+        self.use_dotproduct = use_dotproduct
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
+        self.use_output_backward = use_output_backward
+
+        self.activation = {}
+
+        def getActivation(name):
+            def hook(model, input, output):
+                self.activation[name] = output.detach()
+
+            return hook
+
+        self.hooks = []
+        for name, module in self.model.named_modules():
+            if "." in name and name.split(".")[-2] == "dit_backbone":
+                self.hooks.append(module.register_forward_hook(getActivation(name)))
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -68,6 +90,7 @@ class Attributor(object):
     ):
         if DEBUG_MODE:
             print("!!!!! Running in DEBUG mode !!!!!")
+
         # Dataloader
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
@@ -109,7 +132,9 @@ class Attributor(object):
                 tsteps2_ = rearrange(tsteps2, "ng -> ng 1 1 1")
                 rand = torch.randn_like(xtra)
                 noised1 = xtra + tsteps1_ * rand
-                noised2 = xtra + tsteps2_ * rand
+                noised2 = xtra + 0.99 * tsteps2_ * (
+                    rand + 0.01 * torch.randn_like(xtra)
+                )  # hacky...
                 cond = repeat(ytra, "1 d -> ng d", ng=ng)
                 target = repeat(xtra, "1 c h w -> ng c h w", ng=ng)
                 grad = self.collect_gradients(
@@ -121,7 +146,7 @@ class Attributor(object):
                     for k in range(len(gsigma)):
                         gsigma[k] += grad[k].pow(2)
                     count += 1
-                    if DEBUG_MODE and count >= 500:
+                    if DEBUG_MODE and count >= 250:
                         break
             with torch.inference_mode():
                 gmask = []
@@ -132,8 +157,8 @@ class Attributor(object):
                     )
                     gmask.append(gsigma[k] > self.eps)
         else:
-            aux = [None] * (4 if self.use_noise2 else 3)
-            gpred = aux
+            aux = [None] * self.alphas.size(-1)
+            gsigma = aux
             gmask = aux
 
         # Compare gradients
@@ -171,7 +196,10 @@ class Attributor(object):
                         if self.normalize:
                             gg = torch.where(gm, gg / gs, 0)
                             gt = torch.where(gm, gt / gs, 0)
-                        tmp = tops.cosine_similarity(gg, gt, dim=-1, keepdim=True)
+                        if self.use_dotproduct:
+                            tmp = (gg * gt).mean(-1, keepdim=True)
+                        else:
+                            tmp = tops.cosine_similarity(gg, gt, dim=-1, keepdim=True)
                         tmp = tmp.mean(0, keepdim=True)
                         sim.append(tmp)
                     sim = torch.cat(sim, dim=-1)  # 1,3
@@ -186,6 +214,7 @@ class Attributor(object):
                 print()
                 print(all_sim.size())
                 print(all_sim)
+                print(torch.corrcoef(all_sim.T))
                 sys.exit()
             # ----------------
             # Similarity weights
@@ -200,10 +229,15 @@ class Attributor(object):
 
     def collect_gradients(self, nx1, nx2, t1, t2, t_weight, y, x):
         # Forward-backward
+        self.activation = {}
         nx1 = nx1.clone().requires_grad_(True)
         nx2 = nx2.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
         p = self.model_prediction(nx1, nx2, t1, t2, y)
-        loss = (t_weight.pow(2) * (x - p).pow(2)).mean()
+        if self.use_output_backward:
+            loss = (t_weight * p).mean()
+        else:
+            loss = (t_weight * (x - p)).pow(2).mean()
         self.model.zero_grad()
         self.fabric.backward(loss)
         # Collect grads
@@ -211,35 +245,30 @@ class Attributor(object):
         for par in self.model.parameters():
             grads.append(par.grad.flatten())
         grads = torch.cat(grads, dim=0)
+        # Collect activations
+        activ = []
+        for val in self.activation.values():
+            val = val.contiguous().view(len(val), -1)
+            val = (val - val.mean(-1, keepdim=True)) / (
+                val.std(-1, keepdim=True) + self.eps
+            )
+            activ.append(val)
+        activ = torch.cat(activ, dim=-1)
         # Return
         ret = [
-            rearrange(p, "b c h w -> b (c h w)"),
-            rearrange(grads, "d -> 1 d"),
-            rearrange(nx1.grad, "b c h w -> b (c h w)"),
+            rearrange(p.detach(), "b c h w -> b (c h w)"),
+            activ.detach(),
+            rearrange(grads.detach(), "d -> 1 d"),
+            rearrange(nx1.grad.detach(), "b c h w -> b (c h w)"),
         ]
         if self.use_noise2:
-            ret += [rearrange(nx2.grad, "b c h w -> b (c h w)")]
+            ret += [rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")]
+        ret += [y.grad.detach()]
         return ret
-
-    def get_t_weight(self, t, name):
-        if name is None or name == "ones":
-            weight = torch.ones_like(t)
-        elif name == "edm_loss":
-            weight = (
-                (t**2 + self.model.sigma_data**2) / (t * self.model.sigma_data) ** 2
-            ).sqrt()
-        elif name == "score":
-            weight = 1 / t
-        elif name.startswith("pow_"):
-            _, exp = name.split("_")
-            weight = t.pow(float(exp))
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "ng -> ng 1 1 1")
 
     def model_prediction(self, nx1, nx2, t1, t2, y):
         # Expects:
-        #    nx = b,c,h,w
+        #    nx1,nx2 = b,c,h,w
         #    t1,t2 = b
         #    y = b,d
         assert t1.min() > self.eps
@@ -272,3 +301,19 @@ class Attributor(object):
             p2 = self.model(nx2, t2, y=y)
         # Weighting
         return (A * p1 + B * p2) / (A + B)
+
+    def get_t_weight(self, t, name):
+        if name is None or name == "ones":
+            weight = torch.ones_like(t)
+        elif name == "edm_loss":
+            weight = (
+                (t**2 + self.model.sigma_data**2) / (t * self.model.sigma_data) ** 2
+            ).sqrt()
+        elif name == "score":
+            weight = 1 / t
+        elif name.startswith("pow_"):
+            _, exp = name.split("_")
+            weight = t.pow(float(exp))
+        else:
+            raise NotImplementedError
+        return rearrange(weight, "ng -> ng 1 1 1")

@@ -1,13 +1,14 @@
 import sys, os
 import torch
 from einops import rearrange, repeat
-from scipy import stats
 
-from utils import print_utils
+from utils import print_utils, pytorch_utils
 from lib import tensor_ops as tops
 from lib import runningstats
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
+
+DEBUG_MODE = True
 
 
 class Attributor(object):
@@ -19,32 +20,69 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 1],
-        tdown=2,
-        alphas=[0.1, 0.1],
-        seed=45,
+        tinterval=[0, 0.5],
+        tdown=None,
+        tweight=None,  # "pow_0.2",
+        deltas=[1, 1],
+        alphas={
+            "x": 1,
+            "y": 1,
+            "F": 1,
+            "A": 1,
+            "gFp": 1,
+            "gFx": 1,
+            "gFy": 1,
+            "gLp": 1,
+            "gLx": 1,
+            "gLy": 1,
+        },
+        normalize=True,
+        use_dotproduct=False,
+        use_cfg=True,
+        use_heun=True,
+        use_noise2=True,
         eps=1e-9,
+        seed=45,
     ):
-        assert tinterval[1] >= tinterval[0] and tinterval[0] >= 0 and tinterval[1] <= 1
-
         self.conf = conf
         self.cfg = self.conf.model.sampler.cfg
         self.fabric = fabric
         self.fabric.seed_everything(seed, workers=True)
         self.model = model
-        self.model.eval()
+        self.model.train()
+        for p in self.model.parameters():
+            p.requires_grad = True
         self.method_path = method_path
-        self.device = device
         self.tinterval = torch.FloatTensor(tinterval)
-        self.tdown = tdown
-        self.alpha_x, self.alpha_y = alphas
+        self.tdown = max(1, int(tdown)) if tdown is not None else 1
+        self.tweight = tweight
+        self.delta_x, self.delta_y = deltas
+        self.alphas = alphas
+        self.keys = list(self.alphas.keys())
+        self.normalize = normalize
+        self.use_dotproduct = use_dotproduct
+        self.use_cfg = use_cfg
+        self.use_heun = use_heun
+        self.use_noise2 = use_noise2
         self.eps = eps
+
+        self.activation = {}
+
+        def getActivation(name):
+            def hook(model, input, output):
+                self.activation[name] = output.detach()
+
+            return hook
+
+        self.hooks = []
+        for name, module in self.model.named_modules():
+            if "." in name and name.split(".")[-2] == "dit_backbone":
+                self.hooks.append(module.register_forward_hook(getActivation(name)))
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
-    @torch.inference_mode()
     def run(
         self,
         dl_train,
@@ -53,148 +91,279 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        if DEBUG_MODE:
+            print("!!!!! Running in DEBUG mode !!!!!")
+
+        # Dataloader
+        dl_train = torch.utils.data.DataLoader(
+            dl_train.dataset,
+            batch_size=1,
+            shuffle=False,
+            num_workers=8,
+            prefetch_factor=7,
+            drop_last=False,
+        )
+        dl_train = self.fabric.setup_dataloaders(dl_train)
+
         # Get items we need
         xgen = samp_gen_attrib_x  # bg,c,h,w
         ygen = samp_gen_attrib_y  # bg,d
-        ngenx = extra["noised1"][:, 0]  # bg,c,h,w
+        nxgen1 = extra["noised1"]  # bg,ng,c,h,w
+        nxgen2 = torch.cat([extra["noised2"], nxgen1[:, -1:]], dim=1)  # bg,ng,c,h,w
         tsteps = extra["t_steps"][0]  # ng+1
-        bg = len(xgen)
-        ng = len(tsteps)
 
         # Select t interval
-        if self.tdown is not None:
-            tsteps = tsteps[:: self.tdown]
-        tmin, tmax = (self.tinterval * (len(tsteps) - 1)).long().tolist()
+        tmin, tmax = (self.tinterval * (len(tsteps) - 2)).long().tolist()
         tmax += 1 if tmax == tmin else 0
-        tsteps1 = tsteps[tmin:tmax]
-        tsteps2 = tsteps[tmin + 1 : tmax + 1]
-        includes_last_sampling_step = tsteps2[-1] < self.eps
+        t = torch.arange(tmin, tmax + 1, self.tdown)
+        nxgen1 = nxgen1[:, t]
+        nxgen2 = nxgen2[:, t]
+        tsteps1 = tsteps[t]
+        tsteps2 = tsteps[t + 1]
+        tsteps_w = self.get_t_weight(tsteps1, self.tweight)
+        print("t-weights =", tsteps_w.flatten())
+        bg = len(xgen)
         ng = len(tsteps1)
 
-        # Heun predictions
-        def heun_pred_loop(
-            noised, tstep1, tstep2, cond, interm_noises=None, interm_t=None
-        ):
-            # Prepare
-            tstep1_ = rearrange(tstep1, "k -> 1 k 1 1 1")
-            tstep2_ = rearrange(tstep2, "k -> 1 k 1 1 1")
-            tdelta_ = tstep2_ - tstep1_
-            A = 1 / tstep1_ + tdelta_ / (tstep1_ * tstep2_)
-            B = 1 / tstep2_
-            if includes_last_sampling_step:
-                A[:, -1] = 1
-                B[:, -1] = 0
-            pred1 = []
-            pred2 = []
+        # Get gradient stats
+        if self.normalize:
+            sigma = {}
+            count = 0
+            for batch in self.progbar(dl_train, desc="Stats"):
+                idx, xtra, ytra = batch[:3]
+                tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
+                tsteps2_ = rearrange(tsteps2, "ng -> ng 1 1 1")
+                rand = torch.randn_like(xtra)
+                noised1 = xtra + tsteps1_ * rand
+                noised2 = xtra + 0.99 * tsteps2_ * (
+                    rand + 0.01 * torch.randn_like(xtra)
+                )  # hacky...
+                cond = repeat(ytra, "1 d -> ng d", ng=ng)
+                target = repeat(xtra, "1 c h w -> ng c h w", ng=ng)
+                values = self.collect_values(
+                    noised1, noised2, tsteps1, tsteps2, tsteps_w, cond, target, target
+                )
+                with torch.inference_mode():
+                    for key in self.keys:
+                        if key not in sigma:
+                            sigma[key] = 0
+                        sigma[key] += values[key].pow(2)
+                    count += 1
+                    if DEBUG_MODE and count >= 250:
+                        break
+            with torch.inference_mode():
+                mask = {}
+                for key in self.keys:
+                    sigma[key] = (sigma[key] / count).sqrt()
+                    print(
+                        f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
+                    )
+                    mask[key] = sigma[key] > self.eps
 
-            def denoise(x, t, y):
-                t = torch.as_tensor([t] * len(x), device=x.device)
-                Dx = self.cfg * self.model(x, t, y=y)
-                if self.cfg != 1:
-                    Dx += (1 - self.cfg) * self.model(x, t)
-                return Dx
-
-            # Sampler loop
-            x_next = noised.clone()
-            for i, (t_cur, t_next) in enumerate(zip(tstep1, tstep2)):
-                x_cur = x_next
-                if interm_noises is not None:
-                    x_hat = x_cur + interm_noises[i]
-                    t_hat = t_cur + interm_t[i]
-                else:
-                    x_hat = x_cur
-                    t_hat = t_cur
-                # 1st order
-                d_phi = denoise(x_hat, t_hat, cond)
-                d_cur = (x_hat - d_phi) / t_hat
-                x_next = x_hat + (t_next - t_hat) * d_cur
-                pred1.append(d_phi)
-                # 2nd order
-                if not (includes_last_sampling_step and i == len(tstep2) - 1):
-                    d_phi = denoise(x_next, t_next, cond)
-                    d_prime = (x_next - d_phi) / t_next
-                    x_next = x_hat + (t_next - t_hat) * (d_cur + d_prime) / 2
-                pred2.append(d_phi)
-            # Weighting
-            pred1 = torch.stack(pred1, dim=1)
-            pred2 = torch.stack(pred2, dim=1)
-            pred = (A * pred1 + B * pred2) / (A + B)
-            return x_next, pred
-
-        # # Estimate typical variability
-        # dl_train_shuf = torch.utils.data.DataLoader(
-        #     dl_train.dataset,
-        #     batch_size=dl_train.batch_size,
-        #     shuffle=True,
-        #     num_workers=8,
-        #     drop_last=True,
-        #     persistent_workers=False,
-        #     pin_memory=True,
-        # )
-        # dl_train_shuf = self.fabric.setup_dataloaders(dl_train_shuf)
-        # stats = runningstats.Stats(dim=0, eps=self.eps)
-        # for batch in self.progbar(dl_train_shuf, desc="Typical variability"):
-        #     _, xtra, ytra = batch[:3]
-        #     xa, xb = xtra.chunk(2, dim=0)
-        #     ya, yb = ytra.chunk(2, dim=0)
-        #     xb = xa + self.alpha * (xb - xa)
-        #     yb = ya + self.alpha * (yb - ya)
-        #     noise = tsteps1[0] * torch.randn_like(xa)
-        #     _, preda = heun_pred_loop(xa + noise, tsteps1, tsteps2, ya)
-        #     _, predb = heun_pred_loop(xb + noise, tsteps1, tsteps2, yb)
-        #     dist = (preda - predb).pow(2)
-        #     stats.add(dist)
-        #     # if stats.count > 500:
-        #     #     break
-
-        # pgen
-        xgen, pgen = heun_pred_loop(ngenx, tsteps1, tsteps2, ygen)
-
-        # Loop generated samples
-        print("Loop...")
+        # Compare gradients
         ret_idx = []
         for i in range(bg):
             ii = [i]  # trick to keep the dim
             desc = f"Sample {i+1:2d}/{bg:2d}"
-            # Loop training data
+            # Get generated info
+            ngen1 = nxgen1[i]  # ng,c,h,w
+            ngen2 = nxgen2[i]  # ng,c,h,w
+            cgen = repeat(ygen[ii], "1 d -> ng d", ng=ng)
+            tgen = repeat(xgen[i], "c h w -> ng c h w", ng=ng)
+            vgen = self.collect_values(
+                ngen1, ngen2, tsteps1, tsteps2, tsteps_w, cgen, tgen, tgen
+            )
+            # Loop timesteps
             all_idx = []
-            all_dist = []
-            all_euc = []
+            all_sim = []
+            # Loop training data
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
-                # ptra
-                ntrax = ngenx[ii] + self.alpha_x * (xtra - xgen[ii])
-                ctra = ygen[ii] + self.alpha_y * (ytra - ygen[ii])
-                _, ptra = heun_pred_loop(ntrax, tsteps1, tsteps2, ctra)
-                # Different
-                dist = (pgen[ii] - ptra).pow(2)  # bt,ng,c,h,w
-                # dist = stats.zscore(dist)
-                dist = dist.mean((-1, -2, -3)).sqrt()  # bt,ng
-                euc = (xgen[ii] - xtra).pow(2).sum((-1, -2, -3))
-                # print()
-                # print(dist[10:20].T)
-                # input()
-                dist = dist.mean(-1)  # bt
-                # Append bt
-                all_idx.append(idx)
-                all_dist.append(dist)
-                all_euc.append(euc)
-                if len(all_idx) >= 4:
-                    break
+                # Get trainpoint info
+                ntra1 = nxgen1[i] + self.delta_x * (xtra - xgen[ii])
+                ntra2 = nxgen2[i] + self.delta_x * (xtra - xgen[ii])
+                ctra = ygen[ii] + self.delta_y * (ytra - ygen[ii])
+                ctra = repeat(ctra, "1 d -> ng d", ng=ng)
+                ttra = xgen[ii] + self.delta_x * (xtra - xgen[ii])
+                ttra = repeat(ttra, "1 c h w -> ng c h w", ng=ng)
+                vtra = self.collect_values(
+                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, tgen, ttra
+                )
+                # Compute similarity
+                with torch.inference_mode():
+                    sim = []
+                    for key in self.keys:
+                        vg, vt = vgen[key], vtra[key]
+                        if self.normalize:
+                            vg = torch.where(mask[key], vg / sigma[key], 0)
+                            vt = torch.where(mask[key], vt / sigma[key], 0)
+                        if self.use_dotproduct:
+                            tmp = (vg * vt).mean(-1, keepdim=True)
+                        else:
+                            tmp = tops.cosine_similarity(vg, vt, dim=-1, keepdim=True)
+                        tmp = tmp.mean(0, keepdim=True)
+                        sim.append(tmp)
+                    sim = torch.cat(sim, dim=-1)  # 1,n
+                    all_idx.append(idx)
+                    all_sim.append(sim)
+                    if DEBUG_MODE and len(all_sim) >= 32:
+                        break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_dist = torch.cat(all_dist, dim=0)  # bt
-            all_euc = torch.cat(all_euc, dim=0)
-
-            rho = stats.kendalltau(
-                all_dist.cpu().numpy(), all_euc.cpu().numpy()
-            ).statistic
-            print(rho)
-            input()
-
+            all_sim = torch.cat(all_sim, dim=0)  # bt,n
+            # --- Analysis ---
+            if DEBUG_MODE:
+                print()
+                print(self.keys)
+                print(all_sim.size())
+                print(all_sim)
+                print(torch.corrcoef(all_sim.T))
+                input()
+                # sys.exit()
+            # ----------------
+            # Similarity weights
+            all_sim -= all_sim.median(0, keepdim=True).values
+            all_sim /= all_sim.abs().amax(0, keepdim=True) + self.eps
+            for k, key in enumerate(self.keys):
+                all_sim[:, k] *= self.alphas[key]
+            all_sim = all_sim.sum(-1)
             # Collect indices
-            isort = all_dist.argsort(descending=False)
+            isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
                 isort = isort[:top_k_attrib]
             ret_idx.append(all_idx[isort].cpu())
         ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
+
+    def collect_values(self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt):
+        # Prepare
+        self.activation = {}
+        ret = {}
+        # x and y
+        if self.do("x"):
+            ret["x"] = rearrange(xalt.detach(), "b c h w -> b (c h w)")
+        if self.do("y"):
+            ret["y"] = y.detach()
+        # F and A
+        nx1 = nx1.clone().requires_grad_(True)
+        nx2 = nx2.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        p = self.model_prediction(nx1, nx2, t1, t2, y)
+        if self.do("F"):
+            ret["F"] = rearrange(p.detach(), "b c h w -> b (c h w)")
+        if self.do("A"):
+            activ = []
+            for val in self.activation.values():
+                val = val.detach().contiguous().view(len(val), -1)
+                # val = (val - val.mean(-1, keepdim=True)) / (
+                #     val.std(-1, keepdim=True) + self.eps
+                # )
+                activ.append(val)
+            ret["A"] = torch.cat(activ, dim=-1)
+        # gL
+        if self.do("gL", flex=True):
+            loss = (t_weight * (xtrue - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gLp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gLp"] = torch.cat(grads, dim=-1)
+            if self.do("gLx"):
+                ret["gLx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
+                ret["gLx"] *= 1000
+            if self.do("gLy"):
+                ret["gLy"] = y.grad.detach()
+                ret["gLy"] *= 10
+        # gF
+        if self.do("gF", flex=True):
+            loss = (t_weight * p).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gFp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gFp"] = torch.cat(grads, dim=-1)
+            if self.do("gFx"):
+                ret["gFx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gFx"] = torch.cat([ret["gFx"], aux], dim=0)
+                ret["gFx"] *= 1000
+            if self.do("gFy"):
+                ret["gFy"] = y.grad.detach()
+                ret["gFy"] *= 10
+        # Return
+        return ret
+
+    def model_prediction(self, nx1, nx2, t1, t2, y):
+        # Expects:
+        #    nx1,nx2 = b,c,h,w
+        #    t1,t2 = b
+        #    y = b,d
+        assert t1.min() > self.eps
+        # Prepare
+        t1_ = rearrange(t1, "k -> k 1 1 1")
+        t2_ = rearrange(t2, "k -> k 1 1 1")
+        A = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
+        B = 1 / t2_
+        sel = t2 < self.eps
+        if sel.any():
+            t2[sel] = t1[sel]
+            A[sel] = 1
+            B[sel] = 0
+        # Predictions
+        if self.use_cfg:
+            p1 = self.cfg * self.model(nx1, t1, y=y) + (1 - self.cfg) * self.model(
+                nx1, t1
+            )
+        else:
+            p1 = self.model(nx1, t1, y=y)
+        if not self.use_heun:
+            return p1
+        if not self.use_noise2:
+            nx2 = nx1 + (t2_ - t1_) * (nx1 - p1) / t1_
+        if self.use_cfg:
+            p2 = self.cfg * self.model(nx2, t2, y=y) + (1 - self.cfg) * self.model(
+                nx2, t2
+            )
+        else:
+            p2 = self.model(nx2, t2, y=y)
+        # Weighting
+        return (A * p1 + B * p2) / (A + B)
+
+    def get_t_weight(self, t, name):
+        if name is None or name == "ones":
+            weight = torch.ones_like(t)
+        elif name == "edm_loss":
+            weight = (
+                (t**2 + self.model.sigma_data**2) / (t * self.model.sigma_data) ** 2
+            ).sqrt()
+        elif name == "score":
+            weight = 1 / t
+        elif name.startswith("pow_"):
+            _, exp = name.split("_")
+            weight = t.pow(float(exp))
+        else:
+            raise NotImplementedError
+        return rearrange(weight, "ng -> ng 1 1 1")
+
+    def do(self, txt, flex=False):
+        for key in self.keys:
+            if flex:
+                if txt in key:
+                    return True
+            else:
+                if txt == key:
+                    return True
+        return False
