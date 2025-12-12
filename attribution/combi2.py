@@ -13,6 +13,8 @@ DEBUG_MODE = False
 
 class Attributor(object):
 
+    ###########################################################################
+
     def __init__(
         self,
         conf,
@@ -83,6 +85,8 @@ class Attributor(object):
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
 
+    ###########################################################################
+
     def run(
         self,
         dl_train,
@@ -125,7 +129,7 @@ class Attributor(object):
         bg = len(xgen)
         ng = len(tsteps1)
 
-        # Get gradient stats
+        # Get value stats
         if self.normalize:
             sigma = {}
             count = 0
@@ -160,7 +164,7 @@ class Attributor(object):
                     )
                     mask[key] = sigma[key] > self.eps
 
-        # Compare gradients
+        # Compare values
         ret_idx = []
         for i in range(bg):
             ii = [i]  # trick to keep the dim
@@ -173,10 +177,9 @@ class Attributor(object):
             vgen = self.collect_values(
                 ngen1, ngen2, tsteps1, tsteps2, tsteps_w, cgen, tgen, tgen
             )
-            # Loop timesteps
+            # Loop training data
             all_idx = []
             all_sim = []
-            # Loop training data
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # Get trainpoint info
@@ -187,7 +190,7 @@ class Attributor(object):
                 ttra = xgen[ii] + self.delta_x * (xtra - xgen[ii])
                 ttra = repeat(ttra, "1 c h w -> ng c h w", ng=ng)
                 vtra = self.collect_values(
-                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, tgen, ttra
+                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, ttra, ttra
                 )
                 # Compute similarity
                 with torch.inference_mode():
@@ -225,7 +228,7 @@ class Attributor(object):
             all_sim /= all_sim.abs().amax(0, keepdim=True) + self.eps
             for k, key in enumerate(self.keys):
                 all_sim[:, k] *= self.alphas[key]
-            all_sim = all_sim.sum(-1)
+            all_sim = all_sim.sum(-1)  # bt
             # Collect indices
             isort = all_sim.argsort(descending=True)
             if len(isort) > top_k_attrib:
@@ -234,9 +237,14 @@ class Attributor(object):
         ret_idx = torch.stack(ret_idx, dim=0)
         return ret_idx
 
+    ###########################################################################
+
     def collect_values(self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt):
         # Prepare
         self.activation = {}
+        nx1 = nx1.clone().requires_grad_(True)
+        nx2 = nx2.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
         ret = {}
         # x and y
         if self.do("x"):
@@ -244,9 +252,6 @@ class Attributor(object):
         if self.do("y"):
             ret["y"] = y.detach()
         # F and A
-        nx1 = nx1.clone().requires_grad_(True)
-        nx2 = nx2.clone().requires_grad_(True)
-        y = y.clone().requires_grad_(True)
         p = self.model_prediction(nx1, nx2, t1, t2, y)
         if self.do("F"):
             ret["F"] = rearrange(p.detach(), "b c h w -> b (c h w)")
@@ -306,6 +311,8 @@ class Attributor(object):
         # Return
         return ret
 
+    ###########################################################################
+
     def model_prediction(self, nx1, nx2, t1, t2, y):
         # Expects:
         #    nx1,nx2 = b,c,h,w
@@ -342,6 +349,8 @@ class Attributor(object):
         # Weighting
         return (A * p1 + B * p2) / (A + B)
 
+    ###########################################################################
+
     def get_t_weight(self, t, name):
         if name is None or name == "ones":
             weight = torch.ones_like(t)
@@ -367,3 +376,5 @@ class Attributor(object):
                 if txt == key:
                     return True
         return False
+
+    ###########################################################################
