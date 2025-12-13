@@ -27,19 +27,23 @@ class Attributor(object):
         tweight=None,  # "pow_0.2",
         deltas=[1, 1],
         alphas={
-            # "x": 1,
-            # "y": 1,
+            "x": 0.1,
+            "y": 0.1,
             "F": 1,
+            # "E": 1,
             # "A": 1,
             # "gFp": 1,
             # "gFx": 1,
-            # "gFy": 1,
+            "gFy": 0.15,
             # "gLp": 1,
             # "gLx": 1,
             # "gLy": 1,
+            # "gCp": 1,
+            # "gCx": 1,
+            # "gCy": 1,
         },
         normalize=True,
-        use_dotproduct=False,
+        use_dotproduct=True,
         use_cfg=True,
         use_heun=True,
         use_noise2=False,
@@ -190,7 +194,7 @@ class Attributor(object):
                 ttra = xgen[ii] + self.delta_x * (xtra - xgen[ii])
                 ttra = repeat(ttra, "1 c h w -> ng c h w", ng=ng)
                 vtra = self.collect_values(
-                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, ttra, ttra
+                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, tgen, ttra
                 )
                 # Compute similarity
                 with torch.inference_mode():
@@ -255,6 +259,9 @@ class Attributor(object):
         p = self.model_prediction(nx1, nx2, t1, t2, y)
         if self.do("F"):
             ret["F"] = rearrange(p.detach(), "b c h w -> b (c h w)")
+        if self.do("E"):
+            e = xalt - p
+            ret["E"] = rearrange(e.detach(), "b c h w -> b (c h w)")
         if self.do("A"):
             activ = []
             for val in self.activation.values():
@@ -264,28 +271,6 @@ class Attributor(object):
                 # )
                 activ.append(val)
             ret["A"] = torch.cat(activ, dim=-1)
-        # gL
-        if self.do("gL", flex=True):
-            loss = (t_weight * (xtrue - p)).pow(2).mean()
-            nx1.grad = None
-            nx2.grad = None
-            y.grad = None
-            self.model.zero_grad()
-            self.fabric.backward(loss, retain_graph=True)
-            if self.do("gLp"):
-                grads = []
-                for par in self.model.parameters():
-                    grads.append(par.grad.detach().view(1, -1))
-                ret["gLp"] = torch.cat(grads, dim=-1)
-            if self.do("gLx"):
-                ret["gLx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
-                if self.use_heun and self.use_noise2:
-                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
-                    ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
-                ret["gLx"] *= 1000
-            if self.do("gLy"):
-                ret["gLy"] = y.grad.detach()
-                ret["gLy"] *= 10
         # gF
         if self.do("gF", flex=True):
             loss = (t_weight * p).mean()
@@ -308,6 +293,50 @@ class Attributor(object):
             if self.do("gFy"):
                 ret["gFy"] = y.grad.detach()
                 ret["gFy"] *= 10
+        # gL
+        if self.do("gL", flex=True):
+            loss = (t_weight * (xalt - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gLp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gLp"] = torch.cat(grads, dim=-1)
+            if self.do("gLx"):
+                ret["gLx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
+                ret["gLx"] *= 1000
+            if self.do("gLy"):
+                ret["gLy"] = y.grad.detach()
+                ret["gLy"] *= 10
+        # gC
+        if self.do("gC", flex=True):
+            loss = (t_weight * (xtrue - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gCp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gCp"] = torch.cat(grads, dim=-1)
+            if self.do("gCx"):
+                ret["gCx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gCx"] = torch.cat([ret["gCx"], aux], dim=0)
+                ret["gCx"] *= 1000
+            if self.do("gCy"):
+                ret["gCy"] = y.grad.detach()
+                ret["gCy"] *= 10
         # Return
         return ret
 
