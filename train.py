@@ -33,7 +33,7 @@ if args.half_epochs:
 
 # Init pytorch
 torch.use_deterministic_algorithms(True)
-torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.benchmark = True
 torch.backends.cudnn.deterministic = True
 torch.set_float32_matmul_precision("medium")
 torch.autograd.set_detect_anomaly(False)
