@@ -27,8 +27,8 @@ class Attributor(object):
         tweight=None,  # "pow_0.2",
         deltas=[1, 1],
         alphas={
-            "x": 0.1,
-            "y": 0.1,
+            # "x": 0.1,
+            # "y": 0.1,
             "F": 1,
             # "E": 1,
             # "A": 1,
@@ -43,10 +43,10 @@ class Attributor(object):
             # "gCy": 1,
         },
         normalize=True,
-        use_dotproduct=True,
+        use_dotproduct=False,
         use_cfg=True,
         use_heun=True,
-        use_noise2=False,
+        use_noise2=True,
         eps=1e-9,
         seed=45,
     ):
