@@ -160,7 +160,7 @@ for instruct in args.what:
 
 # Create slurm arguments
 arguments = []
-arguments += ["--export ALL,OMP_NUM_THREADS=1"]
+arguments += ["--export ALL,OMP_NUM_THREADS=1,CUBLAS_WORKSPACE_CONFIG=:4096:8"]
 if not args.sbatch:
     arguments += ["--unbuffered"]
 arguments += [f"--job-name {jobname}"]

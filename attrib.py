@@ -36,8 +36,9 @@ conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_extra))
 ###############################################################################
 
 # Init pytorch
-torch.backends.cudnn.benchmark = True  # seems it is same speed as False?
-torch.backends.cudnn.deterministic = False
+torch.use_deterministic_algorithms(True)
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
 torch.set_float32_matmul_precision("medium")
 torch.autograd.set_detect_anomaly(False)
 
