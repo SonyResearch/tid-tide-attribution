@@ -120,16 +120,20 @@ class Attributor(object):
             idx, sim = self.compute_idx_sim(
                 dl_train, samp_gen_attrib_x, samp_gen_attrib_y, extra
             )
-            torch.save([self.keys, idx, sim], fn_idx_sim)
+            self.fabric.barrier()
+            idx = pytorch_utils.gather_and_cat(self.fabric, idx, dim=1).cpu()
+            sim = pytorch_utils.gather_and_cat(self.fabric, sim, dim=1).cpu()
+            if self.fabric.is_global_zero:
+                torch.save([self.keys, idx, sim], fn_idx_sim)
         else:
-            print("Load idx and sim (and overwrite self.keys)...")
+            self.fabric.print("Load idx and sim (and overwrite self.keys)...")
             self.keys, idx, sim = torch.load(
                 fn_idx_sim, weights_only=True, map_location="cpu"
             )
-            print(self.keys)
-            print(sim.size())
             for key in self.keys:
                 assert key in self.alphas, f"Wrong alpha key {key} (or wrong file load)"
+        self.fabric.print(self.keys)
+        self.fabric.print(f"Collected {len(sim)} items of size {sim[0].size()}")
         # --- Analysis ---
         if DEBUG_MODE:
             for i in range(len(sim)):
@@ -141,7 +145,7 @@ class Attributor(object):
                 input()
             # sys.exit()
         # ----------------
-        print("Similarity combination...")
+        self.fabric.print("Similarity combination...")
         # Similarity weights;  sim = bg,bt,n
         sim -= sim.median(1, keepdim=True).values
         sim /= sim.abs().amax(1, keepdim=True) + self.eps
@@ -156,6 +160,7 @@ class Attributor(object):
                 isort = isort[:top_k_attrib]
             ret_idx.append(idx[i, isort])
         ret_idx = torch.stack(ret_idx, dim=0)  # bg,top_k
+        self.fabric.print("Return")
         return ret_idx
 
     def compute_idx_sim(
@@ -169,7 +174,7 @@ class Attributor(object):
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
             batch_size=1,
-            shuffle=False,
+            shuffle=True,
             num_workers=8,
             prefetch_factor=7,
             drop_last=False,
@@ -192,7 +197,7 @@ class Attributor(object):
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         tsteps_w = self.get_t_weight(tsteps1, self.tweight)
-        print("t-weights =", tsteps_w.flatten())
+        self.fabric.print("t-weights =", tsteps_w.flatten())
         bg = len(xgen)
         ng = len(tsteps1)
 
@@ -222,15 +227,16 @@ class Attributor(object):
                             sigma[key] = 0
                         sigma[key] += values[key].pow(2)
                     count += 1
-                    if DEBUG_MODE and count >= 250:
+                    if DEBUG_MODE and count >= 100:
                         break
             with torch.inference_mode():
                 mask = {}
                 for key in self.keys:
                     if key in self.immetrics.which:
+                        self.fabric.print(f"Sigma stats ({key}) = None")
                         continue
                     sigma[key] = (sigma[key] / count).sqrt()
-                    print(
+                    self.fabric.print(
                         f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
                     )
                     mask[key] = sigma[key] > self.eps
@@ -273,7 +279,6 @@ class Attributor(object):
                             tmp2 = ((xtra + 1) / 2).clamp(0, 1)
                             tmp = self.immetrics.calc(key, tmp1, tmp2).unsqueeze(-1)
                             tmp *= -1 if key == "lpips" else 1
-                            sim.append(tmp)
                         else:
                             vg, vt = vgen[key], vtra[key]
                             if self.normalize:
@@ -286,7 +291,7 @@ class Attributor(object):
                                     vg, vt, dim=-1, keepdim=True
                                 )
                             tmp = tmp.mean(0, keepdim=True)
-                            sim.append(tmp)
+                        sim.append(tmp)
                     sim = torch.cat(sim, dim=-1)  # 1,n
                     all_idx.append(idx)
                     all_sim.append(sim)
@@ -298,7 +303,7 @@ class Attributor(object):
             ret_sim.append(all_sim)
         ret_idx = torch.stack(ret_idx, dim=0)  # bg,bt
         ret_sim = torch.stack(ret_sim, dim=0)  # bg,bt,n
-        return ret_idx.cpu(), ret_sim.cpu()
+        return ret_idx, ret_sim
 
     ###########################################################################
 

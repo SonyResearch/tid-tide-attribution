@@ -17,6 +17,7 @@ parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
+parser.add_argument("--ngpus", type=int, default=1, required=False)
 args, args_extra = parser.parse_known_args()
 
 # Check what to do
@@ -72,9 +73,7 @@ def finalize(call, preorpost, in_trak_env=False):
         logpath = logpath_pre
     else:
         logpath = logpath_post
-    call += (
-        f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus=1"
-    )
+    call += f" slurm.jobname={jobname} slurm.logpath={logpath} slurm.nnodes=1 slurm.ngpus={args.ngpus}"
     call += f" seed={args.seed}"
     for ae in args_extra:
         if ae.startswith("pipe:"):
@@ -178,7 +177,9 @@ if "account" not in overrided_names:
     arguments += ["--account ds"]
 arguments += ["--nodes 1"]
 if "gres" not in overrided_names:
-    arguments += ["--gres gpu:1"]
+    arguments += [f"--gres gpu:{args.ngpus}"]
+if "ntasks-per-node" not in overrided_names:
+    arguments += [f"--ntasks-per-node {args.ngpus}"]
 
 # Prepare sh file
 if args.sbatch:

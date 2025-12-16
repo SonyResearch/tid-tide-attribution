@@ -361,9 +361,9 @@ class LogDict:
 ###################################################################################################
 
 
-def gather_and_cat(fabric, x):
+def gather_and_cat(fabric, x, dim=0):
     x = fabric.all_gather(x)
-    x = torch.cat(torch.unbind(x, dim=0), dim=0)
+    x = torch.cat(torch.unbind(x, dim=0), dim=dim)
     return x
 
 
