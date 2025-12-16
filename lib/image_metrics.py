@@ -23,6 +23,7 @@ class ImageMetrics:
                 "comp",
                 "bin",
             )
+        self.which = which
         self.batch_size = batch_size
         self.device = device
         if "lpips" in which or "comp" in which:

@@ -108,8 +108,9 @@ for instruct in args.what:
 
     # Train 1st model
     if instruct == "tpre":
-        lines.append("rm -rf " + logpath_pre)
-        lines.append("mkdir " + logpath_pre)
+        # lines.append("rm -rf " + logpath_pre)
+        # lines.append("mkdir " + logpath_pre)
+        lines.append("python scripts/prepare_folder.py " + logpath_pre + " pre")
         call = f"python train.py --conf=configs/{confname}.yaml"
         if args.subsample > 0:
             call += f" data.subsample_train={args.subsample}"
@@ -126,8 +127,9 @@ for instruct in args.what:
 
     # Attribution
     if instruct == "a":
-        lines.append("rm -rf " + logpath_post)
-        lines.append("mkdir " + logpath_post)
+        # lines.append("rm -rf " + logpath_post)
+        # lines.append("mkdir " + logpath_post)
+        lines.append("python scripts/prepare_folder.py " + logpath_post + " post")
         call = f"python attrib.py --method={args.attrib}" + get_arg_checkpoint("pre")
         call += f" --fn_samples={fn_samples_pre}"
         call += f" --fn_out={fn_attributed}"
