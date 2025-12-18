@@ -123,7 +123,7 @@ class Attributor(object):
             # block_size=20,  # useful for BasicProjector
             device=self.device,
             # use_half_precision=False,
-            max_batch_size=32,
+            max_batch_size=self.batch_size,
         )  # should be 8 or 16 or 32
         step_indices = torch.arange(self.loss_time_samples, device=self.device)
         sigma_max = self.conf.model.sampler.sigma_max
@@ -409,7 +409,7 @@ def move_to_cpu_and_free_gpu(tensor):
     return tensor
 
 
-def get_A_B(A, B, batch_size=5000):
+def get_A_B(A, B, batch_size=2048):
     """Compute the matrix product of A and B in a batched manner."""
     A_gpu = A.cuda()
     B_gpu = B.cuda()

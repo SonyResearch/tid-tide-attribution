@@ -122,7 +122,7 @@ class Attributor(object):
             # block_size=20,  # useful for BasicProjector
             device=self.device,
             # use_half_precision=False,
-            max_batch_size=32,
+            max_batch_size=self.batch_size,
         )  # should be 8 or 16 or 32
 
         step_indices = torch.arange(self.loss_time_samples, device=self.device)
