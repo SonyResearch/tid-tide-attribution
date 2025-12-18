@@ -9,7 +9,7 @@ from lib import runningstats, image_metrics
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
-LOAD_IDX_SIM = True
+LOAD_IDX_SIM = False
 
 
 class Attributor(object):
@@ -204,7 +204,7 @@ class Attributor(object):
         # Get value stats
         if self.normalize:
             sigma = {}
-            count = 0
+            count = torch.zeros(1, device=self.fabric.device)
             for batch in self.progbar(dl_train, desc="Stats"):
                 idx, xtra, ytra = batch[:3]
                 tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
@@ -231,10 +231,13 @@ class Attributor(object):
                         break
             with torch.inference_mode():
                 mask = {}
+                self.fabric.barrier()
+                count = self.fabric.all_gather(count).sum()
                 for key in self.keys:
                     if key in self.immetrics.which:
                         self.fabric.print(f"Sigma stats ({key}) = None")
                         continue
+                    sigma[key] = self.fabric.all_gather(sigma[key]).sum(0)
                     sigma[key] = (sigma[key] / count).sqrt()
                     self.fabric.print(
                         f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
