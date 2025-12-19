@@ -4,14 +4,17 @@ from einops import rearrange, repeat
 
 from utils import print_utils, pytorch_utils
 from lib import tensor_ops as tops
-from lib import runningstats
+from lib import runningstats, image_metrics
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
+LOAD_IDX_SIM = True
 
 
 class Attributor(object):
+
+    ###########################################################################
 
     def __init__(
         self,
@@ -23,22 +26,32 @@ class Attributor(object):
         tinterval=[0, 0.5],
         tdown=None,
         tweight=None,  # "pow_0.2",
-        deltas=[0.5, 1],
-        alphas=[
-            1,  # f(x)
-            1,  # activ
-            1,  # grad
-            1,  # grad_nx1
-            # 1, # grad_nx2
-            1,  # grad_y
-        ],
-        eps=1e-9,
+        deltas=[1, 1],
+        alphas={
+            "x": 0,
+            "y": 0,
+            "F": 1,
+            "lpips": 0,
+            "clip": 0,
+            "dino": 0,
+            "E": 0,
+            "A": 0,
+            "gFp": 0,
+            "gFx": 0.1,
+            "gFy": 0,
+            "gLp": 0,
+            "gLx": 0,
+            "gLy": 0,
+            "gCp": 0,
+            "gCx": 0,
+            "gCy": 0,
+        },
         normalize=True,
         use_dotproduct=False,
         use_cfg=True,
-        use_heun=False,
-        use_noise2=False,
-        use_output_backward=False,
+        use_heun=True,
+        use_noise2=True,
+        eps=1e-9,
         seed=45,
     ):
         self.conf = conf
@@ -46,23 +59,24 @@ class Attributor(object):
         self.fabric = fabric
         self.fabric.seed_everything(seed, workers=True)
         self.model = model
-        self.model.train()
-        for p in self.model.parameters():
-            p.requires_grad = True
         self.method_path = method_path
         self.tinterval = torch.FloatTensor(tinterval)
         self.tdown = max(1, int(tdown)) if tdown is not None else 1
         self.tweight = tweight
         self.delta_x, self.delta_y = deltas
-        self.alphas = torch.FloatTensor(alphas).unsqueeze(0).to(self.fabric.device)
-        self.eps = eps
+        self.alphas = alphas
+        self.keys = list(self.alphas.keys())
         self.normalize = normalize
         self.use_dotproduct = use_dotproduct
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
-        self.use_output_backward = use_output_backward
-
+        self.eps = eps
+        # Gradients stuff
+        self.model.train()
+        for p in self.model.parameters():
+            p.requires_grad = True
+        # Hook/activation stuff
         self.activation = {}
 
         def getActivation(name):
@@ -75,10 +89,20 @@ class Attributor(object):
         for name, module in self.model.named_modules():
             if "." in name and name.split(".")[-2] == "dit_backbone":
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
-
+        # Image metrics stuff
+        which = []
+        for key in ["lpips", "clip", "dino"]:
+            if self.do(key):
+                which.append(key)
+        self.immetrics = image_metrics.ImageMetrics(
+            which=which, device=self.fabric.device
+        )
+        # Progbar
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
+
+    ###########################################################################
 
     def run(
         self,
@@ -90,12 +114,67 @@ class Attributor(object):
     ):
         if DEBUG_MODE:
             print("!!!!! Running in DEBUG mode !!!!!")
+        # Get similarities
+        fn_idx_sim = os.path.join(self.method_path, "combi-precomputed-idx_sim.pt")
+        if not LOAD_IDX_SIM:
+            idx, sim = self.compute_idx_sim(
+                dl_train, samp_gen_attrib_x, samp_gen_attrib_y, extra
+            )
+            self.fabric.barrier()
+            idx = pytorch_utils.gather_and_cat(self.fabric, idx, dim=1).cpu()
+            sim = pytorch_utils.gather_and_cat(self.fabric, sim, dim=1).cpu()
+            if self.fabric.is_global_zero:
+                torch.save([self.keys, idx, sim], fn_idx_sim)
+        else:
+            self.fabric.print("Load idx and sim (and overwrite self.keys)...")
+            self.keys, idx, sim = torch.load(
+                fn_idx_sim, weights_only=True, map_location="cpu"
+            )
+            for key in self.keys:
+                assert key in self.alphas, f"Wrong alpha key {key} (or wrong file load)"
+        self.fabric.print(self.keys)
+        self.fabric.print(f"Collected {len(sim)} items of size {sim[0].size()}")
+        # --- Analysis ---
+        if DEBUG_MODE:
+            for i in range(len(sim)):
+                print()
+                print(self.keys)
+                print(sim[i].size())
+                print(sim[i, :20])
+                print(torch.corrcoef(sim[i].T))
+                input()
+            # sys.exit()
+        # ----------------
+        self.fabric.print("Similarity combination...")
+        # Similarity weights;  sim = bg,bt,n
+        sim -= sim.median(1, keepdim=True).values
+        sim /= sim.abs().amax(1, keepdim=True) + self.eps
+        for k, key in enumerate(self.keys):
+            sim[:, :, k] *= self.alphas[key]
+        sim = sim.sum(-1)  # bg,bt
+        # Collect indices
+        ret_idx = []
+        for i in range(len(sim)):
+            isort = sim[i].argsort(descending=True)
+            if len(isort) > top_k_attrib:
+                isort = isort[:top_k_attrib]
+            ret_idx.append(idx[i, isort])
+        ret_idx = torch.stack(ret_idx, dim=0)  # bg,top_k
+        self.fabric.print("Return")
+        return ret_idx
 
+    def compute_idx_sim(
+        self,
+        dl_train,
+        samp_gen_attrib_x,
+        samp_gen_attrib_y,
+        extra,
+    ):
         # Dataloader
         dl_train = torch.utils.data.DataLoader(
             dl_train.dataset,
             batch_size=1,
-            shuffle=False,
+            shuffle=True,
             num_workers=8,
             prefetch_factor=7,
             drop_last=False,
@@ -118,14 +197,14 @@ class Attributor(object):
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         tsteps_w = self.get_t_weight(tsteps1, self.tweight)
-        print("t-weights =", tsteps_w.flatten())
+        self.fabric.print("t-weights =", tsteps_w.flatten())
         bg = len(xgen)
         ng = len(tsteps1)
 
-        # Get gradient stats
+        # Get value stats
         if self.normalize:
-            gsigma = None
-            count = 0
+            sigma = {}
+            count = torch.zeros(1, device=self.fabric.device)
             for batch in self.progbar(dl_train, desc="Stats"):
                 idx, xtra, ytra = batch[:3]
                 tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
@@ -137,32 +216,37 @@ class Attributor(object):
                 )  # hacky...
                 cond = repeat(ytra, "1 d -> ng d", ng=ng)
                 target = repeat(xtra, "1 c h w -> ng c h w", ng=ng)
-                grad = self.collect_gradients(
-                    noised1, noised2, tsteps1, tsteps2, tsteps_w, cond, target
+                values = self.collect_values(
+                    noised1, noised2, tsteps1, tsteps2, tsteps_w, cond, target, target
                 )
                 with torch.inference_mode():
-                    if gsigma is None:
-                        gsigma = [0] * len(grad)
-                    for k in range(len(gsigma)):
-                        gsigma[k] += grad[k].pow(2)
+                    for key in self.keys:
+                        if key in self.immetrics.which:
+                            continue
+                        if key not in sigma:
+                            sigma[key] = 0
+                        sigma[key] += values[key].pow(2)
                     count += 1
-                    if DEBUG_MODE and count >= 250:
+                    if DEBUG_MODE and count >= 100:
                         break
             with torch.inference_mode():
-                gmask = []
-                for k in range(len(gsigma)):
-                    gsigma[k] = (gsigma[k] / count).sqrt()
-                    print(
-                        f"Sigma stats ({k+1}) = {gsigma[k].min():.2e}, {gsigma[k].mean():.2e}, {gsigma[k].max():.2e}"
+                mask = {}
+                self.fabric.barrier()
+                count = self.fabric.all_gather(count).sum()
+                for key in self.keys:
+                    if key in self.immetrics.which:
+                        self.fabric.print(f"Sigma stats ({key}) = None")
+                        continue
+                    sigma[key] = self.fabric.all_gather(sigma[key]).sum(0)
+                    sigma[key] = (sigma[key] / count).sqrt()
+                    self.fabric.print(
+                        f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
                     )
-                    gmask.append(gsigma[k] > self.eps)
-        else:
-            aux = [None] * self.alphas.size(-1)
-            gsigma = aux
-            gmask = aux
+                    mask[key] = sigma[key] > self.eps
 
-        # Compare gradients
+        # Compare values
         ret_idx = []
+        ret_sim = []
         for i in range(bg):
             ii = [i]  # trick to keep the dim
             desc = f"Sample {i+1:2d}/{bg:2d}"
@@ -171,13 +255,12 @@ class Attributor(object):
             ngen2 = nxgen2[i]  # ng,c,h,w
             cgen = repeat(ygen[ii], "1 d -> ng d", ng=ng)
             tgen = repeat(xgen[i], "c h w -> ng c h w", ng=ng)
-            ggen = self.collect_gradients(
-                ngen1, ngen2, tsteps1, tsteps2, tsteps_w, cgen, tgen
+            vgen = self.collect_values(
+                ngen1, ngen2, tsteps1, tsteps2, tsteps_w, cgen, tgen, tgen
             )
-            # Loop timesteps
+            # Loop training data
             all_idx = []
             all_sim = []
-            # Loop training data
             for batch in self.progbar(dl_train, desc=desc):
                 idx, xtra, ytra = batch[:3]
                 # Get trainpoint info
@@ -185,86 +268,146 @@ class Attributor(object):
                 ntra2 = nxgen2[i] + self.delta_x * (xtra - xgen[ii])
                 ctra = ygen[ii] + self.delta_y * (ytra - ygen[ii])
                 ctra = repeat(ctra, "1 d -> ng d", ng=ng)
-                ttra = repeat(xgen[i], "c h w -> ng c h w", ng=ng)
-                gtra = self.collect_gradients(
-                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, ttra
+                ttra = xgen[ii] + self.delta_x * (xtra - xgen[ii])
+                ttra = repeat(ttra, "1 c h w -> ng c h w", ng=ng)
+                vtra = self.collect_values(
+                    ntra1, ntra2, tsteps1, tsteps2, tsteps_w, ctra, tgen, ttra
                 )
                 # Compute similarity
                 with torch.inference_mode():
                     sim = []
-                    for gs, gm, gg, gt in zip(gsigma, gmask, ggen, gtra):
-                        if self.normalize:
-                            gg = torch.where(gm, gg / gs, 0)
-                            gt = torch.where(gm, gt / gs, 0)
-                        if self.use_dotproduct:
-                            tmp = (gg * gt).mean(-1, keepdim=True)
+                    for key in self.keys:
+                        if key in self.immetrics.which and self.do(key):
+                            tmp1 = ((xgen[ii] + 1) / 2).clamp(0, 1)
+                            tmp2 = ((xtra + 1) / 2).clamp(0, 1)
+                            tmp = self.immetrics.calc(key, tmp1, tmp2).unsqueeze(-1)
+                            tmp *= -1 if key == "lpips" else 1
                         else:
-                            tmp = tops.cosine_similarity(gg, gt, dim=-1, keepdim=True)
-                        tmp = tmp.mean(0, keepdim=True)
+                            vg, vt = vgen[key], vtra[key]
+                            if self.normalize:
+                                vg = torch.where(mask[key], vg / sigma[key], 0)
+                                vt = torch.where(mask[key], vt / sigma[key], 0)
+                            if self.use_dotproduct:
+                                tmp = (vg * vt).mean(-1, keepdim=True)
+                            else:
+                                tmp = tops.cosine_similarity(
+                                    vg, vt, dim=-1, keepdim=True
+                                )
+                            tmp = tmp.mean(0, keepdim=True)
                         sim.append(tmp)
-                    sim = torch.cat(sim, dim=-1)  # 1,3
+                    sim = torch.cat(sim, dim=-1)  # 1,n
                     all_idx.append(idx)
                     all_sim.append(sim)
                     if DEBUG_MODE and len(all_sim) >= 32:
                         break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt,3
-            # --- Analysis ---
-            if DEBUG_MODE:
-                print()
-                print(all_sim.size())
-                print(all_sim)
-                print(torch.corrcoef(all_sim.T))
-                sys.exit()
-            # ----------------
-            # Similarity weights
-            all_sim = (all_sim * self.alphas).sum(-1)
-            # Collect indices
-            isort = all_sim.argsort(descending=True)
-            if len(isort) > top_k_attrib:
-                isort = isort[:top_k_attrib]
-            ret_idx.append(all_idx[isort].cpu())
-        ret_idx = torch.stack(ret_idx, dim=0)
-        return ret_idx
+            all_sim = torch.cat(all_sim, dim=0)  # bt,n
+            ret_idx.append(all_idx)
+            ret_sim.append(all_sim)
+        ret_idx = torch.stack(ret_idx, dim=0)  # bg,bt
+        ret_sim = torch.stack(ret_sim, dim=0)  # bg,bt,n
+        return ret_idx, ret_sim
 
-    def collect_gradients(self, nx1, nx2, t1, t2, t_weight, y, x):
-        # Forward-backward
+    ###########################################################################
+
+    def collect_values(self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt):
+        # Prepare
         self.activation = {}
         nx1 = nx1.clone().requires_grad_(True)
         nx2 = nx2.clone().requires_grad_(True)
         y = y.clone().requires_grad_(True)
+        ret = {}
+        # x and y
+        if self.do("x"):
+            ret["x"] = rearrange(xalt.detach(), "b c h w -> b (c h w)")
+        if self.do("y"):
+            ret["y"] = y.detach()
+        # F and A
         p = self.model_prediction(nx1, nx2, t1, t2, y)
-        if self.use_output_backward:
+        if self.do("F"):
+            ret["F"] = rearrange(p.detach(), "b c h w -> b (c h w)")
+        if self.do("E"):
+            e = xalt - p
+            ret["E"] = rearrange(e.detach(), "b c h w -> b (c h w)")
+        if self.do("A"):
+            activ = []
+            for val in self.activation.values():
+                val = val.detach().contiguous().view(len(val), -1)
+                # val = (val - val.mean(-1, keepdim=True)) / (
+                #     val.std(-1, keepdim=True) + self.eps
+                # )
+                activ.append(val)
+            ret["A"] = torch.cat(activ, dim=-1)
+        # gF
+        if self.do("gF", flex=True):
             loss = (t_weight * p).mean()
-        else:
-            loss = (t_weight * (x - p)).pow(2).mean()
-        self.model.zero_grad()
-        self.fabric.backward(loss)
-        # Collect grads
-        grads = []
-        for par in self.model.parameters():
-            grads.append(par.grad.flatten())
-        grads = torch.cat(grads, dim=0)
-        # Collect activations
-        activ = []
-        for val in self.activation.values():
-            val = val.contiguous().view(len(val), -1)
-            val = (val - val.mean(-1, keepdim=True)) / (
-                val.std(-1, keepdim=True) + self.eps
-            )
-            activ.append(val)
-        activ = torch.cat(activ, dim=-1)
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gFp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gFp"] = torch.cat(grads, dim=-1)
+            if self.do("gFx"):
+                ret["gFx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gFx"] = torch.cat([ret["gFx"], aux], dim=0)
+                ret["gFx"] *= 1000
+            if self.do("gFy"):
+                ret["gFy"] = y.grad.detach()
+                ret["gFy"] *= 10
+        # gL
+        if self.do("gL", flex=True):
+            loss = (t_weight * (xalt - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gLp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gLp"] = torch.cat(grads, dim=-1)
+            if self.do("gLx"):
+                ret["gLx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
+                ret["gLx"] *= 1000
+            if self.do("gLy"):
+                ret["gLy"] = y.grad.detach()
+                ret["gLy"] *= 10
+        # gC
+        if self.do("gC", flex=True):
+            loss = (t_weight * (xtrue - p)).pow(2).mean()
+            nx1.grad = None
+            nx2.grad = None
+            y.grad = None
+            self.model.zero_grad()
+            self.fabric.backward(loss, retain_graph=True)
+            if self.do("gCp"):
+                grads = []
+                for par in self.model.parameters():
+                    grads.append(par.grad.detach().view(1, -1))
+                ret["gCp"] = torch.cat(grads, dim=-1)
+            if self.do("gCx"):
+                ret["gCx"] = rearrange(nx1.grad.detach(), "b c h w -> b (c h w)")
+                if self.use_heun and self.use_noise2:
+                    aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
+                    ret["gCx"] = torch.cat([ret["gCx"], aux], dim=0)
+                ret["gCx"] *= 1000
+            if self.do("gCy"):
+                ret["gCy"] = y.grad.detach()
+                ret["gCy"] *= 10
         # Return
-        ret = [
-            rearrange(p.detach(), "b c h w -> b (c h w)"),
-            activ.detach(),
-            rearrange(grads.detach(), "d -> 1 d"),
-            rearrange(nx1.grad.detach(), "b c h w -> b (c h w)"),
-        ]
-        if self.use_noise2:
-            ret += [rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")]
-        ret += [y.grad.detach()]
         return ret
+
+    ###########################################################################
 
     def model_prediction(self, nx1, nx2, t1, t2, y):
         # Expects:
@@ -302,6 +445,8 @@ class Attributor(object):
         # Weighting
         return (A * p1 + B * p2) / (A + B)
 
+    ###########################################################################
+
     def get_t_weight(self, t, name):
         if name is None or name == "ones":
             weight = torch.ones_like(t)
@@ -317,3 +462,15 @@ class Attributor(object):
         else:
             raise NotImplementedError
         return rearrange(weight, "ng -> ng 1 1 1")
+
+    def do(self, txt, flex=False):
+        for key in self.keys:
+            if flex:
+                if txt in key and self.alphas[key] > 0:
+                    return True
+            else:
+                if txt == key and self.alphas[key] > 0:
+                    return True
+        return False
+
+    ###########################################################################
