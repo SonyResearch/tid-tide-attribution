@@ -430,20 +430,13 @@ def get_A_B(A, B, batch_size=2048):
     return result
 
 
-def get_A_inv(A, lambda_reg):
+def get_A_inv(A_cpu, lambda_reg):
     """Compute the inverse of A."""
-    A_gpu = A.cuda()
-    A_reg = A_gpu + lambda_reg * torch.eye(
-        A_gpu.size(0), dtype=A_gpu.dtype, device=A_gpu.device
-    )
-    A_inv = torch.linalg.inv(A_reg)
-
-    A_inv /= A_inv.abs().mean()
-
-    del A_gpu, A_reg
-    torch.cuda.empty_cache()
-
-    return A_inv
+    A = A_cpu.cuda()
+    A += lambda_reg * torch.eye(A.size(0), dtype=A.dtype, device=A.device)
+    A = torch.linalg.inv(A)
+    A /= A.abs().mean()
+    return A
 
 
 ###########################################################
