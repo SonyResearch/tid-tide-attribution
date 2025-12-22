@@ -243,6 +243,7 @@ class Attributor(object):
                         f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
                     )
                     mask[key] = sigma[key] > self.eps
+                    sigma[key] += self.eps
 
         # Compare values
         ret_idx = []
