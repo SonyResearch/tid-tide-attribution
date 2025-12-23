@@ -33,7 +33,7 @@ class Attributor(object):
             "F": 1,
             "lpips": 0,
             "clip": 0,
-            "dino": 0,
+            "dino": 0.1,
             "E": 0,
             "A": 0,
             "gFp": 0,
