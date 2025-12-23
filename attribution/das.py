@@ -52,7 +52,7 @@ class Attributor(object):
         device="cuda",
         batch_size=8,
         num_workers=8,
-        proj_dim=32768,  # faster when using 4096 dims for COCO
+        proj_dim=16384,  # faster when using 4096 dims for COCO
     ):
         self.conf = conf
         self.fabric = fabric
