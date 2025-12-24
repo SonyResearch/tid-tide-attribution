@@ -39,9 +39,9 @@ class Attributor(object):
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            # "gLp": 1,
-            # "gLx": 1,
-            # "gLy": 1,
+            "gLp": 1,
+            "gLx": 1,
+            "gLy": 1,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -51,6 +51,7 @@ class Attributor(object):
         use_cfg=True,
         use_heun=True,
         use_noise2=True,
+        use_loss_norm=True,
         eps=1e-9,
         seed=45,
     ):
@@ -71,8 +72,9 @@ class Attributor(object):
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
+        self.use_loss_norm = use_loss_norm
         self.eps = eps
-        # Hook/activation stuff
+        # Hook/activation stuff -- Needs to be changed depending or architecture
         self.activation = {}
 
         def getActivation(name):
@@ -83,8 +85,10 @@ class Attributor(object):
 
         self.hooks = []
         for name, module in self.model.named_modules():
-            if "." in name and name.split(".")[-2] == "dit_backbone":
+            if (".dit_backbone." in name) and (".mlp.3" in name):
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
+        # self.fabric.print(f"{len(self.hooks)} hooks")
+        self.act_norm_dim = -1
         # Image metrics stuff
         which = []
         for key in ["lpips", "clip", "dino"]:
@@ -132,10 +136,13 @@ class Attributor(object):
         self.fabric.print(f"Collected {len(sim)} items of size {sim[0].size()}")
         # --- Analysis ---
         if DEBUG_MODE:
+            print()
+            print(sim.size())
+            print(self.keys)
+            tmp = rearrange(sim, "bg bt n -> n (bg bt)")
+            print(torch.corrcoef(tmp))
+            input("Now one by one... ")
             for i in range(len(sim)):
-                print()
-                print(self.keys)
-                print(sim[i].size())
                 print(sim[i, :20])
                 print(torch.corrcoef(sim[i].T))
                 input()
@@ -307,7 +314,9 @@ class Attributor(object):
 
     ###########################################################################
 
-    def collect_values(self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt):
+    def collect_values(
+        self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt, loss_factor=100
+    ):
         ret = {}
         # non-gradient stuff
         if self.do("x") or self.do("y") or self.do("F") or self.do("E") or self.do("A"):
@@ -315,33 +324,37 @@ class Attributor(object):
             with torch.inference_mode():
                 # x and y
                 if self.do("x"):
-                    ret["x"] = rearrange(xalt.detach(), "b c h w -> b (c h w)")
+                    ret["x"] = rearrange(xalt, "b c h w -> b (c h w)")
                 if self.do("y"):
-                    ret["y"] = y.detach()
+                    ret["y"] = y
                 # F, E and A
-                p, a = self.model_prediction(nx1, nx2, t1, t2, y)
-                if self.do("F"):
-                    ret["F"] = rearrange(p, "b c h w -> b (c h w)")
-                if self.do("E"):
-                    ret["E"] = rearrange(xalt - p, "b c h w -> b (c h w)")
-                if self.do("A"):
-                    ret["A"] = a
+                if self.do("F") or self.do("E") or self.do("A"):
+                    p, a = self.model_prediction(nx1, nx2, t1, t2, y)
+                    if self.do("F"):
+                        ret["F"] = rearrange(p, "b c h w -> b (c h w)")
+                    if self.do("E"):
+                        ret["E"] = rearrange(xalt - p, "b c h w -> b (c h w)")
+                    if self.do("A"):
+                        ret["A"] = a
         # gradient stuff
         if (
             self.do("gF", flex=True)
             or self.do("gL", flex=True)
             or self.do("gC", flex=True)
         ):
-            nx1 = nx1.clone().requires_grad_(True)
-            nx2 = nx2.clone().requires_grad_(True)
-            y = y.clone().requires_grad_(True)
             self.model.train()
             for p in self.model.parameters():
                 p.requires_grad = True
+            nx1 = nx1.clone().requires_grad_(True)
+            nx2 = nx2.clone().requires_grad_(True)
+            y = y.clone().requires_grad_(True)
             p, _ = self.model_prediction(nx1, nx2, t1, t2, y)
             # gF
             if self.do("gF", flex=True):
-                loss = (t_weight * p).mean()
+                loss = t_weight * p
+                if self.use_loss_norm:
+                    loss = torch.nn.functional.normalize(loss, dim=(-1, -2, -3))
+                loss = loss_factor * loss.mean()
                 nx1.grad = None
                 nx2.grad = None
                 y.grad = None
@@ -357,13 +370,14 @@ class Attributor(object):
                     if self.use_heun and self.use_noise2:
                         aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
                         ret["gFx"] = torch.cat([ret["gFx"], aux], dim=0)
-                    ret["gFx"] *= 1000
                 if self.do("gFy"):
                     ret["gFy"] = y.grad.detach()
-                    ret["gFy"] *= 10
             # gL
             if self.do("gL", flex=True):
-                loss = (t_weight * (xalt - p)).pow(2).mean()
+                loss = (t_weight * (xalt - p)).pow(2)
+                if self.use_loss_norm:
+                    loss = torch.nn.functional.normalize(loss, dim=(-1, -2, -3))
+                loss = loss_factor * loss.mean()
                 nx1.grad = None
                 nx2.grad = None
                 y.grad = None
@@ -379,13 +393,14 @@ class Attributor(object):
                     if self.use_heun and self.use_noise2:
                         aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
                         ret["gLx"] = torch.cat([ret["gLx"], aux], dim=0)
-                    ret["gLx"] *= 1000
                 if self.do("gLy"):
                     ret["gLy"] = y.grad.detach()
-                    ret["gLy"] *= 10
             # gC
             if self.do("gC", flex=True):
-                loss = (t_weight * (xtrue - p)).pow(2).mean()
+                loss = (t_weight * (xtrue - p)).pow(2)
+                if self.use_loss_norm:
+                    loss = torch.nn.functional.normalize(loss, dim=(-1, -2, -3))
+                loss = loss_factor * loss.mean()
                 nx1.grad = None
                 nx2.grad = None
                 y.grad = None
@@ -401,10 +416,8 @@ class Attributor(object):
                     if self.use_heun and self.use_noise2:
                         aux = rearrange(nx2.grad.detach(), "b c h w -> b (c h w)")
                         ret["gCx"] = torch.cat([ret["gCx"], aux], dim=0)
-                    ret["gCx"] *= 1000
                 if self.do("gCy"):
                     ret["gCy"] = y.grad.detach()
-                    ret["gCy"] *= 10
         # Return
         return ret
 
@@ -448,7 +461,7 @@ class Attributor(object):
             p1 = self.model(nx1, t1, y=y)
             a1 = self.get_activation()
         if not self.use_heun:
-            return p1
+            return p1, a1
         if not self.use_noise2:
             nx2 = nx1 + (t2_ - t1_) * (nx1 - p1) / t1_
         if self.use_cfg:
@@ -470,7 +483,10 @@ class Attributor(object):
     def get_activation(self):
         activ = []
         for val in self.activation.values():
-            val = val.detach().contiguous().view(len(val), -1)
+            val = val.detach().contiguous()
+            if self.act_norm_dim is not None:
+                val = torch.nn.functional.normalize(val, dim=self.act_norm_dim)
+            val = val.view(len(val), -1)
             # val = (val - val.mean(-1, keepdim=True)) / (
             #     val.std(-1, keepdim=True) + self.eps
             # )
