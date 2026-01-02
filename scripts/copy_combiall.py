@@ -1,7 +1,7 @@
 import sys, os
 
 print(
-    f"Usage: python {sys.argv[0]} <base_folder_seed1> seed1-seedN combi1-combiM [--execute]"
+    f"Usage: python {sys.argv[0]} <base_folder_combiall_seed1> seed1-seedN combi1-combiM [--execute]"
 )
 
 BASE_FOLDER = sys.argv[1]
@@ -46,7 +46,7 @@ for c in NUMS:
         call = f"cp -r {f_in} {f_out}"
         print(call)
         if EXECUTE:
-            # os.system("rm -rf " + f_out)
+            os.system("rm -rf " + f_out)
             os.system(call)
 
 print("Done!")

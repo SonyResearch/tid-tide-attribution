@@ -29,19 +29,19 @@ class Attributor(object):
         deltas=[1, 1],
         alphas={
             "x": 0,
-            "y": 0,
+            "y": 0.7,
             "F": 1,
             # "lpips": 1,
             # "clip": 1,
             # "dino": 1,
             "E": 0,
-            "A": 0,
+            "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            "gLp": 0,
-            "gLx": 0,
-            "gLy": 0,
+            # "gLp": 0,
+            # "gLx": 0,
+            # "gLy": 0,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -66,7 +66,11 @@ class Attributor(object):
         self.tweight = tweight
         self.delta_x, self.delta_y = deltas
         self.alphas = alphas
-        self.keys = list(self.alphas.keys())
+        self.keys = []
+        for key, val in self.alphas.items():
+            if val != 0:
+                self.keys.append(key)
+        self.fabric.print("Values to calc:", self.keys)
         self.normalize = normalize
         self.use_dotproduct = use_dotproduct
         self.use_cfg = use_cfg
@@ -514,10 +518,10 @@ class Attributor(object):
     def do(self, txt, flex=False):
         for key in self.keys:
             if flex:
-                if txt in key and self.alphas[key] > 0:
+                if txt in key and self.alphas[key] != 0:
                     return True
             else:
-                if txt == key and self.alphas[key] > 0:
+                if txt == key and self.alphas[key] != 0:
                     return True
         return False
 
