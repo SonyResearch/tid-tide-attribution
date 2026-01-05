@@ -23,18 +23,18 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
+        tinterval=[0, 0.6],
         tdown=None,
         tweight=None,  # "pow_0.2",
         deltas=[1, 1],
         alphas={
-            "x": 0,
+            # "x": 0,
             "y": 0.7,
             "F": 1,
             # "lpips": 1,
             # "clip": 1,
             # "dino": 1,
-            "E": 0,
+            # "E": 0,
             "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
@@ -51,6 +51,7 @@ class Attributor(object):
         use_cfg=True,
         use_heun=True,
         use_noise2=True,
+        use_act_norm=True,
         use_loss_norm=True,
         eps=1e-9,
         seed=45,
@@ -76,6 +77,7 @@ class Attributor(object):
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
+        self.act_norm_dim = -1 if use_act_norm else None
         self.use_loss_norm = use_loss_norm
         self.eps = eps
         # Hook/activation stuff -- Needs to be changed depending or architecture
@@ -92,7 +94,6 @@ class Attributor(object):
             if (".dit_backbone." in name) and (".mlp.3" in name):
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
         # self.fabric.print(f"{len(self.hooks)} hooks")
-        self.act_norm_dim = -1
         # Image metrics stuff
         which = []
         for key in ["lpips", "clip", "dino"]:
@@ -518,10 +519,10 @@ class Attributor(object):
     def do(self, txt, flex=False):
         for key in self.keys:
             if flex:
-                if txt in key and self.alphas[key] != 0:
+                if txt in key and self.alphas[key] > 0:
                     return True
             else:
-                if txt == key and self.alphas[key] != 0:
+                if txt == key and self.alphas[key] > 0:
                     return True
         return False
 

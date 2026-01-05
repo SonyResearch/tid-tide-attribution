@@ -23,7 +23,7 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.5],
+        tinterval=[0, 0.7],
         tdown=None,
         tweight=None,  # "pow_0.2",
         deltas=[1, 1],
