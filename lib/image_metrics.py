@@ -15,6 +15,7 @@ class ImageMetrics:
             assert w in (
                 "euc",
                 "mse",
+                "mae",
                 "cos",
                 "correl",
                 "lpips",
@@ -34,7 +35,7 @@ class ImageMetrics:
                 model_device=self.device
             )
             self.clip_model.eval()
-        if "dino" in which or "comp" in which or "bin" in which:
+        if "dino" in which or "comp" in which:
             self.dino_model = lib_dinov2.get_model(device=self.device)
             self.dino_model.eval()
 
@@ -65,6 +66,9 @@ class ImageMetrics:
 
         elif name == "mse":
             metric = (x - y).pow(2).mean((1, 2, 3))
+
+        elif name == "mae":
+            metric = (x - y).abs().mean((1, 2, 3))
 
         elif name == "cos":
             x = torch.nn.functional.normalize(2 * x - 1, dim=(1, 2, 3))
@@ -101,15 +105,15 @@ class ImageMetrics:
             metric = 0
             weight = 0
             for w, n in [
-                (1.25, "mse"),
-                (1.5, "cos"),
-                (1, "correl"),
-                (0.3, "lpips"),
-                (0.1, "clip"),
-                (0.1, "dino"),
+                (14, "mae"),
+                (4, "cos"),
+                (4, "correl"),
+                (1, "lpips"),
+                (1, "clip"),
+                (1, "dino"),
             ]:
-                if n == "mse":
-                    tmp = torch.exp(-25 * self.calc("mse", x, y))
+                if n == "mae":
+                    tmp = (1 - 2 * self.calc("mae", x, y)).clamp(min=0)
                 elif n == "cos":
                     tmp = self.calc("cos", x, y).clamp(min=0)
                 elif n == "correl":
@@ -125,7 +129,7 @@ class ImageMetrics:
             metric /= weight
 
         elif name == "bin":
-            metric = (self.calc("dino", x, y) < 0.75).float()
+            metric = (self.calc("mae", x, y) > 0.08).float()
 
         else:
             raise NotImplementedError
