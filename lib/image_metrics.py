@@ -1,8 +1,8 @@
 import sys
 import torch
 from einops import rearrange
+from torchmetrics.image import StructuralSimilarityIndexMeasure as SSIM
 
-import lpips, warnings
 from lib import lib_dinov2, lib_clip, lib_lpips
 
 
@@ -16,6 +16,7 @@ class ImageMetrics:
                 "euc",
                 "mse",
                 "mae",
+                "medae",
                 "cos",
                 "correl",
                 "lpips",
@@ -23,6 +24,7 @@ class ImageMetrics:
                 "clip",
                 "comp",
                 "bin",
+                "ssim",
             )
         self.which = which
         self.batch_size = batch_size
@@ -38,6 +40,13 @@ class ImageMetrics:
         if "dino" in which or "comp" in which:
             self.dino_model = lib_dinov2.get_model(device=self.device)
             self.dino_model.eval()
+        self.ssim = SSIM(
+            data_range=1.0,
+            kernel_size=7,
+            sigma=1.5,
+            gaussian_kernel=True,
+            reduction="none",
+        )
 
     def check_inputs(self, x, y):
         assert x.ndim == 4 and y.ndim == 4, "Format is b,c,h,w"
@@ -69,6 +78,11 @@ class ImageMetrics:
 
         elif name == "mae":
             metric = (x - y).abs().mean((1, 2, 3))
+
+        elif name == "medae":
+            metric = (
+                rearrange((x - y).abs(), "b c h w -> b (c h w)").median(dim=-1).values
+            )
 
         elif name == "cos":
             x = torch.nn.functional.normalize(2 * x - 1, dim=(1, 2, 3))
@@ -105,15 +119,21 @@ class ImageMetrics:
             metric = 0
             weight = 0
             for w, n in [
-                (14, "mae"),
-                (4, "cos"),
-                (4, "correl"),
-                (1, "lpips"),
-                (1, "clip"),
-                (1, "dino"),
+                (40, "medae"),
+                (15, "mae"),
+                (15, "ssim"),
+                (10, "cos"),
+                (5, "correl"),
+                (5, "lpips"),
+                (5, "clip"),
+                (5, "dino"),
             ]:
-                if n == "mae":
-                    tmp = (1 - 2 * self.calc("mae", x, y)).clamp(min=0)
+                if n == "medae":
+                    tmp = (1 - self.calc("medae", x, y) / 0.4).clamp(min=0)
+                elif n == "mae":
+                    tmp = (1 - self.calc("mae", x, y) / 0.5).clamp(min=0)
+                elif n == "ssim":
+                    tmp = self.calc("ssim", x, y).clamp(min=0)
                 elif n == "cos":
                     tmp = self.calc("cos", x, y).clamp(min=0)
                 elif n == "correl":
@@ -130,6 +150,9 @@ class ImageMetrics:
 
         elif name == "bin":
             metric = (self.calc("mae", x, y) > 0.08).float()
+
+        elif name == "ssim":
+            metric = self.ssim(x, y)
 
         else:
             raise NotImplementedError

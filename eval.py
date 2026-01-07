@@ -23,6 +23,8 @@ METHOD_COLOR = {
 }
 METRIC_NAME = {
     "mae": "MAE",
+    "medae": "MedAE",
+    "ssim": "SSIM",
     "cos": "Cosine similarity",
     "euc": "Euclidean distance",
     "lpips": "LPIPS loss",
@@ -41,7 +43,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="mae,comp", required=False)
+parser.add_argument("--metrics", type=str, default="medae,comp", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
