@@ -435,14 +435,14 @@ class Attributor(object):
         #    y = b,d
         assert t1.min() > self.eps
         # Prepare
-        t1_ = rearrange(t1, "k -> k 1 1 1")
-        t2_ = rearrange(t2, "k -> k 1 1 1")
-        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
-        Bp = 1 / t2_
         t1_ = rearrange(t1, "k -> k 1")
         t2_ = rearrange(t2, "k -> k 1")
         Aa = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
         Ba = 1 / t2_
+        t1_ = rearrange(t1, "k -> k 1 1 1")
+        t2_ = rearrange(t2, "k -> k 1 1 1")
+        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
+        Bp = 1 / t2_
         sel = t2 < self.eps
         if sel.any():
             t2[sel] = t1[sel]
