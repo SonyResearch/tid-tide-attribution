@@ -119,40 +119,42 @@ class ImageMetrics:
             metric = 0
             weight = 0
             for w, n in [
-                (40, "medae"),
-                (15, "mae"),
-                (15, "ssim"),
-                (10, "cos"),
-                (5, "correl"),
-                (5, "lpips"),
-                (5, "clip"),
-                (5, "dino"),
+                (55, "ssim"),
+                (30, "clip"),
+                (5, "cos"),
+                (4, "medae"),
+                (3, "lpips"),
+                (3, "dino"),
+                # (2, "mae"),
+                # (2, "correl"),
             ]:
                 if n == "medae":
-                    tmp = (1 - self.calc("medae", x, y) / 0.4).clamp(min=0)
+                    tmp = (1 - self.calc_("medae", x, y) / 0.4).clamp(min=0)
                 elif n == "mae":
-                    tmp = (1 - self.calc("mae", x, y) / 0.5).clamp(min=0)
+                    tmp = (1 - self.calc_("mae", x, y) / 0.5).clamp(min=0)
                 elif n == "ssim":
-                    tmp = self.calc("ssim", x, y).clamp(min=0)
+                    tmp = self.calc_("ssim", x, y).clamp(min=0)
                 elif n == "cos":
-                    tmp = self.calc("cos", x, y).clamp(min=0)
+                    tmp = self.calc_("cos", x, y).clamp(min=0)
                 elif n == "correl":
-                    tmp = self.calc("correl", x, y).clamp(min=0)
+                    tmp = self.calc_("correl", x, y).clamp(min=0)
                 elif n == "lpips":
-                    tmp = (1 - 1.33 * self.calc("lpips", x, y)).clamp(min=0)
+                    tmp = (1 - 1.33 * self.calc_("lpips", x, y)).clamp(min=0)
                 elif n == "clip":
-                    tmp = self.calc("clip", x, y).clamp(min=0)
+                    tmp = self.calc_("clip", x, y).clamp(min=0)
                 elif n == "dino":
-                    tmp = self.calc("dino", x, y).clamp(min=0)
+                    tmp = self.calc_("dino", x, y).clamp(min=0)
                 metric += w * tmp
                 weight += w
             metric /= weight
 
         elif name == "bin":
-            metric = (self.calc("mae", x, y) > 0.08).float()
+            metric = (self.calc("ssim", x, y) < 0.8).float()
 
         elif name == "ssim":
             metric = self.ssim(x, y)
+            if len(x) == 1:
+                metric = metric.unsqueeze(0)
 
         else:
             raise NotImplementedError
