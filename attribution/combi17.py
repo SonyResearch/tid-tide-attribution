@@ -23,36 +23,36 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.6],
+        tinterval=[0, 0.7],
         tdown=None,
-        tweight=None,  # "pow_0.2",
+        tweight="pow_-0.2",
         deltas=[1, 1],
         alphas={
-            # "x": 0,
+            "x": 0,
             "y": 0.7,
             "F": 1,
-            # "lpips": 1,
-            # "clip": 1,
-            # "dino": 1,
-            # "E": 0,
+            # "lpips": 0.1,
+            # "clip": 0.1,
+            # "dino": 0.1,
+            "E": 0,
             "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            # "gLp": 0,
-            # "gLx": 0,
-            # "gLy": 0,
+            # "gLp": 0.1,
+            # "gLx": 0.1,
+            # "gLy": 0.1,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
         },
         normalize=True,
         use_dotproduct=False,
-        use_cfg=False,
+        use_cfg=True,
         use_heun=True,
         use_noise2=True,
         use_act_norm=True,
-        use_loss_norm=True,
+        use_loss_norm=False,
         eps=1e-9,
         seed=45,
     ):
@@ -211,8 +211,7 @@ class Attributor(object):
 
         # Get value stats
         if self.normalize:
-            sigma = {}
-            count = torch.zeros(1, device=self.fabric.device)
+            stats = {}
             for batch in self.progbar(dl_train, desc="Stats"):
                 idx, xtra, ytra = batch[:3]
                 tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
@@ -231,27 +230,11 @@ class Attributor(object):
                     for key in self.keys:
                         if key in self.immetrics.which:
                             continue
-                        if key not in sigma:
-                            sigma[key] = 0
-                        sigma[key] += values[key].pow(2)
-                    count += 1
-                    if DEBUG_MODE and count >= 100:
+                        if key not in stats:
+                            stats[key] = runningstats.Stats(dim=0)
+                        stats[key].add(values[key].unsqueeze(0))
+                    if DEBUG_MODE and stats[key].count >= 100:
                         break
-            with torch.inference_mode():
-                mask = {}
-                self.fabric.barrier()
-                count = self.fabric.all_gather(count).sum()
-                for key in self.keys:
-                    if key in self.immetrics.which:
-                        self.fabric.print(f"Sigma stats ({key}) = None")
-                        continue
-                    sigma[key] = self.fabric.all_gather(sigma[key]).sum(0)
-                    sigma[key] = (sigma[key] / count).sqrt()
-                    self.fabric.print(
-                        f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
-                    )
-                    mask[key] = sigma[key] > self.eps
-                    sigma[key] += self.eps
 
         # Compare values
         ret_idx = []
@@ -294,8 +277,8 @@ class Attributor(object):
                         else:
                             vg, vt = vgen[key], vtra[key]
                             if self.normalize:
-                                vg = torch.where(mask[key], vg / sigma[key], 0)
-                                vt = torch.where(mask[key], vt / sigma[key], 0)
+                                vg = stats[key].zscore(vg.unsqueeze(0)).squeeze(0)
+                                vt = stats[key].zscore(vt.unsqueeze(0)).squeeze(0)
                             if self.use_dotproduct:
                                 tmp = (vg * vt).mean(-1, keepdim=True)
                             else:
@@ -435,14 +418,14 @@ class Attributor(object):
         #    y = b,d
         assert t1.min() > self.eps
         # Prepare
-        t1_ = rearrange(t1, "k -> k 1 1 1")
-        t2_ = rearrange(t2, "k -> k 1 1 1")
-        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
-        Bp = 1 / t2_
         t1_ = rearrange(t1, "k -> k 1")
         t2_ = rearrange(t2, "k -> k 1")
         Aa = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
         Ba = 1 / t2_
+        t1_ = rearrange(t1, "k -> k 1 1 1")
+        t2_ = rearrange(t2, "k -> k 1 1 1")
+        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
+        Bp = 1 / t2_
         sel = t2 < self.eps
         if sel.any():
             t2[sel] = t1[sel]

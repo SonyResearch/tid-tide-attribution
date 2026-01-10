@@ -9,7 +9,7 @@ from lib import runningstats, image_metrics
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
-LOAD_IDX_SIM = False
+LOAD_IDX_SIM = True
 
 
 class Attributor(object):
@@ -23,25 +23,25 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.6],
+        tinterval=[0, 0.7],
         tdown=None,
-        tweight=None,  # "pow_0.2",
+        tweight="pow_-0.2",
         deltas=[1, 1],
         alphas={
-            # "x": 0,
+            "x": 0,
             "y": 0.7,
             "F": 1,
-            # "lpips": 1,
-            # "clip": 1,
-            # "dino": 1,
-            # "E": 0,
+            "lpips": 0,
+            "clip": 0,
+            "dino": 0,
+            "E": 0,
             "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            # "gLp": 0,
-            # "gLx": 0,
-            # "gLy": 0,
+            "gLp": 0.5,
+            "gLx": 0,
+            "gLy": 0,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -50,9 +50,9 @@ class Attributor(object):
         use_dotproduct=False,
         use_cfg=True,
         use_heun=True,
-        use_noise2=False,
+        use_noise2=True,
         use_act_norm=True,
-        use_loss_norm=True,
+        use_loss_norm=False,
         eps=1e-9,
         seed=45,
     ):

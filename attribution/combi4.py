@@ -9,7 +9,7 @@ from lib import runningstats, image_metrics
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
-LOAD_IDX_SIM = False
+LOAD_IDX_SIM = True
 
 
 class Attributor(object):
@@ -25,23 +25,23 @@ class Attributor(object):
         device="cpu",
         tinterval=[0, 0.7],
         tdown=None,
-        tweight=None,  # "pow_0.2",
+        tweight="pow_-0.2",
         deltas=[1, 1],
         alphas={
             "x": 0,
             "y": 0.7,
-            "F": 1,
-            # "lpips": 1,
-            # "clip": 1,
-            # "dino": 1,
+            "F": 0.9,
+            "lpips": 0,
+            "clip": 0,
+            "dino": 0,
             "E": 0,
             "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            # "gLp": 0,
-            # "gLx": 0,
-            # "gLy": 0,
+            "gLp": 0,
+            "gLx": 0,
+            "gLy": 0,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -51,7 +51,8 @@ class Attributor(object):
         use_cfg=True,
         use_heun=True,
         use_noise2=True,
-        use_loss_norm=True,
+        use_act_norm=True,
+        use_loss_norm=False,
         eps=1e-9,
         seed=45,
     ):
@@ -76,6 +77,7 @@ class Attributor(object):
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
+        self.act_norm_dim = -1 if use_act_norm else None
         self.use_loss_norm = use_loss_norm
         self.eps = eps
         # Hook/activation stuff -- Needs to be changed depending or architecture
@@ -92,7 +94,6 @@ class Attributor(object):
             if (".dit_backbone." in name) and (".mlp.3" in name):
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
         # self.fabric.print(f"{len(self.hooks)} hooks")
-        self.act_norm_dim = -1
         # Image metrics stuff
         which = []
         for key in ["lpips", "clip", "dino"]:
@@ -434,14 +435,14 @@ class Attributor(object):
         #    y = b,d
         assert t1.min() > self.eps
         # Prepare
-        t1_ = rearrange(t1, "k -> k 1 1 1")
-        t2_ = rearrange(t2, "k -> k 1 1 1")
-        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
-        Bp = 1 / t2_
         t1_ = rearrange(t1, "k -> k 1")
         t2_ = rearrange(t2, "k -> k 1")
         Aa = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
         Ba = 1 / t2_
+        t1_ = rearrange(t1, "k -> k 1 1 1")
+        t2_ = rearrange(t2, "k -> k 1 1 1")
+        Ap = 1 / t1_ + (t2_ - t1_) / (t1_ * t2_)
+        Bp = 1 / t2_
         sel = t2 < self.eps
         if sel.any():
             t2[sel] = t1[sel]
