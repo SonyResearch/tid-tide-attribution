@@ -29,7 +29,7 @@ class Attributor(object):
         deltas=[1, 1],
         alphas={
             "x": 0,
-            "y": 0.6,
+            "y": 0.9,
             "F": 1,
             "lpips": 0,
             "clip": 0,
