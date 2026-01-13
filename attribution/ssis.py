@@ -5,6 +5,8 @@ from copy import deepcopy
 
 from utils import print_utils, pytorch_utils
 
+DEBUG_MODE = False
+
 
 class Attributor(object):
 
@@ -19,8 +21,10 @@ class Attributor(object):
         num_loss_samples=100,
         num_updates=50,
         lamb=0.2,
-        lr=2e-5,
+        loss_thres=0.8,
+        lr=1e-5,
         seed=45,
+        eps=0.001,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -33,7 +37,9 @@ class Attributor(object):
         self.num_loss_samples = num_loss_samples
         self.num_updates = num_updates
         self.lamb = lamb
+        self.loss_thres = loss_thres
         self.conf.training.optim.lr = lr
+        self.eps = eps
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -47,6 +53,8 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
+        if DEBUG_MODE:
+            print("!!!!! DEBUG MODE !!!!!")
         # Dataloaders
         batch_size_inf = (16 * 2 * self.batch_size) // self.num_loss_samples
         dl_inference = torch.utils.data.DataLoader(
@@ -99,10 +107,11 @@ class Attributor(object):
                 optim.zero_grad(set_to_none=True)
                 self.fabric.backward(loss)
                 optim.step()
-                # print(f"{lx.item():.3f} vs {la.item():.3f}")
+                if DEBUG_MODE:
+                    print(f"{lx.item():.3f} vs {la.item():.3f}")
                 # Done?
                 num_updates += 1
-                if num_updates >= self.num_updates:
+                if num_updates >= self.num_updates or la > self.loss_thres:
                     break
             # Losses
             _, loss, _ = self.compute_losses_for_trainset(
@@ -112,7 +121,7 @@ class Attributor(object):
         loss_u = torch.stack(loss_u, dim=0)
 
         # Get final
-        vals = loss_u - loss_t
+        vals = (loss_u - loss_t) / (loss_t + self.eps)
         with torch.inference_mode():
             # Sort and get correct indices
             ids = torch.argsort(vals, dim=-1, descending=True)
@@ -151,8 +160,8 @@ class Attributor(object):
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
-            # if num >= 100:
-            #     break
+            if DEBUG_MODE and num >= 100:
+                break
         idxs = torch.cat(idxs, dim=0)
         losses = torch.cat(losses, dim=0)
         return idxs, losses, noiseinfo

@@ -29,13 +29,13 @@ class Attributor(object):
         deltas=[1, 1],
         alphas={
             "x": 0,
-            "y": 0.7,
+            "y": 0.8,
             "F": 1,
             # "lpips": 0.1,
             # "clip": 0.1,
             # "dino": 0.1,
             "E": 0,
-            "A": 0.7,
+            "A": 0.5,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
@@ -47,7 +47,7 @@ class Attributor(object):
             # "gCy": 1,
         },
         normalize=True,
-        use_dotproduct=False,
+        use_mahal=True,
         use_cfg=True,
         use_heun=True,
         use_noise2=True,
@@ -73,7 +73,7 @@ class Attributor(object):
                 self.keys.append(key)
         self.fabric.print("Values to calc:", self.keys)
         self.normalize = normalize
-        self.use_dotproduct = use_dotproduct
+        self.use_mahal = use_mahal
         self.use_cfg = use_cfg
         self.use_heun = use_heun
         self.use_noise2 = use_noise2
@@ -211,7 +211,8 @@ class Attributor(object):
 
         # Get value stats
         if self.normalize:
-            stats = {}
+            sigma = {}
+            count = torch.zeros(1, device=self.fabric.device)
             for batch in self.progbar(dl_train, desc="Stats"):
                 idx, xtra, ytra = batch[:3]
                 tsteps1_ = rearrange(tsteps1, "ng -> ng 1 1 1")
@@ -230,11 +231,27 @@ class Attributor(object):
                     for key in self.keys:
                         if key in self.immetrics.which:
                             continue
-                        if key not in stats:
-                            stats[key] = runningstats.Stats(dim=0)
-                        stats[key].add(values[key].unsqueeze(0))
-                    if DEBUG_MODE and stats[key].count >= 100:
+                        if key not in sigma:
+                            sigma[key] = 0
+                        sigma[key] += values[key].pow(2)
+                    count += 1
+                    if DEBUG_MODE and count >= 100:
                         break
+            with torch.inference_mode():
+                mask = {}
+                self.fabric.barrier()
+                count = self.fabric.all_gather(count).sum()
+                for key in self.keys:
+                    if key in self.immetrics.which:
+                        self.fabric.print(f"Sigma stats ({key}) = None")
+                        continue
+                    sigma[key] = self.fabric.all_gather(sigma[key]).sum(0)
+                    sigma[key] = (sigma[key] / count).sqrt()
+                    self.fabric.print(
+                        f"Sigma stats ({key}) = {sigma[key].min():.2e}, {sigma[key].mean():.2e}, {sigma[key].max():.2e}"
+                    )
+                    mask[key] = sigma[key] > self.eps
+                    sigma[key] += self.eps
 
         # Compare values
         ret_idx = []
@@ -277,23 +294,26 @@ class Attributor(object):
                         else:
                             vg, vt = vgen[key], vtra[key]
                             if self.normalize:
-                                vg = stats[key].zscore(vg.unsqueeze(0)).squeeze(0)
-                                vt = stats[key].zscore(vt.unsqueeze(0)).squeeze(0)
-                            if self.use_dotproduct:
-                                tmp = (vg * vt).mean(-1, keepdim=True)
+                                vg = torch.where(mask[key], vg / sigma[key], 0)
+                                vt = torch.where(mask[key], vt / sigma[key], 0)
+                            if self.use_mahal:
+                                tmp = -(vg - vt).pow(2).sum(-1, keepdim=True).sqrt()
                             else:
                                 tmp = tops.cosine_similarity(
                                     vg, vt, dim=-1, keepdim=True
                                 )
-                            tmp = tmp.mean(0, keepdim=True)
                         sim.append(tmp)
-                    sim = torch.cat(sim, dim=-1)  # 1,n
+                    sim = torch.cat(sim, dim=-1)  # t,n
                     all_idx.append(idx)
                     all_sim.append(sim)
                     if DEBUG_MODE and len(all_sim) >= 32:
                         break
             all_idx = torch.cat(all_idx, dim=0)  # bt
-            all_sim = torch.cat(all_sim, dim=0)  # bt,n
+            all_sim = torch.stack(all_sim, dim=0)  # bt,t,n
+            all_sim = (all_sim - all_sim.mean(0, keepdim=True)) / (
+                all_sim.std(0, keepdim=True) + self.eps
+            )
+            all_sim = all_sim.mean(1)  # bt,n
             ret_idx.append(all_idx)
             ret_sim.append(all_sim)
         ret_idx = torch.stack(ret_idx, dim=0)  # bg,bt
@@ -305,10 +325,10 @@ class Attributor(object):
     def collect_values(
         self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt, loss_factor=100
     ):
+        self.model.eval()  # we do not want dropouts to (randomly) intervene
         ret = {}
         # non-gradient stuff
         if self.do("x") or self.do("y") or self.do("F") or self.do("E") or self.do("A"):
-            self.model.eval()
             with torch.inference_mode():
                 # x and y
                 if self.do("x"):
@@ -330,7 +350,6 @@ class Attributor(object):
             or self.do("gL", flex=True)
             or self.do("gC", flex=True)
         ):
-            self.model.train()
             for p in self.model.parameters():
                 p.requires_grad = True
             nx1 = nx1.clone().requires_grad_(True)
@@ -435,7 +454,6 @@ class Attributor(object):
             Ba[sel] = 0
         # Predictions
         if self.use_cfg:
-            self.model.eval()
             self.activation = {}
             p1c = self.model(nx1, t1, y=y)
             a1c = self.get_activation()

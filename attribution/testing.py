@@ -304,7 +304,7 @@ class Attributor(object):
                                 )
                             tmp = tmp.mean(0, keepdim=True)
                         sim.append(tmp)
-                    sim = torch.cat(sim, dim=-1)  # 1,n
+                    sim = torch.cat(sim, dim=-1)  # 1,1
                     all_idx.append(idx)
                     all_sim.append(sim)
                     if DEBUG_MODE and len(all_sim) >= 32:
@@ -322,10 +322,10 @@ class Attributor(object):
     def collect_values(
         self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt, loss_factor=100
     ):
+        self.model.eval()  # we do not want dropouts to (randomly) intervene
         ret = {}
         # non-gradient stuff
         if self.do("x") or self.do("y") or self.do("F") or self.do("E") or self.do("A"):
-            self.model.eval()
             with torch.inference_mode():
                 # x and y
                 if self.do("x"):
@@ -347,7 +347,6 @@ class Attributor(object):
             or self.do("gL", flex=True)
             or self.do("gC", flex=True)
         ):
-            self.model.train()
             for p in self.model.parameters():
                 p.requires_grad = True
             nx1 = nx1.clone().requires_grad_(True)
@@ -452,7 +451,6 @@ class Attributor(object):
             Ba[sel] = 0
         # Predictions
         if self.use_cfg:
-            self.model.eval()
             self.activation = {}
             p1c = self.model(nx1, t1, y=y)
             a1c = self.get_activation()

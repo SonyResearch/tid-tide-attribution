@@ -9,7 +9,7 @@ from lib import runningstats, image_metrics
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
-LOAD_IDX_SIM = True
+LOAD_IDX_SIM = False
 
 
 class Attributor(object):
@@ -23,25 +23,25 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        tinterval=[0, 0.7],
+        tinterval=[0, 0.6],
         tdown=None,
-        tweight="pow_-0.2",
+        tweight=None,  # "pow_-0.2",
         deltas=[1, 1],
         alphas={
             "x": 0,
-            "y": 0.9,
+            "y": 0.8,
             "F": 1,
-            "lpips": 0,
-            "clip": 0,
-            "dino": 0,
+            # "lpips": 0,
+            # "clip": 0,
+            # "dino": 0,
             "E": 0,
-            "A": 0.7,
+            "A": 0.5,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            "gLp": 0,
-            "gLx": 0,
-            "gLy": 0,
+            # "gLp": 0,
+            # "gLx": 0,
+            # "gLy": 0,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -302,7 +302,7 @@ class Attributor(object):
                                 tmp = tops.cosine_similarity(
                                     vg, vt, dim=-1, keepdim=True
                                 )
-                            tmp = tmp.mean(0, keepdim=True)
+                            tmp = tmp.mean(0, keepdim=True)  # 1,1
                         sim.append(tmp)
                     sim = torch.cat(sim, dim=-1)  # 1,n
                     all_idx.append(idx)
@@ -322,10 +322,10 @@ class Attributor(object):
     def collect_values(
         self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt, loss_factor=100
     ):
+        self.model.eval()  # we do not want dropouts to (randomly) intervene
         ret = {}
         # non-gradient stuff
         if self.do("x") or self.do("y") or self.do("F") or self.do("E") or self.do("A"):
-            self.model.eval()
             with torch.inference_mode():
                 # x and y
                 if self.do("x"):
@@ -347,7 +347,6 @@ class Attributor(object):
             or self.do("gL", flex=True)
             or self.do("gC", flex=True)
         ):
-            self.model.train()
             for p in self.model.parameters():
                 p.requires_grad = True
             nx1 = nx1.clone().requires_grad_(True)
@@ -452,7 +451,6 @@ class Attributor(object):
             Ba[sel] = 0
         # Predictions
         if self.use_cfg:
-            self.model.eval()
             self.activation = {}
             p1c = self.model(nx1, t1, y=y)
             a1c = self.get_activation()
