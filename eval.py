@@ -354,7 +354,12 @@ for i, met in enumerate(metnames):
     for patch, color in zip(bplot["boxes"], colors):
         patch.set_facecolor(color)
     ax.set_xlim(-1.5, 3 * len(methods) - 0.5)
-    ax.set_xticks((0.5 + 3 * torch.arange(len(methods))).tolist(), methods)
+    ax.set_xticks(
+        (0.5 + 3 * torch.arange(len(methods))).tolist(),
+        methods,
+        rotation=45,
+        ha="right",
+    )
     ax.tick_params(axis="x", labelsize=6)
     ax.tick_params(axis="y", labelsize=5)
     ax.set_ylabel(namemetric, fontsize=8)
