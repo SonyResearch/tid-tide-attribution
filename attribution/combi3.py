@@ -29,13 +29,13 @@ class Attributor(object):
         deltas=[1, 1],
         alphas={
             "x": 0,
-            "y": 0.7,
+            "y": 0.8,
             "F": 1,
             # "lpips": 0,
             # "clip": 0,
             # "dino": 0,
             "E": 0,
-            "A": 0.5,
+            "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
@@ -91,7 +91,9 @@ class Attributor(object):
 
         self.hooks = []
         for name, module in self.model.named_modules():
-            if (".dit_backbone." in name) and (".mlp.3" in name):
+            # cond = (".dit_backbone." in name) and (".mlp.3" in name)
+            cond = "." in name and name.split(".")[-2] == "dit_backbone"
+            if cond:
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
         # self.fabric.print(f"{len(self.hooks)} hooks")
         # Image metrics stuff

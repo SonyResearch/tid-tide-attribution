@@ -35,7 +35,7 @@ class Attributor(object):
             # "clip": 0,
             # "dino": 0,
             "E": 0,
-            "A": 0.4,
+            "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
@@ -91,7 +91,15 @@ class Attributor(object):
 
         self.hooks = []
         for name, module in self.model.named_modules():
-            if (".dit_backbone." in name) and (".mlp.3" in name):
+            # cond = (".dit_backbone." in name) and (".mlp.3" in name)
+            # cond = "." in name and name.split(".")[-2] == "dit_backbone"
+            cond = (
+                "." in name
+                and len(name.split(".")) >= 3
+                and name.split(".")[-3] == "dit_backbone"
+                and name.split(".")[-1] == "adapter"
+            )
+            if cond:
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
         # self.fabric.print(f"{len(self.hooks)} hooks")
         # Image metrics stuff

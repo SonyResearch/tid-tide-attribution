@@ -35,7 +35,7 @@ class Attributor(object):
             # "clip": 0.1,
             # "dino": 0.1,
             "E": 0,
-            "A": 0.5,
+            "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
