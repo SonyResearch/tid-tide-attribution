@@ -33,8 +33,9 @@ METRIC_NAME = {
     "correl": "Correlation",
     "comp": "Composite similarity",
 }
-NUM_MAX_VIZ_IMG = 30
+NUM_MAX_VIZ_IMG = 40
 BOXPLOT_WIDTH_FACTOR = 2
+NUM_REF_ROLLS = 2
 
 ###############################################################################
 
@@ -157,10 +158,15 @@ for method in args.methods:
 if args.calc_ref:
     xgen["ref"] = {}
     for grp in ["targets", "control"]:
+        aux = xgen["random"][grp]["pre"]
+        tmp1 = []
+        tmp2 = []
+        for k in range(min(NUM_REF_ROLLS, len(aux) - 1)):
+            tmp1.append(aux)
+            tmp2.append(aux.roll(1 + k, dims=0))
         xgen["ref"][grp] = {}
-        aux = xgen[args.methods[0]][grp]["pre"]
-        xgen["ref"][grp]["pre"] = aux
-        xgen["ref"][grp]["post"] = aux.roll(1, dims=0)
+        xgen["ref"][grp]["pre"] = torch.cat(tmp1, dim=0)
+        xgen["ref"][grp]["post"] = torch.cat(tmp2, dim=0)
     args.methods = ["ref"] + args.methods
 
 # Metrics
@@ -239,7 +245,11 @@ for method in args.methods:
 print("=" * 80)
 print("   Common IDs:")
 for i in range(len(args.methods)):
-    a = attrib_idx[args.methods[i]]
+    method = args.methods[i]
+    if method == "ref":
+        continue
+    namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+    a = attrib_idx[method]
     overlap = []
     for j in range(0, len(a)):
         aj = set(a[j].tolist())
@@ -249,11 +259,14 @@ for i in range(len(args.methods)):
     overlap = torch.FloatTensor(overlap) * 100
     mu = overlap.mean()
     ci = 1.98 * overlap.std() / (len(overlap) ** 0.5)
-    print(f"      {args.methods[i]}\r\t\t\t= {mu:5.1f}% +- {ci:3.1f}")
+    print(f"      {namemethod}\r\t\t\t= {mu:5.1f}% +- {ci:3.1f}")
 
 overlap = torch.ones(len(args.methods), len(args.methods))
 for i in range(0, len(args.methods)):
-    a = attrib_idx[args.methods[i]]
+    method = args.methods[i]
+    if method == "ref":
+        continue
+    a = attrib_idx[method]
     for j in range(i + 1, len(args.methods)):
         b = attrib_idx[args.methods[j]]
         ovr = torch.zeros(len(a))
@@ -268,9 +281,13 @@ print("=" * 80)
 print("   Attributed IDs overlap:")
 for i in range(overlap.size(0)):
     method = args.methods[i]
+    if method == "ref":
+        continue
     namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
     print(f"      {namemethod}\r\t\t\t=", end="")
     for j in range(overlap.size(1)):
+        if args.methods[j] == "ref":
+            continue
         if i == j:
             print(f"     -  ", end="")
         else:
@@ -329,7 +346,20 @@ for i, met in enumerate(metnames):
                 [metrics[met][method]["targets"], metrics[met][method]["control"]],
                 dim=0,
             )
-            lo, hi = torch.quantile(vals, torch.FloatTensor([0.05, 0.95])).tolist()
+            mn, lo, hi, mx = torch.quantile(
+                vals, torch.FloatTensor([0, 0.05, 0.95, 1])
+            ).tolist()
+            # if method=="ref":
+            #     rect = Rectangle(
+            #         (-2, mn),
+            #         4 * len(args.methods) + 2,
+            #         mx - mn,
+            #         fill=True,
+            #         color="lightgreen",
+            #         alpha=0.05,
+            #         linewidth=0,
+            #     )
+            #     ax.add_patch(rect)
             rect = Rectangle(
                 (-2, lo),
                 4 * len(args.methods) + 2,
@@ -340,6 +370,23 @@ for i, met in enumerate(metnames):
                 linewidth=0,
             )
             ax.add_patch(rect)
+            if method == "ref":
+                ax.plot(
+                    [-2, 4 * len(args.methods) + 2],
+                    [mn, mn],
+                    "--",
+                    color="lightgreen",
+                    alpha=0.1,
+                    linewidth=1,
+                )
+                ax.plot(
+                    [-2, 4 * len(args.methods) + 2],
+                    [mx, mx],
+                    "--",
+                    color="lightgreen",
+                    alpha=0.1,
+                    linewidth=1,
+                )
     bplot = ax.boxplot(
         x,
         positions=pos,
