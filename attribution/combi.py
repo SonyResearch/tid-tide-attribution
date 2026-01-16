@@ -8,7 +8,7 @@ from lib import runningstats, image_metrics
 
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
-DEBUG_MODE = True
+DEBUG_MODE = False
 LOAD_IDX_SIM = False
 
 

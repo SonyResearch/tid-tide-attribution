@@ -17,29 +17,33 @@ class Attributor(object):
         model,
         method_path,
         device="cpu",
-        batch_size=64,
-        num_loss_samples=100,
-        num_updates=50,
-        lamb=0.2,
-        loss_thres=0.8,
-        lr=1e-5,
         seed=45,
-        eps=0.001,
+        batch_size=64,  # 64 for small GPUs, 128 for large GPUs
+        num_noises=100,
+        max_steps=None,
+        lamb=0.15,
+        unlearn_thres=1,
+        lr_factor=10,
+        use_cfg=False,
+        frozen_params=[],  # [".bias"]
     ):
         self.conf = conf
         self.fabric = fabric
         self.fabric.seed_everything(seed, workers=True)
-        self.model = model
+        self.model = model.cpu()
         self.method_path = method_path
         self.device = device
 
         self.batch_size = batch_size
-        self.num_loss_samples = num_loss_samples
-        self.num_updates = num_updates
+        self.num_noises = num_noises
+        self.max_steps = max_steps
         self.lamb = lamb
-        self.loss_thres = loss_thres
-        self.conf.training.optim.lr = lr
-        self.eps = eps
+        self.unlearn_thres = unlearn_thres
+        self.conf.training.optim.lr /= lr_factor
+        self.use_cfg = use_cfg
+        self.frozen_params = frozen_params
+
+        self.cfg = self.model.sampler.cfg
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
@@ -56,10 +60,9 @@ class Attributor(object):
         if DEBUG_MODE:
             print("!!!!! DEBUG MODE !!!!!")
         # Dataloaders
-        batch_size_inf = (16 * 2 * self.batch_size) // self.num_loss_samples
         dl_inference = torch.utils.data.DataLoader(
             dl_train.dataset,
-            batch_size=batch_size_inf,
+            batch_size=(16 * 2 * self.batch_size) // self.num_noises,
             shuffle=False,
             num_workers=8,
             drop_last=False,
@@ -77,52 +80,56 @@ class Attributor(object):
 
         # Compute traindata losses
         print("Original losses")
-        all_idx, loss_t, noiseinfo = self.compute_losses_for_trainset(
-            self.model, dl_inference, batch_size_inf
-        )
-        loss_t = loss_t.unsqueeze(0)
+        model = deepcopy(self.model.module).to(self.device)
+        all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
+        loss_t = loss_t.unsqueeze(0)  # 1,Nt,Nn
 
         # Loop samples
         loss_u = []
         for i in range(len(samp_gen_attrib_x)):
             print(f"Sample {i+1}/{len(samp_gen_attrib_x)}")
+            # Prepare
             model = deepcopy(self.model.module).to(self.device)
             model.train()
-            for p in model.parameters():
-                p.requires_grad = True
+            for name, pars in model.named_parameters():
+                pars.requires_grad = not self.is_frozen_param(name)
             optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
             optim = self.fabric.setup_optimizers(optim)
             ax = repeat(samp_gen_attrib_x[i], "c h w -> b c h w", b=self.batch_size)
             ay = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             # Unlearn
-            num_updates = 0
-            for batch in self.progbar(dl_unlearn, desc="Unlearn"):
+            for step, batch in enumerate(self.progbar(dl_unlearn, desc="Unlearn")):
                 _, x, y = batch[:3]
                 n, s, w = self.get_noise_info(x.size())
-                xhat = model(x + n, s, y=y)
-                ahat = model(ax + n, s, y=ay)
-                lx = (w * (xhat - x).pow(2)).mean()
-                la = (w * (ahat - ax).pow(2)).mean()
+                xhat = self.get_model_pred(model, x, n, s, y)
+                ahat = self.get_model_pred(model, ax, n, s, ay)
+                lx = self.get_model_loss(x, xhat, w=w)
+                la = self.get_model_loss(ax, ahat, w=w)
                 loss = lx - self.lamb * la
                 optim.zero_grad(set_to_none=True)
                 self.fabric.backward(loss)
                 optim.step()
                 if DEBUG_MODE:
-                    print(f"{lx.item():.3f} vs {la.item():.3f}")
+                    print(f"    L = {lx.item():.3f} vs {la.item():.3f}")
                 # Done?
-                num_updates += 1
-                if num_updates >= self.num_updates or la > self.loss_thres:
+                if (self.unlearn_thres is not None and la > self.unlearn_thres) or (
+                    self.max_steps is not None and step + 1 >= self.max_steps
+                ):
                     break
             # Losses
-            _, loss, _ = self.compute_losses_for_trainset(
-                model, dl_inference, batch_size_inf, noiseinfo=noiseinfo
+            _, losses, _ = self.compute_inference_losses(
+                model, dl_inference, noiseinfo=noiseinfo
             )
-            loss_u.append(loss)
-        loss_u = torch.stack(loss_u, dim=0)
+            loss_u.append(losses)
 
-        # Get final
-        vals = (loss_u - loss_t) / (loss_t + self.eps)
         with torch.inference_mode():
+            loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
+            if DEBUG_MODE:
+                print("Loss sizes =", loss_u.size(), loss_t.size())
+
+            # Loss comparison
+            vals = (loss_u - loss_t).mean(-1)
+
             # Sort and get correct indices
             ids = torch.argsort(vals, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
@@ -133,30 +140,28 @@ class Attributor(object):
         return ret_idx
 
     @torch.inference_mode()
-    def compute_losses_for_trainset(self, model, dl, bsz, noiseinfo=None):
+    def compute_inference_losses(self, model, dl, noiseinfo=None, reduction="pixels"):
         if noiseinfo == None:
             for batch in dl:
                 idx, x, y = batch[:3]
                 break
-            noiseinfo = self.get_noise_info(
-                [self.num_loss_samples] + list(x.size()[1:])
-            )
+            noiseinfo = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
         noise, sigma, weight = noiseinfo
         model.eval()
         idxs = []
         losses = []
         num = 0
-        for batch in self.progbar(dl, desc="Losses"):
+        for batch in self.progbar(dl, desc="Inference"):
             idx, x, y = batch[:3]
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_loss_samples)
-            y = repeat(y, "b d -> (n b) d", n=self.num_loss_samples)
+            bsz = len(x)
+            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
+            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
             n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
             s = repeat(sigma, "n -> (n b)", b=bsz)
             w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
-            xhat = model(x + n, s, y=y)
-            loss = w * (xhat - x).pow(2)
-            loss = rearrange(loss, "(n b) c h w -> n b c h w", b=bsz)
-            loss = loss.mean((0, 2, 3, 4))
+            xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
+            loss = self.get_model_loss(x, xhat, w=w, reduction=reduction)
+            loss = rearrange(loss, "(n b)-> b n", b=bsz)
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
@@ -174,3 +179,27 @@ class Attributor(object):
             sigma * self.model.sigma_data
         ) ** 2
         return noise, sigma.view(-1), weight
+
+    def get_model_pred(self, model, x, n, s, y, use_cfg=False):
+        xhat = model(x + n, s, y=y)
+        if use_cfg and self.cfg != 1:
+            xhat = self.cfg * xhat + (1 - self.cfg) * model(x + n, s)
+        return xhat
+
+    def get_model_loss(self, x, xhat, w=1, reduction="mean"):
+        loss = w * (xhat - x).pow(2)
+        if reduction is None or reduction == "none":
+            pass
+        elif reduction == "mean":
+            loss = loss.mean()
+        elif reduction == "pixels":
+            loss = loss.mean((-1, -2, -3))
+        else:
+            raise NotImplementedError
+        return loss
+
+    def is_frozen_param(self, name):
+        for txt in self.frozen_params:
+            if txt in name:
+                return True
+        return False
