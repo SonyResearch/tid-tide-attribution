@@ -18,7 +18,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=64,  # 64 for small GPUs, 128 for large GPUs
+        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (CIFAR10)
         num_noises=100,
         max_steps=None,
         lamb=0.15,
@@ -78,7 +78,7 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
-        # Compute traindata losses
+        # Inference (original model)
         print("Original losses")
         model = deepcopy(self.model.module).to(self.device)
         all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
@@ -116,14 +116,14 @@ class Attributor(object):
                     self.max_steps is not None and step + 1 >= self.max_steps
                 ):
                     break
-            # Losses
+            # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
+        loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
 
         with torch.inference_mode():
-            loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
             if DEBUG_MODE:
                 print("Loss sizes =", loss_u.size(), loss_t.size())
 
@@ -140,7 +140,7 @@ class Attributor(object):
         return ret_idx
 
     @torch.inference_mode()
-    def compute_inference_losses(self, model, dl, noiseinfo=None, reduction="pixels"):
+    def compute_inference_losses(self, model, dl, noiseinfo=None):
         if noiseinfo == None:
             for batch in dl:
                 idx, x, y = batch[:3]
@@ -160,7 +160,7 @@ class Attributor(object):
             s = repeat(sigma, "n -> (n b)", b=bsz)
             w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
             xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
-            loss = self.get_model_loss(x, xhat, w=w, reduction=reduction)
+            loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
             loss = rearrange(loss, "(n b)-> b n", b=bsz)
             idxs.append(idx)
             losses.append(loss)
