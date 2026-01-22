@@ -90,7 +90,7 @@ class Attributor(object):
         for i in range(len(samp_gen_attrib_x)):
             print(f"Sample {i+1}/{len(samp_gen_attrib_x)}")
             # Inference (original model)
-            noiseinfo = samp_noises[i], samp_sigma, samp_weight
+            noiseinfo = (samp_noises[i], samp_sigma, samp_weight)
             model = deepcopy(self.model.module).to(self.device)
             tmp, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo

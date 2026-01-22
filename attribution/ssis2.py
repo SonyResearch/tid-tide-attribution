@@ -6,6 +6,7 @@ from copy import deepcopy
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
+DEBUG_PARAM_NAMES = False
 
 
 class Attributor(object):
@@ -18,14 +19,27 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (CIFAR10)
-        num_noises=100,
+        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
+        num_noises=50,
+        lamb=0.05,
         max_steps=None,
-        lamb=0.15,
-        unlearn_thres=0.8,
+        unlearn_thres=1,
         lr_factor=10,
         use_cfg=False,
-        frozen_params=[],  # [".bias"]
+        frozen_params=[
+            # "encoder.",
+            # "decoder.",
+            # "unpatchify.",
+            # "last.",
+            # "embedder.",
+            # # ".adapter.",
+            # # ".mlp.",
+            # # ".attention.proj",
+            # # ".attention.qkv",
+            # ".bias",
+        ],
+        eps=1e-3,
+        alpha=1,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -36,18 +50,26 @@ class Attributor(object):
 
         self.batch_size = batch_size
         self.num_noises = num_noises
-        self.max_steps = max_steps
         self.lamb = lamb
+        self.max_steps = max_steps
         self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
         self.use_cfg = use_cfg
         self.frozen_params = frozen_params
+        self.eps = eps
+        self.alpha = alpha
 
+        assert not (self.unlearn_thres is None and self.max_steps is None)
         self.cfg = self.model.sampler.cfg
 
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
+
+        if DEBUG_PARAM_NAMES:
+            for name, pars in self.model.module.named_parameters():
+                print(name)
+            sys.exit()
 
     def run(
         self,
@@ -91,47 +113,52 @@ class Attributor(object):
             # Prepare
             model = deepcopy(self.model.module).to(self.device)
             model.train()
-            for name, pars in model.named_parameters():
-                pars.requires_grad = not self.is_frozen_param(name)
             optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
             optim = self.fabric.setup_optimizers(optim)
+            for name, pars in model.named_parameters():
+                pars.requires_grad = not self.is_frozen_param(name)
             ax = repeat(samp_gen_attrib_x[i], "c h w -> b c h w", b=self.batch_size)
             ay = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             # Unlearn
-            for step, batch in enumerate(self.progbar(dl_unlearn, desc="Unlearn")):
-                _, x, y = batch[:3]
-                n, s, w = self.get_noise_info(x.size())
-                xhat = self.get_model_pred(model, x, n, s, y)
-                ahat = self.get_model_pred(model, ax, n, s, ay)
-                lx = self.get_model_loss(x, xhat, w=w)
-                la = self.get_model_loss(ax, ahat, w=w)
-                loss = lx - self.lamb * la
-                optim.zero_grad(set_to_none=True)
-                self.fabric.backward(loss)
-                optim.step()
-                if DEBUG_MODE:
-                    print(f"    L = {lx.item():.3f} vs {la.item():.3f}")
-                # Done?
-                if (self.unlearn_thres is not None and la > self.unlearn_thres) or (
-                    self.max_steps is not None and step + 1 >= self.max_steps
-                ):
-                    break
+            step = 0
+            finished = False
+            while not finished:
+                for batch in self.progbar(dl_unlearn, desc=f"Unlearn-{step:d}"):
+                    _, x, y = batch[:3]
+                    n, s, w = self.get_noise_info(x.size())
+                    xhat = self.get_model_pred(model, x, n, s, y)
+                    ahat = self.get_model_pred(model, ax, n, s, ay)
+                    lx = self.get_model_loss(x, xhat, w=w)
+                    la = self.get_model_loss(ax, ahat, w=w)
+                    loss = lx - self.lamb * la
+                    optim.zero_grad(set_to_none=True)
+                    self.fabric.backward(loss)
+                    optim.step()
+                    if DEBUG_MODE:
+                        print(f"    L = {lx.item():.3f} vs {la.item():.3f}")
+                    # Done?
+                    step += 1
+                    if (self.unlearn_thres is not None and la > self.unlearn_thres) or (
+                        self.max_steps is not None and step >= self.max_steps
+                    ):
+                        finished = True
+                        break
             # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
+        if DEBUG_MODE:
+            print("Loss sizes =", loss_u.size(), loss_t.size())
 
         with torch.inference_mode():
-            if DEBUG_MODE:
-                print("Loss sizes =", loss_u.size(), loss_t.size())
-
             # Loss comparison
-            vals = (loss_u - loss_t).mean(-1)
+            score = (loss_u - loss_t) / (loss_t + self.eps).pow(self.alpha)
+            score = score.mean(-1)  # Ng,Nt
 
             # Sort and get correct indices
-            ids = torch.argsort(vals, dim=-1, descending=True)
+            ids = torch.argsort(score, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
@@ -165,7 +192,7 @@ class Attributor(object):
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
-            if DEBUG_MODE and num >= 100:
+            if DEBUG_MODE and num >= 500:
                 break
         idxs = torch.cat(idxs, dim=0)
         losses = torch.cat(losses, dim=0)
