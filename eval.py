@@ -308,6 +308,7 @@ for i, met in enumerate(metnames):
     else:
         ax = axes
     x = []
+    mus = []
     pos = []
     labels = []
     colors = []
@@ -316,28 +317,29 @@ for i, met in enumerate(metnames):
     for j, method in enumerate(args.methods):
         namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
         methods.append(namemethod)
-        print(f"      {namemethod}\r\t\t\t= ", end="")
+        print(f"      {namemethod}\r\t\t\t", end="")
         for grp in ["targets", "control"]:
             vals = metrics[met][method][grp]
             q1, q2, q3 = torch.quantile(
                 vals, torch.FloatTensor([0.25, 0.5, 0.75])
             ).tolist()
-            # mu, sigma = vals.mean().item(), vals.std().item()
+            mu, sigma = vals.mean().item(), vals.std().item()
             # Select
             if grp == "targets":
                 lb = "T"
                 offset = 0
                 cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
-                print(f"{q2:.3f} ({q1:.3f},{q3:.3f}) / ", end="")
-                # print(f"{mu:.3f} ({sigma:.3f}) / ", end="")
+                print(f"med = {q2:.3f} ({q1:.3f},{q3:.3f})", end=" | ")
+                print(f"avg = {mu:.3f} ({sigma:.3f})", end="\t\t")
             else:
                 lb = "C"
                 offset = 1
                 cl = "darkgrey"  # "whitesmoke"
-                print(f"{q2:.3f} ({q1:.3f},{q3:.3f})")
-                # print(f"{mu:.3f} ({sigma:.3f})")
+                print(f"med = {q2:.3f} ({q1:.3f},{q3:.3f})", end=" | ")
+                print(f"avg = {mu:.3f} ({sigma:.3f})")
             # Append
             x.append(vals.tolist())
+            mus.append(mu)
             pos.append(3 * j + offset)
             labels.append(lb)
             colors.append(cl)
@@ -394,12 +396,12 @@ for i, met in enumerate(metnames):
         tick_labels=labels,
         patch_artist=True,
         showfliers=True,
+        medianprops={"color": "black"},
         flierprops={"marker": "o", "markersize": 1},
     )
-    for median in bplot["medians"]:
-        median.set_color("black")
     for patch, color in zip(bplot["boxes"], colors):
         patch.set_facecolor(color)
+    ax.plot(pos, mus, "kD", markersize=1)
     ax.set_xlim(-1.5, 3 * len(methods) - 0.5)
     ax.set_xticks(
         (0.5 + 3 * torch.arange(len(methods))).tolist(),

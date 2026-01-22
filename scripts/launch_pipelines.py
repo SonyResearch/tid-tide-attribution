@@ -4,7 +4,8 @@ SLEEPTIME = 2
 
 print(f"Usage: python {sys.argv[0]} seed1-seedN combi1-combiM [--execute]")
 
-CALL = "python pipeline.py --what=a,tpost,gpost --job=cifar10_dit_edm --seed=??? --attrib=combi&&& --sbatch"
+# CALL = "python pipeline.py --what=a,tpost,gpost --job=cifar10_dit_edm --seed=??? --attrib=combi&&& --sbatch"
+CALL = "python pipeline.py --what=a,tpost,gpost --job=cifar10_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
 
 try:
     lo, hi = sys.argv[1].split("-")
