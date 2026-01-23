@@ -21,11 +21,11 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=50,
-        lamb=0.1,
+        lamb=0.05,
         max_steps=None,
         unlearn_thres=0.5,
         lr_factor=10,
-        use_cfg=False,
+        use_cfg=True,
         frozen_params=[
             # "encoder.",
             # "decoder.",
