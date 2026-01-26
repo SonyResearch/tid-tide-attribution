@@ -20,10 +20,10 @@ class Attributor(object):
         device="cpu",
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
-        num_noises=50,
+        num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=0.5,
+        unlearn_thres=1,
         lr_factor=10,
         use_cfg=False,
         frozen_params=[
@@ -32,8 +32,8 @@ class Attributor(object):
             "unpatchify.",
             "last.",
             "embedder.",
-            # ".adapter.",
-            # ".mlp.",
+            ".adapter.",
+            ".mlp.",
             # ".attention.proj",
             # ".attention.qkv",
             ".bias",
