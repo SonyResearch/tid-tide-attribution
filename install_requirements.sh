@@ -16,6 +16,7 @@ pip install pandas
 
 # For eval script (LPIPS; also used as attribution method)
 pip install lpips
+pip install scikit-learn==1.7.2
 
 # For captions (CLIP; also used as attribution method)
 pip install open_clip_torch==2.32.0

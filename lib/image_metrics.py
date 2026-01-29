@@ -119,12 +119,12 @@ class ImageMetrics:
             metric = 0
             weight = 0
             for w, n in [
-                (70, "ssim"),
-                (15, "clip"),
-                (5, "medae"),
-                (4, "cos"),
-                (3, "lpips"),
-                (3, "dino"),
+                (35, "ssim"),
+                (5, "cos"),
+                (26, "clip"),
+                (26, "dino"),
+                (8, "lpips"),
+                # (1, "medae"),
                 # (2, "mae"),
                 # (2, "correl"),
             ]:
