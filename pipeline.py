@@ -10,7 +10,7 @@ parser.add_argument("--job", type=str, default=None, required=True)
 parser.add_argument("--seed", type=int, default=None, required=True)
 parser.add_argument("--attrib", type=str, default=None, required=True)
 parser.add_argument("--subsample", type=int, default=0, required=False)
-parser.add_argument("--num_attrib", type=int, default=20, required=False)
+parser.add_argument("--num_attrib", type=int, default=25, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=None, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
@@ -37,7 +37,7 @@ for ae in args_extra:
 
 # Set num_removal and num_gen depending on data set
 if "cifar10" in args.job:
-    args.topk_factor = 2.0 if args.topk_factor is None else args.topk_factor
+    args.topk_factor = 1.5 if args.topk_factor is None else args.topk_factor
     args.num_removal = int(500 * args.topk_factor)
 elif "celeba" in args.job:
     args.topk_factor = 2.0 if args.topk_factor is None else args.topk_factor
