@@ -36,7 +36,7 @@ METRIC_NAME = {
 }
 NUM_MAX_VIZ_IMG = 40
 NUM_REF_ROLLS = 2
-PRECISION_THRES = 0.1
+HITRATE_QUANTILE = 0.1
 
 ###############################################################################
 
@@ -301,14 +301,14 @@ for i in range(overlap.size(0)):
 # Compute AUC
 auc = {}
 pval = {}  # https://doi.org/10.1256/003590002320603584
-prec = {}
+hr = {}
 for what in args.metrics:
     auc[what] = {}
     pval[what] = {}
-    prec[what] = {}
+    hr[what] = {}
     for method in args.methods:
         auc[what][method] = {}
-        prec[what][method] = {}
+        hr[what][method] = {}
         for grp in ["targets", "control"]:
             ref = metrics[what]["random"][grp].cpu()
             tmp = metrics[what][method][grp].cpu()
@@ -319,9 +319,9 @@ for what in args.metrics:
             if val < 0.5:
                 val = 1 - val
             auc[what][method][grp] = val
-            # Prec
-            val = (tmp <= ref.quantile(PRECISION_THRES)).float().mean().item()
-            prec[what][method][grp] = val
+            # hr
+            val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
+            hr[what][method][grp] = val
         # p-value
         pval[what][method] = {}
         for method2 in args.methods:
@@ -335,7 +335,7 @@ print("=" * 80)
 numchars = 18
 numnums = 13
 
-for res, name in [(auc, "AUC"), (prec, f"P@{int(PRECISION_THRES*100)}%")]:
+for res, name in [(auc, "AUC"), (hr, f"HR@{HITRATE_QUANTILE:.2f}%")]:
     print(name)
     first = True
     for method in args.methods:
