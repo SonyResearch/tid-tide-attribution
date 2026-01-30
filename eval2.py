@@ -45,9 +45,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument(
-    "--metrics", type=str, default="ssim,clip,dino,comp", required=False
-)
+parser.add_argument("--metrics", type=str, default="ssim,clip,dino", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
