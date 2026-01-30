@@ -24,7 +24,7 @@ class Attributor(object):
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=1,
+        unlearn_thres=1.5,
         lr_factor=10,
         frozen_params=[
             "encoder.",
@@ -32,16 +32,17 @@ class Attributor(object):
             "unpatchify.",
             "last.",
             "embedder.",
-            # ".adapter.",
-            # ".mlp.",
-            # ".attention.proj",
+            ".adapter.",
             # ".attention.qkv",
-            ".bias",
+            # ".attention.proj",
+            # ".mlp.",
+            # ".bias",
         ],
         use_cfg=False,
-        use_aug=False,
-        t_sched=None,
+        use_aug=True,
+        t_sched=0.7,
         t_weight=None,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -60,6 +61,7 @@ class Attributor(object):
         self.use_aug = use_aug
         self.t_sched = t_sched
         self.t_weight = t_weight
+        self.eps = eps
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
 
@@ -142,7 +144,7 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = loss_u - loss_t
+            score = (loss_u - loss_t) / (loss_t + self.eps)
 
             # Score weight & aggregate
             _, sigma, _ = noiseinfo
