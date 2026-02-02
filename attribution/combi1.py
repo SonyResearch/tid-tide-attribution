@@ -9,7 +9,7 @@ from lib import runningstats, image_metrics
 torch.set_printoptions(precision=3, edgeitems=4, linewidth=140)
 
 DEBUG_MODE = False
-LOAD_IDX_SIM = True
+LOAD_IDX_SIM = False
 
 
 class Attributor(object):
@@ -25,23 +25,23 @@ class Attributor(object):
         device="cpu",
         tinterval=[0, 0.7],
         tdown=None,
-        tweight="pow_-0.2",
+        tweight=None,  # "pow_-0.2",
         deltas=[1, 1],
         alphas={
-            "x": 0,
+            # "x": 0,
             "y": 0.8,
             "F": 1,
-            "lpips": 0,
-            "clip": 0,
-            "dino": 0,
-            "E": 0,
-            "A": 0.7,
+            # "lpips": 0,
+            # "clip": 0,
+            # "dino": 0,
+            # "E": 0,
+            # "A": 0.7,
             # "gFp": 1,
             # "gFx": 1,
             # "gFy": 1,
-            "gLp": 0,
-            "gLx": 0,
-            "gLy": 0,
+            # "gLp": 0,
+            # "gLx": 0,
+            # "gLy": 0,
             # "gCp": 1,
             # "gCx": 1,
             # "gCy": 1,
@@ -91,7 +91,15 @@ class Attributor(object):
 
         self.hooks = []
         for name, module in self.model.named_modules():
-            if (".dit_backbone." in name) and (".mlp.3" in name):
+            cond = (".dit_backbone." in name) and (".mlp.3" in name)
+            # cond = "." in name and name.split(".")[-2] == "dit_backbone"
+            # cond = (
+            #     "." in name
+            #     and len(name.split(".")) >= 3
+            #     and name.split(".")[-3] == "dit_backbone"
+            #     and name.split(".")[-1] == "adapter"
+            # )
+            if cond:
                 self.hooks.append(module.register_forward_hook(getActivation(name)))
         # self.fabric.print(f"{len(self.hooks)} hooks")
         # Image metrics stuff
@@ -205,7 +213,7 @@ class Attributor(object):
         tsteps1 = tsteps[t]
         tsteps2 = tsteps[t + 1]
         tsteps_w = self.get_t_weight(tsteps1, self.tweight)
-        self.fabric.print("t-weights =", tsteps_w.flatten())
+        # self.fabric.print("t-weights =", tsteps_w.flatten())
         bg = len(xgen)
         ng = len(tsteps1)
 
@@ -219,9 +227,9 @@ class Attributor(object):
                 tsteps2_ = rearrange(tsteps2, "ng -> ng 1 1 1")
                 rand = torch.randn_like(xtra)
                 noised1 = xtra + tsteps1_ * rand
-                noised2 = xtra + 0.99 * tsteps2_ * (
-                    rand + 0.01 * torch.randn_like(xtra)
-                )  # hacky...
+                noised2 = xtra + tsteps2_ * (
+                    0.99 * rand + 0.141 * torch.randn_like(rand)
+                )  # std = (0.99^2+0.141^2)^0.5 = 0.9999904
                 cond = repeat(ytra, "1 d -> ng d", ng=ng)
                 target = repeat(xtra, "1 c h w -> ng c h w", ng=ng)
                 values = self.collect_values(
@@ -302,7 +310,7 @@ class Attributor(object):
                                 tmp = tops.cosine_similarity(
                                     vg, vt, dim=-1, keepdim=True
                                 )
-                            tmp = tmp.mean(0, keepdim=True)
+                            tmp = tmp.mean(0, keepdim=True)  # 1,1
                         sim.append(tmp)
                     sim = torch.cat(sim, dim=-1)  # 1,n
                     all_idx.append(idx)
@@ -322,10 +330,10 @@ class Attributor(object):
     def collect_values(
         self, nx1, nx2, t1, t2, t_weight, y, xtrue, xalt, loss_factor=100
     ):
+        self.model.eval()  # we do not want dropouts to (randomly) intervene
         ret = {}
         # non-gradient stuff
         if self.do("x") or self.do("y") or self.do("F") or self.do("E") or self.do("A"):
-            self.model.eval()
             with torch.inference_mode():
                 # x and y
                 if self.do("x"):
@@ -347,7 +355,6 @@ class Attributor(object):
             or self.do("gL", flex=True)
             or self.do("gC", flex=True)
         ):
-            self.model.train()
             for p in self.model.parameters():
                 p.requires_grad = True
             nx1 = nx1.clone().requires_grad_(True)
@@ -452,7 +459,6 @@ class Attributor(object):
             Ba[sel] = 0
         # Predictions
         if self.use_cfg:
-            self.model.eval()
             self.activation = {}
             p1c = self.model(nx1, t1, y=y)
             a1c = self.get_activation()

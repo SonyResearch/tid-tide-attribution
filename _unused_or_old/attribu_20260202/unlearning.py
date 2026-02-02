@@ -11,7 +11,6 @@ from attribution.attrib_utils import (
     estimate_fisher,
     collect_loss,
     print_param_info,
-    get_optimizer,
     GenDataset,
 )
 
@@ -19,6 +18,7 @@ FORCE_ALL_CALCS = True
 
 
 class Attributor(object):
+
     def __init__(
         self,
         conf,
@@ -28,14 +28,13 @@ class Attributor(object):
         device="cuda",
         batch_size=10,
         num_workers=8,
-        loss_time_samples=50,
+        loss_time_samples=20,
         unlearn_lr=0.0005,
         unlearn_steps=1,
         unlearn_batch_size=80,
         unlearn_grad_accum_steps=625,
-        eps=1e-6,
-        validate_attrib_set=True,
-        clip_grad=False
+        eps=1e-5,
+        validate_attrib_set=False,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -51,7 +50,6 @@ class Attributor(object):
         self.unlearn_grad_accum_steps = unlearn_grad_accum_steps
         self.eps = eps
         self.validate_attrib_set = validate_attrib_set
-        self.clip_grad = clip_grad
 
     def run(
         self,
@@ -61,14 +59,6 @@ class Attributor(object):
         extra,
         top_k_attrib,
     ):
-
-        # for name, p in self.model.named_parameters():
-        #     if "qkv" in name:
-        #         p.requires_grad_(True)
-        #     else:
-        #         p.requires_grad_(False)
-        
-        # print_param_info(self.model)
 
         self.model_copy = copy.deepcopy(
             self.model.module
@@ -93,8 +83,7 @@ class Attributor(object):
 
         # Computing or loading the fisher information matrix
         fisher_path = os.path.join(self.method_path, "unlearning_fisher-train.pt")
-        # if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
-        if not os.path.exists(fisher_path):
+        if FORCE_ALL_CALCS or not os.path.exists(fisher_path):
             self.fabric.print(
                 "Computing the fisher information matrix for all samples in training set before unlearning"
             )
@@ -145,7 +134,7 @@ class Attributor(object):
         ds_gen = GenDataset(
             samp_gen_attrib_x, samp_gen_attrib_y
         )  # Note now images are normalized as after the data loader
-        dl_gen = torch.utils.data.DataLoader(ds_gen, batch_size=self.batch_size, shuffle=False)
+        dl_gen = torch.utils.data.DataLoader(ds_gen, batch_size=20, shuffle=False)
 
         if self.validate_attrib_set:
             initial_loss_gen_path = os.path.join(
@@ -188,7 +177,11 @@ class Attributor(object):
             fn_unlearn_idx = os.path.join(
                 fn_unlearn_indices, f"unlearning_indices-{idx}.pt"
             )
-            if not FORCE_ALL_CALCS and os.path.exists(fn_unlearn_indices) and os.path.exists(fn_unlearn_idx):
+            if (
+                not FORCE_ALL_CALCS
+                and os.path.exists(fn_unlearn_indices)
+                and os.path.exists(fn_unlearn_idx)
+            ):
                 print(
                     "Loading attribution indexes already computing with unlearned model"
                 )
@@ -220,16 +213,10 @@ class Attributor(object):
             self.method_path, f"unlearning_checkpoint-unlearn-{idx}.ckpt"
         )
         if FORCE_ALL_CALCS or not os.path.exists(fn_unlearn):
-            # for p in model.parameters():
-            #     p.requires_grad_(True)
-            # for name, p in model.named_parameters():
-            #     if "qkv" in name:
-            #         p.requires_grad_(True)
-            #     else:
-            #         p.requires_grad_(False)
+            for p in model.parameters():
+                p.requires_grad_(True)
             model.train()
-            # optimizer = torch.optim.SGD(model.parameters(), lr=0, weight_decay=0)
-            optimizer, param_names_to_optimize = get_optimizer(lr=0, model=model, optimizer_name='SGD', unlearn_params="qkv")
+            optimizer = torch.optim.SGD(model.parameters(), lr=0, weight_decay=0)
             optimizer = self.fabric.setup_optimizers(optimizer)
 
             print_param_info(model)
@@ -247,22 +234,23 @@ class Attributor(object):
                     range(self.unlearn_grad_accum_steps),
                     desc=f"Unlearning step {optim_step + 1}/{self.unlearn_steps}",
                 )
-                # Here, we do not use the same generator (different from what is done in unlearning.py)
                 for step in pbar:
-                    # generator = torch.Generator(device="cuda")
-                    # generator.manual_seed(step)
+                    generator = torch.Generator(device="cuda")
+                    generator.manual_seed(step)
 
                     # Sample a random sigma for each image
                     s = torch.randn(
                         [len(sample_x), 1, 1, 1],
-                        device=sample_x.device
+                        device=sample_x.device,
+                        generator=generator,
                     )
                     sigma = (sigma_P_std * s + sigma_P_mean).exp()
                     # noise = sigma * torch.randn_like(x)
                     noise = sigma * torch.randn(
                         sample_x.shape,
                         device=sample_x.device,
-                        dtype=sample_x.dtype
+                        dtype=sample_x.dtype,
+                        generator=generator,
                     )
                     noisy_x = sample_x + noise
 
@@ -271,23 +259,19 @@ class Attributor(object):
                     loss = (weight * (xhat - sample_x).pow(2)).mean()
 
                     self.fabric.backward(loss)
-
-                # Added cliping of gradients (not used in original code from authors)
-                if self.clip_grad:
+                    # Added cliping of gradients (not used in original code from authors)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-
                 with torch.no_grad():
                     for n, p in model.named_parameters():
-                        if n in param_names_to_optimize:
-                            n = "_forward_module.module." + n
-                            update_p = (
-                                self.unlearn_lr
-                                * p.grad.double()
-                                / (self.fisher_matrix[n] * len_dataset + self.eps)
-                                / self.unlearn_grad_accum_steps
-                            )
-                            if not torch.isnan(update_p).any():
-                                p.add_(update_p)
+                        n = "_forward_module.module." + n
+                        update_p = (
+                            self.unlearn_lr
+                            * p.grad.double()
+                            / (self.fisher_matrix[n] * len_dataset + self.eps)
+                            / self.unlearn_grad_accum_steps
+                        )
+                        if not torch.isnan(update_p).any():
+                            p.add_(update_p)
             optimizer.zero_grad()
             print("Unlearning done.")
 
@@ -368,10 +352,10 @@ class Attributor(object):
 
         if self.validate_attrib_set:
             train_influence_gen = final_gen_loss - self.initial_gen_loss
-            print(
-                "Loss difference of samples from generated attrib set: ",
-                train_influence_gen,
-            )
+            # print(
+            #     "Loss difference of samples from generated attrib set: ",
+            #     train_influence_gen,
+            # )
 
         fn_unlearn_indices = os.path.join(
             self.method_path, "sample_wise_unlearning_indices"
