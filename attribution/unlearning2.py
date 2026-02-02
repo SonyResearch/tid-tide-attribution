@@ -21,7 +21,7 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_fisher_epochs=5,
-        num_noises=50,
+        num_noises=100,
         num_steps=1,
         num_acum_steps=625,
         alpha=0.01,

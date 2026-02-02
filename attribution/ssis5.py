@@ -24,7 +24,7 @@ class Attributor(object):
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=1.5,
+        unlearn_thres=1,
         lr_factor=10,
         frozen_params=[
             "encoder.",
@@ -39,10 +39,10 @@ class Attributor(object):
             # ".bias",
         ],
         use_cfg=False,
-        use_aug=True,
+        use_aug=False,
         t_sched=0.7,
         t_weight=None,
-        eps=1e-3,
+        eps=1e-6,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -144,7 +144,7 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = (loss_u - loss_t) / (loss_t + self.eps)
+            score = (loss_u - loss_t) / (loss_u + loss_t + self.eps)
 
             # Score weight & aggregate
             _, sigma, _ = noiseinfo

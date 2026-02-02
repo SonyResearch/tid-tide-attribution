@@ -39,10 +39,10 @@ class Attributor(object):
             # ".bias",
         ],
         use_cfg=False,
-        use_aug=True,
+        use_aug=False,
         t_sched=0.7,
-        t_weight="sqrt",
-        eps=1e-3,
+        t_weight=None,
+        eps=1e-4,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -144,7 +144,8 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = (loss_u - loss_t) / (loss_t + self.eps)
+            epsilon = self.eps * loss_t.flatten().median()
+            score = (loss_u + epsilon).log() - (loss_t + epsilon).log()
 
             # Score weight & aggregate
             _, sigma, _ = noiseinfo

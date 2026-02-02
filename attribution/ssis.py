@@ -39,7 +39,7 @@ class Attributor(object):
             # ".bias",
         ],
         use_cfg=False,
-        use_aug=True,
+        use_aug=False,
         t_sched=0.7,
         t_weight=None,
         eps=1e-3,

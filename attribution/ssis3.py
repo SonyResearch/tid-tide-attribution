@@ -3,6 +3,7 @@ import torch
 from einops import rearrange, repeat
 from copy import deepcopy
 
+from lib import augment
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -38,8 +39,8 @@ class Attributor(object):
             # ".bias",
         ],
         use_cfg=False,
-        mixup=0.2,
-        t_sched=0.7,
+        use_aug=False,
+        t_sched=0.6,
         t_weight=None,
         eps=1e-3,
     ):
@@ -57,7 +58,7 @@ class Attributor(object):
         self.conf.training.optim.lr /= lr_factor
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
-        self.mixup = mixup
+        self.use_aug = use_aug
         self.t_sched = t_sched
         self.t_weight = t_weight
         self.eps = eps
@@ -66,6 +67,8 @@ class Attributor(object):
 
         if self.use_cfg:
             self.cfg = self.model.sampler.cfg
+        if self.use_aug:
+            self.augment = augment.Augmentations(self.conf.augmentation)
         self.model = self.model.cpu()
         self.fabric.seed_everything(seed, workers=True)
 
@@ -89,7 +92,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         if DEBUG_MODE:
-            print("\n!!!!! DEBUG MODE !!!!!\n")
+            print("!!!!! DEBUG MODE !!!!!")
 
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
@@ -109,28 +112,6 @@ class Attributor(object):
         dl_inference, dl_unlearn = self.fabric.setup_dataloaders(
             dl_inference, dl_unlearn
         )
-
-        # Estimate min dist
-        x_pre = None
-        dists = []
-        for batch in self.progbar(dl_unlearn, desc="Estimate dists"):
-            x = batch[1]
-            if x_pre is not None:
-                d = (
-                    (
-                        rearrange(x, "b c h w -> 1 b (c h w)")
-                        - rearrange(x_pre, "b c h w -> b 1 (c h w)")
-                    )
-                    .pow(2)
-                    .sum(-1)
-                    .sqrt()
-                )
-                dists.append(d.flatten())
-            x_pre = x.clone()
-        dists = torch.cat(dists, dim=0)
-        dim = rearrange(x_pre, "b c h w -> b (c h w)").size(-1)
-        print(f"[min={dists.min():.3f}, avg={dists.mean():.3f}, max={dists.max():.3f}]")
-        self.mixup *= dists.min() / (dim**0.5)
 
         # Inference (original model)
         print("Original losses")
@@ -231,12 +212,12 @@ class Attributor(object):
                 # Prepare
                 xr, yr, ar = batch[1], batch[2], None
                 xf, yf, af = xgen.clone(), ygen.clone(), None
-                if self.mixup > 0:
+                if self.use_aug:
                     with torch.inference_mode():
-                        u = torch.nn.functional.normalize(xr - xf)
-                        n = torch.randn(len(xf), 1, 1, 1, device=xf.device)
-                        xf += self.mixup * n.abs() * u
-                    xf = xf.clone()
+                        xr, ar = self.augment(xr)
+                        xf, af = self.augment(xf)
+                    xr, ar = xr.clone(), ar.clone()
+                    xf, af = xf.clone(), af.clone()
                 # Predict
                 n, s, w = self.get_noise_info(xr.size(), training=True)
                 xrhat = self.get_model_pred(model, xr, n, s, yr, a=ar)

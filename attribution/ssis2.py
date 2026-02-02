@@ -22,7 +22,7 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
-        lamb=0.05,
+        lamb=0.02,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
