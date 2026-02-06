@@ -40,7 +40,7 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        t_sched=0.6,
+        t_sched=None,
         t_weight=None,
         eps=1e-3,
     ):

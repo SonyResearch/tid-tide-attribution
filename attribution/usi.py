@@ -25,7 +25,7 @@ class Attributor(object):
         num_steps=1,
         num_acum_steps=625,
         alpha=0.01,
-        eps=1e-5,
+        eps=1e-6,
         grad_clip=0.1,
         frozen_params=[
             "encoder.",
