@@ -20,7 +20,8 @@ METHOD_NAME = {
     "unlearning": "Unlearn",
 }
 METHOD_COLOR = {
-    "random": "tab:blue",
+    "random": "k",
+    # "das": "tab:blue",
 }
 METRIC_NAME = {
     "mae": "MAE",
@@ -293,6 +294,39 @@ for i in range(overlap.size(0)):
         else:
             print(f"  {100*overlap[i,j]:5.1f}%", end="")
     print()
+
+###############################################################################
+
+# Plot distributions
+fig, axes = plt.subplots(
+    len(args.metrics), 2, figsize=(6 * CM2I * 2, 5 * CM2I * len(args.metrics)), dpi=200
+)
+for j, grp in enumerate(["targets", "control"]):
+    for i, metric in enumerate(args.metrics):
+        metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
+        for method in args.methods:
+            methodname = METHOD_NAME[method] if method in METHOD_NAME else method
+            methodcolor = METHOD_COLOR[method] if method in METHOD_COLOR else None
+            tmp = metrics[metric][method][grp].cpu()
+            density = stats.gaussian_kde(tmp.numpy(), bw_method=0.3)
+            if method == "euc" or method == "lpips":
+                lo, hi = max(0, tmp.min() * 0.8), tmp.max() * 1.2
+            else:
+                lo, hi = 0, 1
+            x = torch.linspace(lo, hi, 200).numpy()
+            y = density(x)
+            y /= sum(y)
+            if method == "random":
+                axes[i, j].fill_between(x, x * 0, y, color="tab:gray", alpha=0.25)
+            axes[i, j].plot(x, y, label=methodname, color=methodcolor, linewidth=1)
+        axes[i, j].set_title(metricname + "-" + grp.capitalize(), fontsize=7)
+        axes[i, j].legend(fontsize=5)
+        axes[i, j].xaxis.set_tick_params(labelsize=5)
+        axes[i, j].yaxis.set_tick_params(labelsize=5)
+        axes[i, j].yaxis.set_ticks([])
+        axes[i, j].set_ylabel("Density", fontsize=6)
+plt.tight_layout()
+plt.savefig(fn_base + "_distrib" + fn_ext)
 
 ###############################################################################
 
