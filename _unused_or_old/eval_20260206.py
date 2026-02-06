@@ -2,8 +2,7 @@ import sys, argparse, os
 from omegaconf import OmegaConf
 import torch, lightning
 import matplotlib.pyplot as plt
-from sklearn import metrics as ir_metrics
-from scipy import stats
+from matplotlib.patches import Rectangle
 
 from lib import flexdataset, image_metrics
 from utils import image_utils
@@ -20,24 +19,23 @@ METHOD_NAME = {
     "unlearning": "Unlearn",
 }
 METHOD_COLOR = {
-    "random": "k",
-    # "das": "tab:blue",
+    "random": "tab:blue",
 }
 METRIC_NAME = {
     "mae": "MAE",
     "medae": "MedAE",
     "ssim": "SSIM",
-    "cos": "Cosine",
-    "euc": "Euclidean",
-    "lpips": "LPIPS",
-    "dino": "DINOv2",
-    "clip": "CLIP",
+    "cos": "Cosine similarity",
+    "euc": "Euclidean distance",
+    "lpips": "LPIPS loss",
+    "dino": "DINOv2 similarity",
+    "clip": "CLIP similarity",
     "correl": "Correlation",
-    "comp": "COMP",
+    "comp": "Composite similarity",
 }
 NUM_MAX_VIZ_IMG = 40
+BOXPLOT_WIDTH_FACTOR = 2
 NUM_REF_ROLLS = 2
-HITRATE_QUANTILE = 0.1
 
 ###############################################################################
 
@@ -46,7 +44,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="ssim,clip,dino", required=False)
+parser.add_argument("--metrics", type=str, default="ssim,comp", required=False)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
@@ -55,7 +53,7 @@ args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
 args.metrics = args.metrics.split(",")
 fn_base, fn_ext = os.path.splitext(args.fn_out)
-assert "random" in args.methods, 'The "random" method must be included'
+
 
 # Load model config
 conf = OmegaConf.load(
@@ -225,8 +223,9 @@ for grp in ["targets", "control"]:
 
 ###############################################################################
 
-print("Evaluation...")
-print("=" * 80)
+print("Print and plot...")
+
+###############################################################################
 
 # Load attrib ids
 attrib_idx = {}
@@ -243,7 +242,7 @@ for method in args.methods:
         else:
             attrib_idx[method] = torch.cat([attrib_idx[method], aux], dim=0)
 
-# Common IDs
+print("=" * 80)
 print("   Common IDs:")
 for i in range(len(args.methods)):
     method = args.methods[i]
@@ -262,7 +261,6 @@ for i in range(len(args.methods)):
     ci = 1.98 * overlap.std() / (len(overlap) ** 0.5)
     print(f"      {namemethod}\r\t\t\t= {mu:5.1f}% +- {ci:3.1f}")
 
-# ID overlap across methods
 overlap = torch.ones(len(args.methods), len(args.methods))
 for i in range(0, len(args.methods)):
     method = args.methods[i]
@@ -279,6 +277,7 @@ for i in range(0, len(args.methods)):
         overlap[i, j] = ovr.mean()
         overlap[j, i] = overlap[i, j]
 
+print("=" * 80)
 print("   Attributed IDs overlap:")
 for i in range(overlap.size(0)):
     method = args.methods[i]
@@ -297,125 +296,122 @@ for i in range(overlap.size(0)):
 
 ###############################################################################
 
-# Plot distributions
-fig, axes = plt.subplots(
-    len(args.metrics), 2, figsize=(6 * CM2I * 2, 5 * CM2I * len(args.metrics)), dpi=200
-)
-for j, grp in enumerate(["targets", "control"]):
-    for i, metric in enumerate(args.metrics):
-        metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
-        for method in args.methods:
-            methodname = METHOD_NAME[method] if method in METHOD_NAME else method
-            methodcolor = METHOD_COLOR[method] if method in METHOD_COLOR else None
-            tmp = metrics[metric][method][grp].cpu()
-            density = stats.gaussian_kde(tmp.numpy(), bw_method=0.3)
-            if method == "euc" or method == "lpips":
-                lo, hi = max(0, tmp.min() * 0.8), tmp.max() * 1.2
-            else:
-                lo, hi = 0, 1
-            x = torch.linspace(lo, hi, 200).numpy()
-            y = density(x)
-            y /= sum(y)
-            if method == "random":
-                axes[i, j].fill_between(x, x * 0, y, color="tab:gray", alpha=0.25)
-            axes[i, j].plot(x, y, label=methodname, color=methodcolor, linewidth=1)
-        axes[i, j].set_title(metricname + "-" + grp.capitalize(), fontsize=7)
-        axes[i, j].legend(fontsize=5)
-        axes[i, j].xaxis.set_tick_params(labelsize=5)
-        axes[i, j].yaxis.set_tick_params(labelsize=5)
-        axes[i, j].yaxis.set_ticks([])
-        axes[i, j].set_ylabel("Density", fontsize=6)
-plt.tight_layout()
-plt.savefig(fn_base + "_distrib" + fn_ext)
-
-###############################################################################
-
-# Compute AUC
-auc = {}
-pval = {}  # https://doi.org/10.1256/003590002320603584
-hr = {}
-for what in args.metrics:
-    auc[what] = {}
-    pval[what] = {}
-    hr[what] = {}
-    for method in args.methods:
-        auc[what][method] = {}
-        hr[what][method] = {}
-        for grp in ["targets", "control"]:
-            ref = metrics[what]["random"][grp].cpu()
-            tmp = metrics[what][method][grp].cpu()
-            # AUC
-            ytrue = torch.cat([torch.zeros_like(tmp), torch.ones_like(ref)], dim=0)
-            ypred = torch.cat([tmp, ref], dim=0)
-            val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
-            if val < 0.5:
-                val = 1 - val
-            auc[what][method][grp] = val
-            # hr
-            val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
-            hr[what][method][grp] = val
-        # p-value
-        pval[what][method] = {}
-        for method2 in args.methods:
-            x1 = metrics[what][method]["targets"].cpu()
-            x2 = metrics[what][method2]["targets"].cpu()
-            _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy())
-            pval[what][method][method2] = val
-
 # Print & plot
 print("=" * 80)
-numchars = 18
-numnums = 13
-
-for res, name in [(auc, "AUC"), (hr, f"HR@{HITRATE_QUANTILE:.2f}%")]:
-    print(name)
-    first = True
-    for method in args.methods:
-        if method == "random":
-            continue
-        methodname = METHOD_NAME[method] if method in METHOD_NAME else method
-        if first:
-            print(
-                "   "
-                + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums))
-            )
-            print("   " + " " * numchars, end="")
-            for metric in args.metrics:
-                metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
-                print(
-                    f"{metricname}" + " " * max(0, numchars - len(metricname)), end=""
-                )
-            print()
-            print(
-                "   "
-                + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums))
-            )
-            first = False
-        print(f"   {methodname}" + " " * max(0, numchars - len(methodname)), end="")
-        for metric in args.metrics:
-            val_target = res[metric][method]["targets"]
-            val_control = res[metric][method]["control"]
-            print(
-                f"{val_target:.3f} / {val_control:.3f}"
-                + " " * max(0, numchars - numnums),
-                end="",
-            )
-        print()
-    print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
-
-print("p-values:")
-for metric in auc.keys():
-    metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
-    print(f"   {metricname}:")
-    for m1 in pval[metric].keys():
-        methodname = METHOD_NAME[m1] if m1 in METHOD_NAME else m1
-        print(f"      {methodname}" + " " * max(0, numchars - len(methodname)), end="")
-        for m2 in pval[metric][m1].keys():
-            if m1 == m2:
-                print("    -     ", end="")
+fig, axes = plt.subplots(
+    1, len(metnames), figsize=(7 * CM2I * BOXPLOT_WIDTH_FACTOR, 6 * CM2I), dpi=200
+)
+for i, met in enumerate(metnames):
+    namemetric = METRIC_NAME[met] if met in METRIC_NAME else met
+    if len(metnames) > 1:
+        ax = axes[i]
+    else:
+        ax = axes
+    x = []
+    mus = []
+    pos = []
+    labels = []
+    colors = []
+    methods = []
+    print(f"   {namemetric}:")
+    for j, method in enumerate(args.methods):
+        namemethod = METHOD_NAME[method] if method in METHOD_NAME else method
+        methods.append(namemethod)
+        print(f"      {namemethod}\r\t\t\t", end="")
+        for grp in ["targets", "control"]:
+            vals = metrics[met][method][grp]
+            q1, q2, q3 = torch.quantile(
+                vals, torch.FloatTensor([0.25, 0.5, 0.75])
+            ).tolist()
+            mu, sigma = vals.mean().item(), vals.std().item()
+            # Select
+            if grp == "targets":
+                lb = "T"
+                offset = 0
+                cl = METHOD_COLOR[method] if method in METHOD_COLOR else "tab:blue"
+                print(f"med = {q2:.3f} ({q1:.3f},{q3:.3f})", end=" | ")
+                print(f"avg = {mu:.3f} ({sigma:.3f})", end="\t\t")
             else:
-                p = pval[metric][m1][m2]
-                print(f" {p:.1e}  ", end="")
-        print()
-
+                lb = "C"
+                offset = 1
+                cl = "darkgrey"  # "whitesmoke"
+                print(f"med = {q2:.3f} ({q1:.3f},{q3:.3f})", end=" | ")
+                print(f"avg = {mu:.3f} ({sigma:.3f})")
+            # Append
+            x.append(vals.tolist())
+            mus.append(mu)
+            pos.append(3 * j + offset)
+            labels.append(lb)
+            colors.append(cl)
+        if method == "ref" or method == "random":
+            vals = torch.cat(
+                [metrics[met][method]["targets"], metrics[met][method]["control"]],
+                dim=0,
+            )
+            mn, lo, hi, mx = torch.quantile(
+                vals, torch.FloatTensor([0, 0.05, 0.95, 1])
+            ).tolist()
+            # if method=="ref":
+            #     rect = Rectangle(
+            #         (-2, mn),
+            #         4 * len(args.methods) + 2,
+            #         mx - mn,
+            #         fill=True,
+            #         color="lightgreen",
+            #         alpha=0.05,
+            #         linewidth=0,
+            #     )
+            #     ax.add_patch(rect)
+            rect = Rectangle(
+                (-2, lo),
+                4 * len(args.methods) + 2,
+                hi - lo,
+                fill=True,
+                color="lightgreen" if method == "ref" else "lightcoral",
+                alpha=0.1,
+                linewidth=0,
+            )
+            ax.add_patch(rect)
+            if method == "ref":
+                ax.plot(
+                    [-2, 4 * len(args.methods) + 2],
+                    [mn, mn],
+                    "--",
+                    color="lightgreen",
+                    alpha=0.1,
+                    linewidth=1,
+                )
+                ax.plot(
+                    [-2, 4 * len(args.methods) + 2],
+                    [mx, mx],
+                    "--",
+                    color="lightgreen",
+                    alpha=0.1,
+                    linewidth=1,
+                )
+    bplot = ax.boxplot(
+        x,
+        positions=pos,
+        whis=(5, 95),
+        tick_labels=labels,
+        patch_artist=True,
+        showfliers=True,
+        medianprops={"color": "black"},
+        flierprops={"marker": "o", "markersize": 1},
+    )
+    for patch, color in zip(bplot["boxes"], colors):
+        patch.set_facecolor(color)
+    ax.plot(pos, mus, "kD", markersize=1)
+    ax.set_xlim(-1.5, 3 * len(methods) - 0.5)
+    ax.set_xticks(
+        (0.5 + 3 * torch.arange(len(methods))).tolist(),
+        methods,
+        rotation=45,
+        ha="right",
+    )
+    ax.tick_params(axis="x", labelsize=6)
+    ax.tick_params(axis="y", labelsize=5)
+    ax.set_ylabel(namemetric, fontsize=8)
+plt.tight_layout()
+plt.savefig(fn_base + "_boxplot" + fn_ext)
 print("=" * 80)
