@@ -6,7 +6,7 @@ from copy import deepcopy
 from lib import augment
 from utils import print_utils, pytorch_utils
 
-DEBUG_MODE = True
+DEBUG_MODE = False
 DEBUG_PARAM_NAMES = False
 
 
@@ -35,7 +35,7 @@ class Attributor(object):
             ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
-            # ".mlp.",
+            ".mlp.",
             # ".bias",
         ],
         use_cfg=False,

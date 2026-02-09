@@ -21,7 +21,7 @@ class Attributor(object):
         device="cpu",
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
-        num_noises=100,
+        num_noises=150,
         lamb=0.05,
         max_steps=None,
         unlearn_thres=1,
@@ -32,7 +32,7 @@ class Attributor(object):
             "unpatchify.",
             "last.",
             "embedder.",
-            # ".adapter.",
+            ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
             # ".mlp.",
@@ -41,7 +41,6 @@ class Attributor(object):
         use_cfg=False,
         use_aug=False,
         t_sched=0.7,
-        t_weight=None,
         eps=1e-3,
     ):
         self.conf = conf
@@ -60,7 +59,6 @@ class Attributor(object):
         self.use_cfg = use_cfg
         self.use_aug = use_aug
         self.t_sched = t_sched
-        self.t_weight = t_weight
         self.eps = eps
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
@@ -92,7 +90,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         if DEBUG_MODE:
-            print("!!!!! DEBUG MODE !!!!!")
+            print("\n!!!!! DEBUG MODE !!!!!\n")
 
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
@@ -144,15 +142,15 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = (loss_u - loss_t) / (loss_t + self.eps)
+            scores = (loss_u - loss_t) / (loss_t + self.eps)
+            scores = scores.mean(-1)  # Ng,Nt
 
-            # Score weight & aggregate
-            _, sigma, _ = noiseinfo
-            score *= self.get_score_weight(sigma)
-            score = score.mean(-1)  # Ng,Nt
+            # Save (for further inspection)
+            fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
+            torch.save([all_idx.cpu(), scores.cpu()], fn)
 
             # Sort and get correct indices
-            ids = torch.argsort(score, dim=-1, descending=True)
+            ids = torch.argsort(scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
@@ -282,17 +280,6 @@ class Attributor(object):
         else:
             raise NotImplementedError
         return loss
-
-    def get_score_weight(self, sigma):
-        if self.t_weight is None:
-            weight = torch.ones_like(sigma)
-        elif self.t_weight == "sqrt":
-            weight = sigma.sqrt()
-        elif self.t_weight == "linear":
-            weight = sigma
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "n -> 1 1 n")
 
     def is_frozen_param(self, name):
         for txt in self.frozen_params:

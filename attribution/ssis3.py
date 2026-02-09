@@ -22,7 +22,7 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
-        lamb=0.05,
+        lamb=0.1,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
@@ -40,7 +40,7 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        t_sched=None,
+        t_sched=0.7,
         t_weight=None,
         eps=1e-3,
     ):
@@ -144,15 +144,19 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = (loss_u - loss_t) / (loss_t + self.eps)
+            scores = (loss_u - loss_t) / (loss_t + self.eps)
 
             # Score weight & aggregate
             _, sigma, _ = noiseinfo
-            score *= self.get_score_weight(sigma)
-            score = score.mean(-1)  # Ng,Nt
+            scores *= self.get_score_weight(sigma)
+            scores = scores.mean(-1)  # Ng,Nt
+
+            # Save (for further inspection)
+            fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
+            torch.save([all_idx.cpu(), scores.cpu()], fn)
 
             # Sort and get correct indices
-            ids = torch.argsort(score, dim=-1, descending=True)
+            ids = torch.argsort(scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):

@@ -22,7 +22,7 @@ class Attributor(object):
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
         num_steps=10,
-        alpha=0.01,
+        alpha=0.05,
         clip_grad=0.1,
         frozen_params=[
             # "encoder.",

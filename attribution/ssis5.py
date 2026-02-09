@@ -23,6 +23,7 @@ class Attributor(object):
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
         lamb=0.05,
+        acum_batches=10,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
@@ -42,7 +43,7 @@ class Attributor(object):
         use_aug=False,
         t_sched=0.7,
         t_weight=None,
-        eps=1e-6,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -53,6 +54,7 @@ class Attributor(object):
         self.batch_size = batch_size
         self.num_noises = num_noises
         self.lamb = lamb
+        self.acum_batches = acum_batches
         self.max_steps = max_steps
         self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
@@ -92,7 +94,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         if DEBUG_MODE:
-            print("!!!!! DEBUG MODE !!!!!")
+            print("\n!!!!! DEBUG MODE !!!!!\n")
 
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
@@ -144,15 +146,19 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            score = (loss_u - loss_t) / (loss_u + loss_t + self.eps)
+            scores = (loss_u - loss_t) / (loss_t + self.eps)
 
             # Score weight & aggregate
             _, sigma, _ = noiseinfo
-            score *= self.get_score_weight(sigma)
-            score = score.mean(-1)  # Ng,Nt
+            scores *= self.get_score_weight(sigma)
+            scores = scores.mean(-1)  # Ng,Nt
+
+            # Save (for further inspection)
+            fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
+            torch.save([all_idx.cpu(), scores.cpu()], fn)
 
             # Sort and get correct indices
-            ids = torch.argsort(score, dim=-1, descending=True)
+            ids = torch.argsort(scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
@@ -207,6 +213,9 @@ class Attributor(object):
         # Loop
         epoch = 0
         step = 0
+        optim.zero_grad(set_to_none=True)
+        total_lr = 0
+        total_lf = 0
         while True:
             for batch in self.progbar(dl, desc=f"Unlearn {epoch+1:d}"):
                 # Prepare
@@ -224,19 +233,31 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, n, s, yf, a=af)
                 lr = self.get_model_loss(xr, xrhat, w=w)
                 lf = self.get_model_loss(xf, xfhat, w=w)
-                # Step
+                # Loss
                 loss = lr - self.lamb * lf
-                optim.zero_grad(set_to_none=True)
                 self.fabric.backward(loss)
-                optim.step()
+                total_lr += lr.item()
+                total_lf += lf.item()
+                # Step
                 step += 1
-                if DEBUG_MODE:
-                    print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
-                # Done?
-                if (self.unlearn_thres is not None and lf > self.unlearn_thres) or (
-                    self.max_steps is not None and step >= self.max_steps
-                ):
-                    return model
+                if step % self.acum_batches == 0:
+                    if self.acum_batches > 1:
+                        for p in model.parameters():
+                            if p.requires_grad:
+                                p.grad /= self.acum_batches
+                        total_lr /= self.acum_batches
+                        total_lf /= self.acum_batches
+                    optim.step()
+                    optim.zero_grad(set_to_none=True)
+                    if DEBUG_MODE:
+                        print(f"    L = {total_lr:.3f} vs {total_lf:.3f}")
+                    # Done?
+                    if (
+                        self.unlearn_thres is not None and total_lf > self.unlearn_thres
+                    ) or (self.max_steps is not None and step >= self.max_steps):
+                        return model
+                    total_lr = 0
+                    total_lf = 0
             epoch += 1
 
     ###########################################################################

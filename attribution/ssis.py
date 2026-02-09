@@ -41,7 +41,6 @@ class Attributor(object):
         use_cfg=False,
         use_aug=False,
         t_sched=0.7,
-        t_weight=None,
         eps=1e-3,
     ):
         self.conf = conf
@@ -60,7 +59,6 @@ class Attributor(object):
         self.use_cfg = use_cfg
         self.use_aug = use_aug
         self.t_sched = t_sched
-        self.t_weight = t_weight
         self.eps = eps
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
@@ -92,7 +90,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         if DEBUG_MODE:
-            print("!!!!! DEBUG MODE !!!!!")
+            print("\n!!!!! DEBUG MODE !!!!!\n")
 
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
@@ -145,10 +143,6 @@ class Attributor(object):
 
             # Loss comparison
             scores = (loss_u - loss_t) / (loss_t + self.eps)
-
-            # Score weight & aggregate
-            _, sigma, _ = noiseinfo
-            scores *= self.get_score_weight(sigma)
             scores = scores.mean(-1)  # Ng,Nt
 
             # Save (for further inspection)
@@ -286,17 +280,6 @@ class Attributor(object):
         else:
             raise NotImplementedError
         return loss
-
-    def get_score_weight(self, sigma):
-        if self.t_weight is None:
-            weight = torch.ones_like(sigma)
-        elif self.t_weight == "sqrt":
-            weight = sigma.sqrt()
-        elif self.t_weight == "linear":
-            weight = sigma
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "n -> 1 1 n")
 
     def is_frozen_param(self, name):
         for txt in self.frozen_params:
