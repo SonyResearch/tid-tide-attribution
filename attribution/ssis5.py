@@ -6,7 +6,7 @@ from copy import deepcopy
 from lib import augment
 from utils import print_utils, pytorch_utils
 
-DEBUG_MODE = False
+DEBUG_MODE = True
 DEBUG_PARAM_NAMES = False
 
 
@@ -23,7 +23,6 @@ class Attributor(object):
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
         lamb=0.05,
-        acum_batches=10,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
@@ -41,8 +40,10 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
+        force_same_noise_train=True,
+        force_same_noise_infer=True,
         t_sched=0.7,
-        t_weight=None,
+        use_loss_ratio=True,
         eps=1e-3,
     ):
         self.conf = conf
@@ -54,15 +55,16 @@ class Attributor(object):
         self.batch_size = batch_size
         self.num_noises = num_noises
         self.lamb = lamb
-        self.acum_batches = acum_batches
         self.max_steps = max_steps
         self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
         self.use_aug = use_aug
+        self.force_same_noise_train = force_same_noise_train
+        self.force_same_noise_infer = force_same_noise_infer
         self.t_sched = t_sched
-        self.t_weight = t_weight
+        self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
@@ -146,12 +148,12 @@ class Attributor(object):
         with torch.inference_mode():
 
             # Loss comparison
-            scores = (loss_u - loss_t) / (loss_t + self.eps)
-
-            # Score weight & aggregate
-            _, sigma, _ = noiseinfo
-            scores *= self.get_score_weight(sigma)
-            scores = scores.mean(-1)  # Ng,Nt
+            if self.use_loss_ratio:
+                scores = (loss_u - loss_t) / (loss_t + self.eps)
+            else:
+                scores = loss_u - loss_t
+            if self.force_same_noise_infer:
+                scores = scores.mean(-1)  # Ng,Nt
 
             # Save (for further inspection)
             fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
@@ -188,12 +190,17 @@ class Attributor(object):
             bsz = len(x)
             x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
             y = repeat(y, "b d -> (n b) d", n=self.num_noises)
-            n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
-            s = repeat(sigma, "n -> (n b)", b=bsz)
-            w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
+            if self.force_same_noise_infer:
+                n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
+                s = repeat(sigma, "n -> (n b)", b=bsz)
+                w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
+            else:
+                n, s, w = self.get_noise_info(x.size())
             xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
             loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
-            loss = rearrange(loss, "(n b)-> b n", b=bsz)
+            loss = rearrange(loss, "(n b) -> b n", b=bsz)
+            if not self.force_same_noise_infer:
+                loss = loss.mean(-1)
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
@@ -213,9 +220,6 @@ class Attributor(object):
         # Loop
         epoch = 0
         step = 0
-        optim.zero_grad(set_to_none=True)
-        total_lr = 0
-        total_lf = 0
         while True:
             for batch in self.progbar(dl, desc=f"Unlearn {epoch+1:d}"):
                 # Prepare
@@ -228,36 +232,28 @@ class Attributor(object):
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
                 # Predict
-                n, s, w = self.get_noise_info(xr.size(), training=True)
-                xrhat = self.get_model_pred(model, xr, n, s, yr, a=ar)
-                xfhat = self.get_model_pred(model, xf, n, s, yf, a=af)
-                lr = self.get_model_loss(xr, xrhat, w=w)
-                lf = self.get_model_loss(xf, xfhat, w=w)
-                # Loss
-                loss = lr - self.lamb * lf
-                self.fabric.backward(loss)
-                total_lr += lr.item()
-                total_lf += lf.item()
+                nr, sr, wr = self.get_noise_info(xr.size(), training=True)
+                if self.force_same_noise_train:
+                    nf, sf, wf = nr, sr, wr
+                else:
+                    nf, sf, wf = self.get_noise_info(xf.size(), training=True)
+                xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
+                xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
+                lr = self.get_model_loss(xr, xrhat, w=wr)
+                lf = self.get_model_loss(xf, xfhat, w=wf)
                 # Step
+                loss = lr - self.lamb * lf
+                optim.zero_grad(set_to_none=True)
+                self.fabric.backward(loss)
+                optim.step()
                 step += 1
-                if step % self.acum_batches == 0:
-                    if self.acum_batches > 1:
-                        for p in model.parameters():
-                            if p.requires_grad:
-                                p.grad /= self.acum_batches
-                        total_lr /= self.acum_batches
-                        total_lf /= self.acum_batches
-                    optim.step()
-                    optim.zero_grad(set_to_none=True)
-                    if DEBUG_MODE:
-                        print(f"    L = {total_lr:.3f} vs {total_lf:.3f}")
-                    # Done?
-                    if (
-                        self.unlearn_thres is not None and total_lf > self.unlearn_thres
-                    ) or (self.max_steps is not None and step >= self.max_steps):
-                        return model
-                    total_lr = 0
-                    total_lf = 0
+                if DEBUG_MODE:
+                    print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
+                # Done?
+                if (self.unlearn_thres is not None and lf > self.unlearn_thres) or (
+                    self.max_steps is not None and step >= self.max_steps
+                ):
+                    return model
             epoch += 1
 
     ###########################################################################
@@ -303,17 +299,6 @@ class Attributor(object):
         else:
             raise NotImplementedError
         return loss
-
-    def get_score_weight(self, sigma):
-        if self.t_weight is None:
-            weight = torch.ones_like(sigma)
-        elif self.t_weight == "sqrt":
-            weight = sigma.sqrt()
-        elif self.t_weight == "linear":
-            weight = sigma
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "n -> 1 1 n")
 
     def is_frozen_param(self, name):
         for txt in self.frozen_params:
