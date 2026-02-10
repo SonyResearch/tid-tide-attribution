@@ -313,17 +313,17 @@ for j, grp in enumerate(["targets", "control"]):
                 lo, hi = max(0, tmp.min() * 0.8), tmp.max() * 1.2
             else:
                 lo, hi = 0, 1
-            x = torch.linspace(lo, hi, 200).numpy()
+            x = torch.linspace(lo, hi, 100).numpy()
             y = density(x)
             y /= sum(y)
             if method == "random":
                 axes[i, j].fill_between(x, x * 0, y, color="tab:gray", alpha=0.25)
             axes[i, j].plot(x, y, label=methodname, color=methodcolor, linewidth=1)
-        axes[i, j].set_title(metricname + "-" + grp.capitalize(), fontsize=7)
         axes[i, j].legend(fontsize=5)
         axes[i, j].xaxis.set_tick_params(labelsize=5)
         axes[i, j].yaxis.set_tick_params(labelsize=5)
         axes[i, j].yaxis.set_ticks([])
+        axes[i, j].set_xlabel(metricname + " - " + grp.capitalize(), fontsize=6)
         axes[i, j].set_ylabel("Density", fontsize=6)
 plt.tight_layout()
 plt.savefig(fn_base + "_distrib" + fn_ext)
@@ -359,7 +359,8 @@ for what in args.metrics:
         for method2 in args.methods:
             x1 = metrics[what][method]["targets"].cpu()
             x2 = metrics[what][method2]["targets"].cpu()
-            _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy())
+            # _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="two_sided")
+            _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="less")
             pval[what][method][method2] = val
 
 # Print & plot
