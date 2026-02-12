@@ -35,14 +35,16 @@ class Attributor(object):
             ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
-            ".mlp.",
+            # ".mlp.",
             # ".bias",
         ],
         use_cfg=False,
         use_aug=False,
-        t_sched=0.7,
-        t_weight=None,
-        eps=1e-3,
+        force_same_noise_train=True,
+        force_same_noise_infer=True,
+        t_sched=0.666,
+        use_loss_ratio=True,
+        eps=0.01,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -59,8 +61,10 @@ class Attributor(object):
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
         self.use_aug = use_aug
+        self.force_same_noise_train = force_same_noise_train
+        self.force_same_noise_infer = force_same_noise_infer
         self.t_sched = t_sched
-        self.t_weight = t_weight
+        self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
@@ -92,7 +96,7 @@ class Attributor(object):
         top_k_attrib,
     ):
         if DEBUG_MODE:
-            print("!!!!! DEBUG MODE !!!!!")
+            print("\n!!!!! DEBUG MODE !!!!!\n")
 
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
@@ -137,19 +141,22 @@ class Attributor(object):
             if DEBUG_MODE and i + 1 >= 3:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
-
-        # Finalize
         if DEBUG_MODE:
             print("Loss sizes =", loss_u.size(), loss_t.size())
+            print(loss_t[0])
+            print(loss_u[0])
+
+        # Finalize
         with torch.inference_mode():
 
             # Loss comparison
-            scores = (loss_u - loss_t) / (loss_t + self.eps)
-
-            # Score weight & aggregate
-            _, sigma, _ = noiseinfo
-            scores *= self.get_score_weight(sigma)
-            scores = scores.mean(-1)  # Ng,Nt
+            if self.use_loss_ratio:
+                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
+                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
+            else:
+                scores = loss_u - loss_t
+            if self.force_same_noise_infer:
+                scores = scores.mean(-1)  # Ng,Nt
 
             # Save (for further inspection)
             fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
@@ -186,12 +193,17 @@ class Attributor(object):
             bsz = len(x)
             x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
             y = repeat(y, "b d -> (n b) d", n=self.num_noises)
-            n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
-            s = repeat(sigma, "n -> (n b)", b=bsz)
-            w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
+            if self.force_same_noise_infer:
+                n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
+                s = repeat(sigma, "n -> (n b)", b=bsz)
+                w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
+            else:
+                n, s, w = self.get_noise_info(x.size())
             xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
             loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
-            loss = rearrange(loss, "(n b)-> b n", b=bsz)
+            loss = rearrange(loss, "(n b) -> b n", b=bsz)
+            if not self.force_same_noise_infer:
+                loss = loss.mean(-1)
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
@@ -223,11 +235,15 @@ class Attributor(object):
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
                 # Predict
-                n, s, w = self.get_noise_info(xr.size(), training=True)
-                xrhat = self.get_model_pred(model, xr, n, s, yr, a=ar)
-                xfhat = self.get_model_pred(model, xf, n, s, yf, a=af)
-                lr = self.get_model_loss(xr, xrhat, w=w)
-                lf = self.get_model_loss(xf, xfhat, w=w)
+                nr, sr, wr = self.get_noise_info(xr.size(), training=True)
+                if self.force_same_noise_train:
+                    nf, sf, wf = nr, sr, wr
+                else:
+                    nf, sf, wf = self.get_noise_info(xf.size(), training=True)
+                xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
+                xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
+                lr = self.get_model_loss(xr, xrhat, w=wr)
+                lf = self.get_model_loss(xf, xfhat, w=wf)
                 # Step
                 loss = lr - self.lamb * lf
                 optim.zero_grad(set_to_none=True)
@@ -286,17 +302,6 @@ class Attributor(object):
         else:
             raise NotImplementedError
         return loss
-
-    def get_score_weight(self, sigma):
-        if self.t_weight is None:
-            weight = torch.ones_like(sigma)
-        elif self.t_weight == "sqrt":
-            weight = sigma.sqrt()
-        elif self.t_weight == "linear":
-            weight = sigma
-        else:
-            raise NotImplementedError
-        return rearrange(weight, "n -> 1 1 n")
 
     def is_frozen_param(self, name):
         for txt in self.frozen_params:

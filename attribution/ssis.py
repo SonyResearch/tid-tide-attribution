@@ -44,7 +44,7 @@ class Attributor(object):
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
-        eps=1e-3,
+        eps=0.01,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -141,15 +141,18 @@ class Attributor(object):
             if DEBUG_MODE and i + 1 >= 3:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
-
-        # Finalize
         if DEBUG_MODE:
             print("Loss sizes =", loss_u.size(), loss_t.size())
+            print(loss_t[0])
+            print(loss_u[0])
+
+        # Finalize
         with torch.inference_mode():
 
             # Loss comparison
             if self.use_loss_ratio:
-                scores = (loss_u - loss_t) / (loss_t + self.eps)
+                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
+                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
