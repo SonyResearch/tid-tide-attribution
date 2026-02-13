@@ -334,13 +334,16 @@ plt.savefig(fn_base + "_distrib" + fn_ext)
 auc = {}
 pval = {}  # https://doi.org/10.1256/003590002320603584
 hr = {}
+median = {}
 for what in args.metrics:
     auc[what] = {}
     pval[what] = {}
     hr[what] = {}
+    median[what] = {}
     for method in args.methods:
         auc[what][method] = {}
         hr[what][method] = {}
+        median[what][method] = {}
         for grp in ["targets", "control"]:
             ref = metrics[what]["random"][grp].cpu()
             tmp = metrics[what][method][grp].cpu()
@@ -354,6 +357,9 @@ for what in args.metrics:
             # hr
             val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
             hr[what][method][grp] = val
+            # median
+            val = (tmp.median() - ref.median()).item()
+            median[what][method][grp] = val
         # p-value
         pval[what][method] = {}
         for method2 in args.methods:
@@ -365,10 +371,14 @@ for what in args.metrics:
 
 # Print & plot
 print("=" * 80)
-numchars = 18
-numnums = 13
+numchars = 20
+numnums = 13  # not touch
 
-for res, name in [(auc, "AUC"), (hr, f"HR@{HITRATE_QUANTILE:.2f}%")]:
+for res, name in [
+    (auc, "AUC"),
+    (hr, f"HR@{HITRATE_QUANTILE:.2f}%"),
+    (median, "MedDif"),
+]:
     print(name)
     first = True
     for method in args.methods:
@@ -396,9 +406,9 @@ for res, name in [(auc, "AUC"), (hr, f"HR@{HITRATE_QUANTILE:.2f}%")]:
         for metric in args.metrics:
             val_target = res[metric][method]["targets"]
             val_control = res[metric][method]["control"]
+            tmp = f"{val_target:.3f} / {val_control:.3f}"
             print(
-                f"{val_target:.3f} / {val_control:.3f}"
-                + " " * max(0, numchars - numnums),
+                tmp + " " * max(0, numchars - len(tmp)),
                 end="",
             )
         print()
@@ -410,7 +420,9 @@ for metric in auc.keys():
     print(f"   {metricname}:")
     for m1 in pval[metric].keys():
         methodname = METHOD_NAME[m1] if m1 in METHOD_NAME else m1
-        print(f"      {methodname}" + " " * max(0, numchars - len(methodname)), end="")
+        print(
+            f"      {methodname}" + " " * max(0, numchars - 4 - len(methodname)), end=""
+        )
         for m2 in pval[metric][m1].keys():
             if m1 == m2:
                 print("    -     ", end="")
