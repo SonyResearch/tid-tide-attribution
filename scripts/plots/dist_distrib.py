@@ -7,17 +7,18 @@ from scipy import stats
 sys.path.append(os.getcwd())
 from lib import image_metrics
 
+FIGNAME = "example_distribs"
 PATH = "pointer_to/logs/"
 CONFIG_FILE = "cifar10_dit_edm_s???_k1.5_na25_sb0"
 SEEDS = [1, 2, 3]
 METHOD = "das"
-METHODNAME = "Approach"
+METHODNAME = "Attribution Approach"
 METRIC = "ssim"
 METRICNAME = "SSIM"
 
 
 def run(cfg):
-    print("dist_distrib")
+    print(FIGNAME)
 
     # Load images
     print("   Load...")
@@ -115,27 +116,29 @@ def run(cfg):
                 alpha=0.4,
             )
         # Boundaries
-        axes[i].legend(fontsize=cfg["labelsize"] - 1)
+        axes[i].legend(fontsize=cfg["labelsize"])
         axes[i].xaxis.set_tick_params(labelsize=cfg["labelsize"])
         axes[i].yaxis.set_tick_params(labelsize=cfg["labelsize"])
         axes[i].yaxis.set_ticks([])
-        axes[i].set_xlim(0, 1)
+        # axes[i].set_xlim(0, 1)
+        # axes[i].set_ylim(0, ymax * 1.05)
         axes[i].set_xlabel(
             METRICNAME + " - " + grp.capitalize(), fontsize=cfg["fontsize"]
         )
         axes[i].set_ylabel("Density", fontsize=cfg["labelsize"])
-    plt.tight_layout()
     # Images
     imsize = 0.12
     for x, y, img in [
-        (0.40, 0.7, x_rand_pre_control[0]),
+        (0.40, 0.70, x_rand_pre_control[0]),
         (0.41, 0.62, x_rand_post_control[0]),
-        (0.15, 0.35, x_rand_pre_target[3]),
-        (0.19, 0.41, x_meth_post_target[3]),
+        (0.18, 0.24, x_rand_pre_target[3]),
+        (0.21, 0.30, x_meth_post_target[3]),
     ]:
         axim = fig.add_axes([x, y, imsize, imsize])
-        axim.imshow(rearrange(img, "c h w -> h w c").numpy())
+        axim.imshow(rearrange(img, "c h w -> h w c").numpy(), interpolation="nearest")
         axim.axis("off")
+        # axim.xaxis.set_ticks([])
+        # axim.yaxis.set_ticks([])
     # Save
-    fn = os.path.join(cfg["path_out"], "fig_example_distribs." + cfg["ext_out"])
-    plt.savefig(fn)
+    fn = os.path.join(cfg["path_out"], "fig_" + FIGNAME + "." + cfg["ext_out"])
+    plt.savefig(fn, bbox_inches="tight")

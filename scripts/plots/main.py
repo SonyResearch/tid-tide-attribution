@@ -1,5 +1,6 @@
 import sys
 
+import image_pairs
 import dist_distrib
 
 # Define global variables
@@ -7,12 +8,13 @@ cfg = {
     "path_out": "pointer_to/plots/",
     "ext_out": "png",
     "cm2i": 0.3937,
-    "height": 5,
+    "height": 4,
     "width": 6,
     "linewidth": 1,
-    "labelsize": 6,
-    "fontsize": 8,
+    "labelsize": 5,
+    "fontsize": 6,
 }
 
 # Call subscripts
+image_pairs.run(cfg)
 dist_distrib.run(cfg)
