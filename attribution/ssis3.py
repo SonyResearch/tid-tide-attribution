@@ -22,7 +22,7 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
-        lamb=0.05,
+        lamb=0.1,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
@@ -39,12 +39,12 @@ class Attributor(object):
             # ".bias",
         ],
         use_cfg=False,
-        use_aug=True,
+        use_aug=False,
         force_same_noise_train=True,
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
-        eps=0.01,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric

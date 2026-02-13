@@ -44,7 +44,7 @@ class Attributor(object):
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
-        eps=0.01,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric

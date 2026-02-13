@@ -42,9 +42,9 @@ class Attributor(object):
         use_aug=False,
         force_same_noise_train=True,
         force_same_noise_infer=True,
-        t_sched=0.666,
-        use_loss_ratio=True,
-        eps=0.01,
+        t_sched=0.7,
+        use_loss_ratio=False,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric
