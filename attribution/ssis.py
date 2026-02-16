@@ -40,7 +40,7 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
