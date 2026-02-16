@@ -39,6 +39,9 @@ for ae in args_extra:
 if "cifar10" in args.job:
     args.topk_factor = 1.5 if args.topk_factor is None else args.topk_factor
     args.num_removal = int(500 * args.topk_factor)
+elif "artbench10" in args.job:
+    args.topk_factor = 1.5 if args.topk_factor is None else args.topk_factor
+    args.num_removal = int(500 * args.topk_factor)
 elif "celeba" in args.job:
     args.topk_factor = 2.0 if args.topk_factor is None else args.topk_factor
     args.num_removal = int(1628 * args.topk_factor)

@@ -11,13 +11,13 @@ slurm:
 
 path:
   cache: "pointer_to/cache/"
-  data: "pointer_to/data/wikiart/"
+  data: "pointer_to/data/artbench10/"
   logs: "(same as slurm.logpath)"  # training script automatically updates this
 
 data:
-  name: "wikiart"
+  name: "artbench10"
   path: "(same as path.data)"  # training script automatically updates this
-  partition_train: "half-a"
+  partition_train: "orig-train"
   partition_valid: "orig-test"
   remove_selected_datapoints: null
   subsample_train: null
@@ -51,12 +51,12 @@ model:
     dit:
       patch_size: [2,2]
       extra_tokens: 0
-      num_blocks: 14        # 12   12   24    28
-      num_channels: 768     # 384  768  1024  1152
-      num_heads: 12         # 6    12   16    16
+      num_blocks: 18        # 12   12   24    28
+      num_channels: 1024    # 384  768  1024  1152
+      num_heads: 16         # 6    12   16    16
       mlp_ratio: 4
       p_drop: 0.1
-      num_channels_cond: 512
+      num_channels_cond: 256
   loss:
     p_drop_cond: 0.1
     sigma_P: [-1.2,1.2]
@@ -65,7 +65,7 @@ model:
     num_steps: 32
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 3.5
+    cfg: 3.1
     rho: 7
     S_churn: 0
     S_min: 0
