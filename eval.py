@@ -37,7 +37,7 @@ METRIC_NAME = {
 }
 NUM_MAX_VIZ_IMG = 40
 NUM_REF_ROLLS = 2
-HITRATE_QUANTILE = 0.1
+# HITRATE_QUANTILE = 0.1
 
 ###############################################################################
 
@@ -355,7 +355,8 @@ for what in args.metrics:
                 val = 1 - val
             auc[what][method][grp] = val
             # hr
-            val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
+            # val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
+            val = (tmp < ref).float().mean().item()
             hr[what][method][grp] = val
             # median
             val = (tmp.median() - ref.median()).item()
@@ -376,7 +377,7 @@ numnums = 13  # not touch
 
 for res, name in [
     (auc, "AUC"),
-    (hr, f"HR@{HITRATE_QUANTILE:.2f}%"),
+    (hr, f"HR"),
     (median, "MedDif"),
 ]:
     print(name)
