@@ -22,7 +22,7 @@ class Attributor(object):
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
-        lamb=0.025,
+        lamb=0.05,
         max_steps=None,
         unlearn_thres=1,
         lr_factor=10,
@@ -40,11 +40,11 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
-        eps=1e-3,
+        eps=1e-4,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -229,11 +229,17 @@ class Attributor(object):
                 xr, yr, ar = batch[1], batch[2], None
                 xf, yf, af = xgen.clone(), ygen.clone(), None
                 if self.use_aug:
+                    """
                     with torch.inference_mode():
                         xr, ar = self.augment(xr)
                         xf, af = self.augment(xf)
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
+                    """
+                    with torch.inference_mode():
+                        xf, _ = self.augment(xf)
+                    xf = xf.clone()
+                    # """
                 # Predict
                 nr, sr, wr = self.get_noise_info(xr.size(), training=True)
                 if self.force_same_noise_train:

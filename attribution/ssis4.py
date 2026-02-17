@@ -21,7 +21,6 @@ class Attributor(object):
         device="cpu",
         seed=45,
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
-        num_noises=100,
         lamb=0.05,
         max_steps=None,
         unlearn_thres=1,
@@ -40,10 +39,10 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
-        use_loss_ratio=False,
+        use_loss_ratio=True,
         eps=1e-3,
     ):
         self.conf = conf
@@ -53,7 +52,6 @@ class Attributor(object):
         self.device = device
 
         self.batch_size = batch_size
-        self.num_noises = num_noises
         self.lamb = lamb
         self.max_steps = max_steps
         self.unlearn_thres = unlearn_thres
@@ -101,7 +99,7 @@ class Attributor(object):
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
             dl_train.dataset,
-            batch_size=(16 * 2 * self.batch_size) // self.num_noises,
+            batch_size=self.batch_size,
             shuffle=False,
             num_workers=8,
             drop_last=False,
@@ -117,21 +115,35 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
-        # Inference (original model)
-        print("Original losses")
-        model = deepcopy(self.model.module).to(self.device)
-        all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
-        loss_t = loss_t.unsqueeze(0)  # 1,Nt,Nn
+        # Get sampling noise
+        xgen = rearrange(samp_gen_attrib_x, "bg c h w -> bg 1 c h w")  # bg,1,c,h,w
+        samp_noises = extra["noised1"] - xgen  # bg,ng,c,h,w
+        samp_sigma = extra["t_steps"][0][:-1]  # ng
+        samp_weight = self.get_noise_weight(rearrange(samp_sigma, "ng -> ng 1 1 1"))
+        mx = int(self.t_sched * len(samp_sigma))
+        samp_noises = samp_noises[:, :mx]
+        samp_sigma = samp_sigma[:mx]
+        samp_weight = samp_weight[:mx]
 
         # Loop samples
+        all_idx = None
+        loss_t = []
         loss_u = []
         for i in range(len(samp_gen_attrib_x)):
             print(f"Sample {i+1}/{len(samp_gen_attrib_x)}")
-            # Prepare
-            xgen = repeat(samp_gen_attrib_x[i], "c h w -> b c h w", b=self.batch_size)
-            ygen = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
+            # Inference (original model)
+            model = deepcopy(self.model.module).to(self.device)
+            noiseinfo = samp_noises[i], samp_sigma, samp_weight
+            idx, losses, _ = self.compute_inference_losses(
+                model, dl_inference, noiseinfo=noiseinfo
+            )
+            if all_idx is None:
+                all_idx = idx.clone()
+            loss_t.append(losses)
             # Unlearn
             model = deepcopy(self.model.module).to(self.device)
+            xgen = repeat(samp_gen_attrib_x[i], "c h w -> b c h w", b=self.batch_size)
+            ygen = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             model = self.compute_unlearning(model, dl_unlearn, xgen, ygen)
             # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
@@ -140,6 +152,7 @@ class Attributor(object):
             loss_u.append(losses)
             if DEBUG_MODE and i + 1 >= 3:
                 break
+        loss_t = torch.stack(loss_t, dim=0)  # Ng,Nt,Nn
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
             print("Loss sizes =", loss_u.size(), loss_t.size())
@@ -191,8 +204,8 @@ class Attributor(object):
         for batch in self.progbar(dl, desc="Inference"):
             idx, x, y = batch[:3]
             bsz = len(x)
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
-            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
+            x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
+            y = repeat(y, "b d -> (n b) d", n=len(noise))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
@@ -229,11 +242,17 @@ class Attributor(object):
                 xr, yr, ar = batch[1], batch[2], None
                 xf, yf, af = xgen.clone(), ygen.clone(), None
                 if self.use_aug:
+                    """
                     with torch.inference_mode():
                         xr, ar = self.augment(xr)
                         xf, af = self.augment(xf)
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
+                    """
+                    with torch.inference_mode():
+                        xf, _ = self.augment(xf)
+                    xf = xf.clone()
+                    # """
                 # Predict
                 nr, sr, wr = self.get_noise_info(xr.size(), training=True)
                 if self.force_same_noise_train:
@@ -278,10 +297,13 @@ class Attributor(object):
             ) ** rho
             sigma = sigma[: size[0]]
         noise = sigma * torch.randn(size, device=self.device)
-        weight = (sigma**2 + self.model.sigma_data**2) / (
+        weight = self.get_noise_weight(sigma)
+        return noise, sigma.view(-1), weight
+
+    def get_noise_weight(self, sigma):
+        return (sigma**2 + self.model.sigma_data**2) / (
             sigma * self.model.sigma_data
         ) ** 2
-        return noise, sigma.view(-1), weight
 
     def get_model_pred(self, model, x, n, s, y, a=None, use_cfg=False):
         xhat = model(x + n, s, y=y, a=a)
