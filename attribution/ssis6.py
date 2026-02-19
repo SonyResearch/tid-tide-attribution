@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 from copy import deepcopy
 
 from lib import augment
+from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -193,18 +194,10 @@ class Attributor(object):
             # Predictions
             xhat_or = self.get_model_pred(model_or, x, n, s, y, use_cfg=self.use_cfg)
             xhat_un = self.get_model_pred(model_un, x, n, s, y, use_cfg=self.use_cfg)
-            # Errors
-            error = self.get_model_loss(xhat_or, xhat_un, w=w, reduction="pixels")
-            loss = self.get_model_loss(xhat_or, x, w=w, reduction="pixels")
-            error = rearrange(error, "(n b) -> b n", b=bsz)
-            loss = rearrange(loss, "(n b) -> b n", b=bsz)
-            # Ratios
-            if not self.force_same_noise_infer:
-                error = error.mean(-1)
-                loss = loss.mean(-1)
-            score = error / (loss + self.eps)
-            if self.force_same_noise_infer:
-                score = score.mean(-1)
+            # Score
+            score = 1 - tops.cosine_similarity(xhat_or, xhat_un, dim=(-1, -2, -3))
+            score = rearrange(score, "(n b) -> b n", b=bsz)
+            score = score.mean(-1)
             # Append
             idxs.append(idx)
             scores.append(score)

@@ -21,12 +21,12 @@ data:
   partition_valid: "orig-test"
   remove_selected_datapoints: null
   subsample_train: null
-  num_workers: 16
+  num_workers: 8
 
 augmentation:
   prob: 0.1
   types:
-    xflip: 2            #1e8
+    xflip: 1e8          #1e8
     yflip: 0            #1
     scale: 1            #1
     aniso: 1            #1
@@ -44,7 +44,7 @@ model:
   name: "unet_vp"
   arch:
     unet:
-      model_channels: 128
+      model_channels: 192
       channel_mult: [2,2,2]
       channel_mult_emb: 4
       num_blocks: 4
@@ -68,10 +68,10 @@ model:
     S_noise: 1.003
 
 training:
-  ema: 0.9996             # set to null for no EMA
-  batch_size: 256         # per GPU
+  ema: 0.999              # set to null for no EMA
+  batch_size: 128         # per GPU
   num_epochs: 200
-  num_epochs_no_improv: 50
+  num_epochs_no_improv: 20
   num_updates_train: 1000
   num_updates_valid: null
   optim:

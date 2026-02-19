@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 from copy import deepcopy
 
 from lib import augment
+from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -154,10 +155,6 @@ class Attributor(object):
         # Finalize
         with torch.inference_mode():
 
-            # Loss comparison
-            if self.force_same_noise_infer:
-                all_scores = all_scores.mean(-1)  # Ng,Nt
-
             # Save (for further inspection)
             fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
             torch.save([all_idx.cpu(), all_scores.cpu()], fn)
@@ -202,14 +199,9 @@ class Attributor(object):
                 n, s, w = self.get_noise_info(x.size())
             xhat_un = self.get_model_pred(model_un, x, n, s, y, use_cfg=self.use_cfg)
             xhat_or = self.get_model_pred(model_or, x, n, s, y, use_cfg=self.use_cfg)
-            scr = self.get_model_loss(xhat_un, xhat_or, w=w, reduction="pixels")
-            loss = self.get_model_loss(x, xhat_or, w=w, reduction="pixels")
-            scr = rearrange(scr, "(n b) -> b n", b=bsz)
-            loss = rearrange(loss, "(n b) -> b n", b=bsz)
-            if not self.force_same_noise_infer:
-                scr = scr.mean(-1)
-                loss = loss.mean(-1)
-            score = scr / (loss + self.eps)
+            score = 1 - tops.cosine_similarity(xhat_un, xhat_or, dim=(-1, -2, -3))
+            score = rearrange(score, "(n b) -> b n", b=bsz)
+            score = score.mean(-1)
             idxs.append(idx)
             scores.append(score)
             num += len(score)
