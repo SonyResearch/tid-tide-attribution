@@ -7,48 +7,48 @@ from mpl_toolkits.axes_grid1 import ImageGrid
 FIGNAME = "image_pairs"
 PATH = "pointer_to/logs/"
 FILEINFO = [
-    (
-        "CIFAR10",
-        "half",
-        "cifar10a_dit_edm_s1_k1.5_na25_sb0--pre",
-        "cifar10b_dit_edm_s1_k1.5_na25_sb0--pre",
-        [0, 1, 2, 3, 4, 5, 6, 8, 9, 13],
-    ),
-    (
-        "WikiArt",
-        "prepost",
-        "wikiart_dit_edm_s1_k1.0_na25_sb0--pre",
-        "wikiart_dit_edm_s1_k1.0_na25_sb0--post_random",
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-    ),
-    (
-        "COCO",
-        "half",
-        "cocoa_dit_edm_s1_k1.2_na25_sb0--pre",
-        "cocob_dit_edm_s1_k1.2_na25_sb0--pre",
-        [0, 1, 3, 5, 6, 7, 8, 9, 11, 13],
-    ),
     # (
-    #     "CIFAR10",
-    #     "prepost",
-    #     "cifar10_dit_edm_s1_k1.5_na25_sb0--pre",
-    #     "cifar10_dit_edm_s1_k1.5_na25_sb0--post_random",
-    #     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    #     "CIFAR",
+    #     "half",
+    #     "cifar10a_dit_edm_s1_k1.5_na25_sb0--pre",
+    #     "cifar10b_dit_edm_s1_k1.5_na25_sb0--pre",
+    #     [0, 1, 2, 3, 4, 5, 6, 8, 9, 13],
     # ),
     # (
-    #     "WikiArt",
-    #     "prepost",
-    #     "wikiart_dit_edm_s1_k1.0_na25_sb0--pre",
-    #     "wikiart_dit_edm_s1_k1.0_na25_sb0--post_random",
-    #     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    #     "ArtBench",
+    #     "half",
+    #     "artbench10a_dit_edm_s1_k1.5_na25_sb0--pre",
+    #     "artbench10b_dit_edm_s1_k1.5_na25_sb0--pre",
+    #     [0, 1, 2, 3, 4, 7, 8, 11, 12, 13],
     # ),
     # (
     #     "COCO",
-    #     "prepost",
-    #     "coco_dit_edm_s1_k1.2_na25_sb0--pre",
-    #     "coco_dit_edm_s1_k1.2_na25_sb0--post_random",
-    #     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    #     "half",
+    #     "cocoa_dit_edm_s1_k1.2_na25_sb0--pre",
+    #     "cocob_dit_edm_s1_k1.2_na25_sb0--pre",
+    #     [0, 1, 3, 5, 6, 7, 8, 9, 11, 13],
     # ),
+    (
+        "CIFAR",
+        "prepost",
+        "cifar10_dit_edm_s1_k1.5_na25_sb0--pre",
+        "cifar10_dit_edm_s1_k1.5_na25_sb0--post_random",
+        [0, 1, 2, 4, 5, 6, 7, 8, 9, 10],
+    ),
+    (
+        "ArtBench",
+        "prepost",
+        "artbench10_dit_edm_s1_k1.5_na25_sb0--pre",
+        "artbench10_dit_edm_s1_k1.5_na25_sb0--post_random",
+        [0, 2, 3, 4, 6, 7, 8, 9, 11, 12],
+    ),
+    (
+        "COCO",
+        "prepost",
+        "coco_dit_edm_s1_k1.2_na25_sb0--pre",
+        "coco_dit_edm_s1_k1.2_na25_sb0--post_random",
+        [0, 5, 6, 7, 8, 9, 10, 11, 12, 14],
+    ),
 ]
 IMSIZE = 1.5
 
@@ -95,9 +95,17 @@ def run(cfg):
             ax.yaxis.set_ticks([])
             i, j = id
             if j == 0:
-                ax.set_ylabel(label[i], fontsize=cfg["fontsize"])
-            if i == 1 and j == len(sel) - 1:
-                ax.set_xlabel(ds_name, fontsize=cfg["fontsize"])
+                ax.set_ylabel(label[i], fontsize=cfg["labelsize"])
+            if i == 0 and j == len(sel) - 1:
+                ax.set_title(ds_name, loc="right", fontsize=cfg["fontsize"] - 1)
+            if i == 0 and j == 0:
+                ax.set_title(
+                    # chr(ord("@") + n + 1),
+                    "(" + chr(ord("`") + n + 1) + ")",
+                    loc="left",
+                    fontsize=cfg["fontsize"],
+                    fontweight="bold",
+                )
         # Save
         fn = os.path.join(
             cfg["path_out"], "fig_" + FIGNAME + "_" + str(n + 1) + "." + cfg["ext_out"]
