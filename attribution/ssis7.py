@@ -23,9 +23,10 @@ class Attributor(object):
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
         lamb=0.05,
-        max_steps=143,
-        unlearn_thres=None,
+        max_steps=None,
+        unlearn_thres=1,
         lr_factor=10,
+        optim="adam_0.95_0.95",
         frozen_params=[
             "encoder.",
             "decoder.",
@@ -40,7 +41,7 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
@@ -58,6 +59,8 @@ class Attributor(object):
         self.max_steps = max_steps
         self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
+        if optim is not None:
+            self.conf.training.optim.name = optim
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
         self.use_aug = use_aug
@@ -191,8 +194,8 @@ class Attributor(object):
         for batch in self.progbar(dl, desc="Inference"):
             idx, x, y = batch[:3]
             bsz = len(x)
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
-            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
+            x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
+            y = repeat(y, "b d -> (n b) d", n=len(noise))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
@@ -229,11 +232,17 @@ class Attributor(object):
                 xr, yr, ar = batch[1], batch[2], None
                 xf, yf, af = xgen.clone(), ygen.clone(), None
                 if self.use_aug:
+                    """
                     with torch.inference_mode():
                         xr, ar = self.augment(xr)
                         xf, af = self.augment(xf)
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
+                    """
+                    with torch.inference_mode():
+                        xf, _ = self.augment(xf)
+                    xf = xf.clone()
+                    # """
                 # Predict
                 nr, sr, wr = self.get_noise_info(xr.size(), training=True)
                 if self.force_same_noise_train:
