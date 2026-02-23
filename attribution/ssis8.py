@@ -27,22 +27,22 @@ class Attributor(object):
         unlearn_thres=1,
         lr_factor=10,
         frozen_params=[
-            # "encoder.",
-            # "decoder.",
-            # "unpatchify.",
-            # "last.",
-            # "embedder.",
-            # ".adapter.",
-            # # ".attention.qkv",
-            # # ".attention.proj",
-            # # ".mlp.",
-            # # ".bias",
+            "encoder.",
+            "decoder.",
+            "unpatchify.",
+            "last.",
+            "embedder.",
+            ".adapter.",
+            # ".attention.qkv",
+            # ".attention.proj",
+            # ".mlp.",
+            # ".bias",
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
-        t_sched=0.7,
+        t_sched=1,
         use_loss_ratio=True,
         eps=1e-3,
     ):
@@ -191,8 +191,8 @@ class Attributor(object):
         for batch in self.progbar(dl, desc="Inference"):
             idx, x, y = batch[:3]
             bsz = len(x)
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
-            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
+            x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
+            y = repeat(y, "b d -> (n b) d", n=len(noise))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)

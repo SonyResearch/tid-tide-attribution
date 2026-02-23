@@ -4,7 +4,6 @@ from einops import rearrange, repeat
 from copy import deepcopy
 
 from lib import augment
-from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -24,8 +23,8 @@ class Attributor(object):
         batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
         num_noises=100,
         lamb=0.05,
-        max_steps=None,
-        unlearn_thres=1,
+        max_steps=143,
+        unlearn_thres=None,
         lr_factor=10,
         frozen_params=[
             "encoder.",
@@ -41,11 +40,11 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
-        force_same_noise_infer=False,
+        force_same_noise_train=False,
+        force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
-        eps=1e-6,
+        eps=1e-3,
     ):
         self.conf = conf
         self.fabric = fabric
@@ -118,42 +117,53 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
+        # Inference (original model)
+        print("Original losses")
+        model = deepcopy(self.model.module).to(self.device)
+        all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
+        loss_t = loss_t.unsqueeze(0)  # 1,Nt,Nn
+
         # Loop samples
-        all_idx = None
-        all_scores = []
+        loss_u = []
         for i in range(len(samp_gen_attrib_x)):
             print(f"Sample {i+1}/{len(samp_gen_attrib_x)}")
             # Prepare
-            model_or = deepcopy(self.model.module).to(self.device)
             xgen = repeat(samp_gen_attrib_x[i], "c h w -> b c h w", b=self.batch_size)
             ygen = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             # Unlearn
-            model_un = deepcopy(self.model.module).to(self.device)
-            model_un = self.compute_unlearning(model_un, dl_unlearn, xgen, ygen)
-            # Inference
-            idx, scores, _ = self.compute_inference_losses(
-                model_or, model_un, dl_inference
+            model = deepcopy(self.model.module).to(self.device)
+            model = self.compute_unlearning(model, dl_unlearn, xgen, ygen)
+            # Inference (unlearned model)
+            _, losses, _ = self.compute_inference_losses(
+                model, dl_inference, noiseinfo=noiseinfo
             )
-            # Append
-            if all_idx is None:
-                all_idx = idx.clone()
-            all_scores.append(scores)
+            loss_u.append(losses)
             if DEBUG_MODE and i + 1 >= 3:
                 break
-        all_scores = torch.stack(all_scores, dim=0)  # Ng,Nt
+        loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
-            print("Scores sizes =", all_scores.size())
-            print(all_scores)
+            print("Loss sizes =", loss_u.size(), loss_t.size())
+            print(loss_t[0])
+            print(loss_u[0])
 
         # Finalize
         with torch.inference_mode():
 
+            # Loss comparison
+            if self.use_loss_ratio:
+                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
+                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
+            else:
+                scores = loss_u - loss_t
+            if self.force_same_noise_infer:
+                scores = scores.mean(-1)  # Ng,Nt
+
             # Save (for further inspection)
             fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
-            torch.save([all_idx.cpu(), all_scores.cpu()], fn)
+            torch.save([all_idx.cpu(), scores.cpu()], fn)
 
             # Sort and get correct indices
-            ids = torch.argsort(all_scores, dim=-1, descending=True)
+            ids = torch.argsort(scores, dim=-1, descending=True)
             ids = ids[:, :top_k_attrib]
             ret_idx = []
             for i in range(len(ids)):
@@ -164,7 +174,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    def compute_inference_losses(self, model_or, model_un, dl, noiseinfo=None):
+    def compute_inference_losses(self, model, dl, noiseinfo=None):
         # Need noiseinfo?
         if noiseinfo == None:
             for batch in dl:
@@ -172,41 +182,36 @@ class Attributor(object):
                 break
             noiseinfo = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
         # Prepare
-        model_or.eval()
-        model_un.eval()
+        model.eval()
         noise, sigma, weight = noiseinfo
         # Loop
         idxs = []
-        scores = []
+        losses = []
         num = 0
         for batch in self.progbar(dl, desc="Inference"):
-            # Prepare
             idx, x, y = batch[:3]
             bsz = len(x)
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
-            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
+            x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
+            y = repeat(y, "b d -> (n b) d", n=len(noise))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
                 w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
             else:
                 n, s, w = self.get_noise_info(x.size())
-            # Predictions
-            xhat_or = self.get_model_pred(model_or, x, n, s, y, use_cfg=self.use_cfg)
-            xhat_un = self.get_model_pred(model_un, x, n, s, y, use_cfg=self.use_cfg)
-            # Score
-            score = 1 - tops.cosine_similarity(xhat_or, xhat_un, dim=(-1, -2, -3))
-            score = rearrange(score, "(n b) -> b n", b=bsz)
-            score = score.mean(-1)
-            # Append
+            xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
+            loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
+            loss = rearrange(loss, "(n b) -> b n", b=bsz)
+            if not self.force_same_noise_infer:
+                loss = loss.mean(-1)
             idxs.append(idx)
-            scores.append(score)
-            num += len(score)
+            losses.append(loss)
+            num += len(loss)
             if DEBUG_MODE and num >= 128:
                 break
         idxs = torch.cat(idxs, dim=0)
-        scores = torch.cat(scores, dim=0)
-        return idxs, scores, noiseinfo
+        losses = torch.cat(losses, dim=0)
+        return idxs, losses, noiseinfo
 
     def compute_unlearning(self, model, dl, xgen, ygen):
         # Prepare

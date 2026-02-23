@@ -40,7 +40,7 @@ class Attributor(object):
         ],
         use_cfg=False,
         use_aug=False,
-        force_same_noise_train=True,
+        force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
         use_loss_ratio=True,
@@ -191,8 +191,8 @@ class Attributor(object):
         for batch in self.progbar(dl, desc="Inference"):
             idx, x, y = batch[:3]
             bsz = len(x)
-            x = repeat(x, "b c h w -> (n b) c h w", n=self.num_noises)
-            y = repeat(y, "b d -> (n b) d", n=self.num_noises)
+            x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
+            y = repeat(y, "b d -> (n b) d", n=len(noise))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)

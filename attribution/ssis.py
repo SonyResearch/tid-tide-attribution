@@ -229,17 +229,11 @@ class Attributor(object):
                 xr, yr, ar = batch[1], batch[2], None
                 xf, yf, af = xgen.clone(), ygen.clone(), None
                 if self.use_aug:
-                    """
                     with torch.inference_mode():
                         xr, ar = self.augment(xr)
                         xf, af = self.augment(xf)
                     xr, ar = xr.clone(), ar.clone()
                     xf, af = xf.clone(), af.clone()
-                    """
-                    with torch.inference_mode():
-                        xf, _ = self.augment(xf)
-                    xf = xf.clone()
-                    # """
                 # Predict
                 nr, sr, wr = self.get_noise_info(xr.size(), training=True)
                 if self.force_same_noise_train:

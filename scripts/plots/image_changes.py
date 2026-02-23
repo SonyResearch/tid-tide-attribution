@@ -9,6 +9,7 @@ PATH = "pointer_to/logs/"
 DATASET = "cifar10_dit_edm_s1_k1.5_na25_sb0--pre"
 APPROACHES = [
     ("random", "Random"),
+    ("dtrak", "DTRAK"),
     ("das", "DAS"),
 ]
 SELECT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]

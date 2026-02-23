@@ -49,7 +49,7 @@ elif "wikiart" in args.job:
     args.topk_factor = 1.0 if args.topk_factor is None else args.topk_factor
     args.num_removal = int(736 * args.topk_factor)
 elif "coco" in args.job:
-    args.topk_factor = 1.2 if args.topk_factor is None else args.topk_factor
+    args.topk_factor = 1.5 if args.topk_factor is None else args.topk_factor
     args.num_removal = int(1183 * args.topk_factor)
 else:
     raise NotImplementedError
