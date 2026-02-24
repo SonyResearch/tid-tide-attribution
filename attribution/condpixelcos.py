@@ -48,11 +48,11 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 x = rearrange(x, "b c h w -> b (c h w)")
-                sy = tops.pairwise_distance_matrix(ygen, y, mode="cossim").clamp(min=0)
-                sy = (self.alpha + sy) / (self.alpha + 1)
+                sy = tops.pairwise_distance_matrix(ygen, y, mode="cossim")
                 sx = tops.pairwise_distance_matrix(xgen, x, mode="cossim")
+                sim = sx + sy
                 all_idx.append(idx)
-                all_sim.append(sy * sx)
+                all_sim.append(sim)
             all_idx = torch.cat(all_idx, dim=0)
             all_sim = torch.cat(all_sim, dim=-1)
 

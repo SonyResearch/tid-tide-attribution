@@ -47,7 +47,6 @@ class Attributor(object):
                 else:
                     raise NotImplementedError
                 s = tops.pairwise_distance_matrix(ygen, y, mode="cossim")
-                s = s.clamp(min=0)
                 s += self.eps * torch.randn_like(s)
                 all_idx.append(idx.cpu())
                 all_scores.append(s.cpu())

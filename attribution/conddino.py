@@ -56,12 +56,10 @@ class Attributor(object):
             else:
                 raise NotImplementedError
             sim_y = tops.pairwise_distance_matrix(ygen, ytrain, mode="cossim")
-            sim_y = self.alpha * sim_y.clamp(min=0) + 1 - self.alpha
             xtrain = ds_train.denormalize(xtrain)
             xtrain = lib_dinov2.get_features(self.model, xtrain)
             sim_x = tops.pairwise_distance_matrix(xgen, xtrain, mode="cossim")
-            sim_x = self.beta * sim_x.clamp(min=0) + 1 - self.beta
-            sim = sim_y * sim_x
+            sim = 1.5 * sim_x + sim_y
             all_idx.append(idx.cpu())
             all_sim.append(sim.cpu())
         all_idx = torch.cat(all_idx, dim=0)
