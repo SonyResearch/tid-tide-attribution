@@ -351,15 +351,14 @@ for what in args.metrics:
             ytrue = torch.cat([torch.zeros_like(tmp), torch.ones_like(ref)], dim=0)
             ypred = torch.cat([tmp, ref], dim=0)
             val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
-            if val < 0.5:
-                val = 1 - val
             auc[what][method][grp] = val
             # hr
             # val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
             val = (tmp < ref).float().mean().item()
             hr[what][method][grp] = val
             # median
-            val = (tmp.median() - ref.median()).item()
+            # val = (tmp.median() - ref.median()).item()
+            val = tmp.median().item()
             median[what][method][grp] = val
         # p-value
         pval[what][method] = {}
@@ -377,14 +376,14 @@ numnums = 13  # not touch
 
 for res, name in [
     (auc, "AUC"),
-    (hr, f"HR"),
+    # (hr, f"HR"),
     (median, "MedDif"),
 ]:
     print(name)
     first = True
     for method in args.methods:
-        if method == "random":
-            continue
+        # if method == "random":
+        #     continue
         methodname = METHOD_NAME[method] if method in METHOD_NAME else method
         if first:
             print(
