@@ -391,7 +391,7 @@ for res, name in [
                 + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums))
             )
             print("   " + " " * numchars, end="")
-            for metric in args.metrics:
+            for metric in args.metrics + ["mu"]:
                 metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
                 print(
                     f"{metricname}" + " " * max(0, numchars - len(metricname)), end=""
@@ -403,14 +403,22 @@ for res, name in [
             )
             first = False
         print(f"   {methodname}" + " " * max(0, numchars - len(methodname)), end="")
+        mu_target = []
+        mu_control = []
         for metric in args.metrics:
             val_target = res[metric][method]["targets"]
             val_control = res[metric][method]["control"]
+            mu_target.append(val_target)
+            mu_control.append(val_control)
             tmp = f"{val_target:.3f} / {val_control:.3f}"
             print(
                 tmp + " " * max(0, numchars - len(tmp)),
                 end="",
             )
+        mu_target = sum(mu_target) / len(mu_target)
+        mu_control = sum(mu_control) / len(mu_control)
+        tmp = f"{mu_target:.3f} / {mu_control:.3f}"
+        print(tmp + " " * max(0, numchars - len(tmp)), end="")
         print()
     print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
 
