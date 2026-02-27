@@ -50,6 +50,7 @@ parser.add_argument("--metrics", type=str, default="ssim,clip,dino", required=Fa
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
+parser.add_argument("--pval", action="store_true")
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
@@ -332,12 +333,14 @@ plt.savefig(fn_base + "_distrib" + fn_ext)
 
 # Compute AUC
 auc = {}
-pval = {}  # https://doi.org/10.1256/003590002320603584
+pval_t = {}  # https://doi.org/10.1256/003590002320603584
+pval_c = {}
 hr = {}
 median = {}
 for what in args.metrics:
     auc[what] = {}
-    pval[what] = {}
+    pval_t[what] = {}
+    pval_c[what] = {}
     hr[what] = {}
     median[what] = {}
     for method in args.methods:
@@ -361,13 +364,17 @@ for what in args.metrics:
             val = tmp.median().item()
             median[what][method][grp] = val
         # p-value
-        pval[what][method] = {}
+        pval_t[what][method] = {}
+        pval_c[what][method] = {}
         for method2 in args.methods:
             x1 = metrics[what][method]["targets"].cpu()
             x2 = metrics[what][method2]["targets"].cpu()
-            # _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="two_sided")
             _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="less")
-            pval[what][method][method2] = val
+            pval_t[what][method][method2] = val
+            x1 = metrics[what][method]["control"].cpu()
+            x2 = metrics[what][method2]["control"].cpu()
+            _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="two-sided")
+            pval_c[what][method][method2] = val
 
 # Print & plot
 print("=" * 80)
@@ -377,7 +384,7 @@ numnums = 13  # not touch
 for res, name in [
     (auc, "AUC"),
     # (hr, f"HR"),
-    (median, "MedDif"),
+    (median, "Median"),
 ]:
     print(name)
     first = True
@@ -422,21 +429,37 @@ for res, name in [
         print()
     print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
 
-print("p-values:")
-for metric in auc.keys():
-    metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
-    print(f"   {metricname}:")
-    for m1 in pval[metric].keys():
-        methodname = METHOD_NAME[m1] if m1 in METHOD_NAME else m1
-        print(
-            f"      {methodname}" + " " * max(0, numchars - 4 - len(methodname)), end=""
-        )
-        for m2 in pval[metric][m1].keys():
-            if m1 == m2:
-                print("    -     ", end="")
-            else:
-                p = pval[metric][m1][m2]
-                print(f" {p:.1e}  ", end="")
-        print()
+if args.pval:
+    print("p-values:")
+    for metric in auc.keys():
+        metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
+        print(f"   {metricname}:")
+        for i, m1 in enumerate(pval_t[metric].keys()):
+            methodname = METHOD_NAME[m1] if m1 in METHOD_NAME else m1
+            print(
+                f"      {methodname}" + " " * max(0, numchars - 4 - len(methodname)),
+                end="",
+            )
+            for j, m2 in enumerate(pval_t[metric][m1].keys()):
+                for k, pval in enumerate([pval_t, pval_c]):
+                    if k == 0:
+                        txt = "&"
+                    elif j < i:
+                        txt = "/"
+                    else:
+                        txt = " "
+                    if j >= i:
+                        txt += "    -    "
+                        txt += "            "
+                    else:
+                        p = pval[metric][m1][m2]
+                        txt += f" ${p:.1e}$ "
+                        txt = (
+                            txt.replace("e", "\cdot 10^{")
+                            .replace("$ ", "}$ ")
+                            .replace("-0", " -")
+                        )
+                    print(txt, end="")
+            print()
 
 print("=" * 80)
