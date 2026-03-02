@@ -48,6 +48,40 @@ class Dataset(torch.utils.data.Dataset):
             else:
                 ids = ids[len(ids) // 2 :]
             self.filenames = [filenames[i] for i in ids]
+        elif split.startswith("sub-"):
+            _, part, sp = split.split("-")
+            filenames = self.meta["filenames"][sp]
+            ids = torch.randperm(len(filenames), generator=self.rng)
+            if part == "a":
+                ids = ids[: len(ids) // 2]
+            elif part == "b":
+                ids = ids[len(ids) // 2 :]
+            filenames = [filenames[i] for i in ids]
+            if self.verbose:
+                print("[Loading labels; this may take time]")
+            labels = []
+            for fn in filenames:
+                fn = os.path.join(conf.path, fn)
+                y = torch.load(fn, weights_only=True, mmap="cpu")[2]
+                labels.append(torch.argmax(y).item())
+            max_items = {
+                0: 1,
+                1: 4,
+                2: 10,
+                3: 50,
+                4: 150,
+                5: 500,
+                6: 2000,
+            }
+            num_items = {}
+            for key in max_items.keys():
+                num_items[key] = 0
+            self.filenames = []
+            for fn, cla in zip(filenames, labels):
+                if cla not in num_items or num_items[cla] < max_items[cla]:
+                    self.filenames.append(fn)
+                    if cla in num_items:
+                        num_items[cla] += 1
         else:
             raise NotImplementedError
         # Expand path
