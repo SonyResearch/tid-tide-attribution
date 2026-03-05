@@ -11,10 +11,11 @@ FIGNAME = "example_distribs"
 PATH = "pointer_to/logs/"
 CONFIG_FILE = "cifar10_dit_edm_s???_k1.5_na25_sb0"
 SEEDS = [1, 2, 3]
-METHOD = "das"
+METHOD = "ssis1"
 METHODNAME = "Attribution Approach"
 METRIC = "ssim"
 METRICNAME = "SSIM"
+KERNEL_BW = 0.3
 
 
 def run(cfg):
@@ -82,13 +83,13 @@ def run(cfg):
         xref = 0.81
         ymax = 0
         # Curves
-        density = stats.gaussian_kde(d_rand.numpy(), bw_method=0.3)
+        density = stats.gaussian_kde(d_rand.numpy(), bw_method=KERNEL_BW)
         y = density(x)
         y /= sum(y)
         ymax = max(ymax, max(y))
         axes[i].fill_between(x, x * 0, y, color="tab:gray", alpha=0.25)
         axes[i].plot(x, y, label="Random", color="k", linewidth=cfg["linewidth"])
-        density = stats.gaussian_kde(d_meth.numpy(), bw_method=0.3)
+        density = stats.gaussian_kde(d_meth.numpy(), bw_method=KERNEL_BW)
         y = density(x)
         y /= sum(y)
         ymax = max(ymax, max(y))
