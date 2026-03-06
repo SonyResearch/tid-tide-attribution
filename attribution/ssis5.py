@@ -20,7 +20,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
+        batch_size=100,
         num_noises=100,
         lamb=0.05,
         max_steps=None,

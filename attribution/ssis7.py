@@ -20,23 +20,24 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
+        batch_size=100,
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=1,
+        unlearn_thres=2,
         lr_factor=10,
         frozen_params=[
-            # "encoder.",
-            # "decoder.",
-            # "unpatchify.",
-            # "last.",
-            # "embedder.",
+            "encoder.",
+            "decoder.",
+            "unpatchify.",
+            "last.",
+            "embedder.",
+            ".pos_enc.",
             # ".adapter.",
-            # # ".attention.qkv",
-            # # ".attention.proj",
-            # # ".mlp.",
-            # # ".bias",
+            # ".attention.qkv",
+            # ".attention.proj",
+            # ".mlp.",
+            # ".bias",
         ],
         use_cfg=False,
         use_aug=False,
@@ -151,16 +152,11 @@ class Attributor(object):
 
             # Loss comparison
             if self.use_loss_ratio:
-                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
-                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
+                scores = (loss_u - loss_t) / (loss_t + self.eps)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
                 scores = scores.mean(-1)  # Ng,Nt
-
-            # Save (for further inspection)
-            fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
-            torch.save([all_idx.cpu(), scores.cpu()], fn)
 
             # Sort and get correct indices
             ids = torch.argsort(scores, dim=-1, descending=True)
@@ -169,7 +165,7 @@ class Attributor(object):
             for i in range(len(ids)):
                 ret_idx.append(all_idx[ids[i]])
             ret_idx = torch.stack(ret_idx, dim=0)
-        return ret_idx
+        return ret_idx, all_idx, scores
 
     ###########################################################################
 
