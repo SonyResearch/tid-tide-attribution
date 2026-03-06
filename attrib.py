@@ -130,7 +130,7 @@ y_attrib = y[: args.num_attrib]
 e_attrib = {}
 for key in extra.keys():
     e_attrib[key] = extra[key][: args.num_attrib]
-top_attribute_indices = attrib.run(
+top_attribute_indices, all_idx, all_scores = attrib.run(
     dl_train,
     x_attrib,
     y_attrib,
@@ -143,18 +143,23 @@ assert (
     and top_attribute_indices.size(1) == args.top_k_attrib
 )
 top_attribute_indices = top_attribute_indices.cpu().long()
+all_idx = all_idx.cpu().long()
+all_scores = all_scores.cpu().float()
 totaltime = (time.time() - tstart) / args.num_attrib  # in seconds
 
 ###############################################################################
 # Save ids and quit
 ###############################################################################
 
-fabric.print("Save indices...")
+fabric.print("Save...")
+fn = args.fn_out
 torch.save(top_attribute_indices, args.fn_out)
+fn = os.path.splitext(args.fn_out)[0] + "_all.pt"
+torch.save([top_attribute_indices, all_idx, all_scores], fn)
 
 fabric.print("Done!")
 
 fabric.print(f"Time = {totaltime:.1f} s")
-fn_txt = os.path.splitext(args.fn_out)[0] + "_log.txt"
-with open(fn_txt, "w") as fh:
+fn = os.path.splitext(args.fn_out)[0] + "_log.txt"
+with open(fn, "w") as fh:
     fh.write("Total time (in seconds) = " + str(totaltime) + "\n")

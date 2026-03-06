@@ -204,7 +204,7 @@ class Attributor(object):
         for i in range(len(ids)):
             ret_idx.append(self.train_idx[ids[i]])
         ret_idx = torch.stack(ret_idx, dim=0)
-        return ret_idx
+        return ret_idx, self.train_idx, scores
 
     def get_grads(
         self, dataloader, timesteps, projector, dstore_keys, return_idx=False

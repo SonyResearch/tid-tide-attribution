@@ -177,7 +177,7 @@ class Attributor(object):
             ret_idx.append(idx[i, isort])
         ret_idx = torch.stack(ret_idx, dim=0)  # bg,top_k
         self.fabric.print("Return")
-        return ret_idx
+        return ret_idx, idx, sim
 
     def compute_idx_sim(
         self,

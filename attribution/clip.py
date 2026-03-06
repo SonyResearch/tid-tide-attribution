@@ -103,4 +103,4 @@ class Attributor(object):
                 ret_idx.append(clip_idx_train[ids[i]])
             ret_idx = torch.stack(ret_idx, dim=0)
 
-        return ret_idx
+        return ret_idx, clip_idx_train, cosine_sim
