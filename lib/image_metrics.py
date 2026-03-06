@@ -20,6 +20,7 @@ class ImageMetrics:
                 "cos",
                 "correl",
                 "lpips",
+                "lpipss",
                 "dino",
                 "clip",
                 "comp",
@@ -29,7 +30,7 @@ class ImageMetrics:
         self.which = which
         self.batch_size = batch_size
         self.device = device
-        if "lpips" in which or "comp" in which:
+        if "lpips" in which or "lpipss" in which or "comp" in which:
             self.lpips_loss = lib_lpips.get_model(device=self.device)
             self.lpips_loss.eval()
         if "clip" in which or "comp" in which:
@@ -100,6 +101,10 @@ class ImageMetrics:
 
         elif name == "lpips":
             metric = lib_lpips.get_dissim(self.lpips_loss, x, y)
+
+        elif name == "lpipss":
+            metric = lib_lpips.get_dissim(self.lpips_loss, x, y)
+            metric = (1 - metric).clamp(min=-1)
 
         elif name == "clip":
             fx = lib_clip.get_features(self.clip_model, self.clip_preproc, x)

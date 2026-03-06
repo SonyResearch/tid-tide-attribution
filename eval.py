@@ -30,6 +30,7 @@ METRIC_NAME = {
     "cos": "Cosine",
     "euc": "Euclidean",
     "lpips": "LPIPS",
+    "lpipss": "LPIPS",
     "dino": "DINOv2",
     "clip": "CLIP",
     "correl": "Correlation",
