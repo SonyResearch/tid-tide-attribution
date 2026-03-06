@@ -32,7 +32,8 @@ class Attributor(object):
             "unpatchify.",
             "last.",
             "embedder.",
-            ".adapter.",
+            ".pos_enc.",
+            # ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
             # ".mlp.",
@@ -151,8 +152,7 @@ class Attributor(object):
 
             # Loss comparison
             if self.use_loss_ratio:
-                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
-                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
+                scores = (loss_u - loss_t) / (loss_t + self.eps)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:

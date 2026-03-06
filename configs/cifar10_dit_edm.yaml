@@ -24,7 +24,7 @@ data:
   num_workers: 8
 
 augmentation:
-  prob: 0.1
+  prob: 0.12
   types:
     xflip: 1e8          #1e8
     yflip: 0            #1
@@ -46,12 +46,12 @@ model:
     frontend:
       channels: [4,4]
       resample: [1,1]
-      kern: 3
+      kern: 5
       last_factor: 4
     dit:
       patch_size: [2,2]
-      extra_tokens: 0
-      num_blocks: 14        # 12   12   24    28
+      extra_tokens: 32
+      num_blocks: 12        # 12   12   24    28
       num_channels: 768     # 384  768  1024  1152
       num_heads: 12         # 6    12   16    16
       mlp_ratio: 4

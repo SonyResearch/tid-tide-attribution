@@ -220,14 +220,14 @@ class DiTBlock(torch.nn.Module):
         if num_cha_cond is None:
             num_cha_cond = num_cha
         num_hidden = int(num_cha * mlp_ratio)
-        self.norm1 = torch.nn.LayerNorm(num_cha, elementwise_affine=False)
+        self.norm1 = torch.nn.LayerNorm(num_cha, elementwise_affine=False, eps=1e-6)
         self.attention = SelfAttention(
             num_cha,
             num_heads,
             p_drop=p_drop,
             proj_bias=bias,
         )
-        self.norm2 = torch.nn.LayerNorm(num_cha, elementwise_affine=False)
+        self.norm2 = torch.nn.LayerNorm(num_cha, elementwise_affine=False, eps=1e-6)
         self.mlp = torch.nn.Sequential(
             torch.nn.Linear(num_cha, num_hidden, bias=bias),
             torch.nn.GELU(approximate="tanh"),
@@ -259,7 +259,7 @@ class DiTFinal(torch.nn.Module):
         super().__init__()
         if num_cha_cond is None:
             num_cha_cond = num_cha
-        self.norm = torch.nn.LayerNorm(num_cha, elementwise_affine=False)
+        self.norm = torch.nn.LayerNorm(num_cha, elementwise_affine=False, eps=1e-6)
         self.adapter = ConditionAdapter(num_cha_cond, num_cha, expand=2, bias=bias)
 
     def forward(self, x, c):
@@ -308,13 +308,13 @@ class SelfAttention(torch.nn.Module):
 
         self.qkv = torch.nn.Linear(dim, dim * 3, bias=qkv_bias)
         if qk_norm:
-            self.q_norm = torch.nn.LayerNorm(self.head_dim, elementwise_affine=True)
-            self.k_norm = torch.nn.LayerNorm(self.head_dim, elementwise_affine=True)
+            self.q_norm = torch.nn.RMSNorm(self.head_dim, elementwise_affine=False)
+            self.k_norm = torch.nn.RMSNorm(self.head_dim, elementwise_affine=False)
         else:
             self.q_norm = torch.nn.Identity()
             self.k_norm = torch.nn.Identity()
+        self.drop = torch.nn.Dropout(self.p_drop)
         self.proj = torch.nn.Linear(dim, dim, bias=proj_bias)
-        # self.drop = torch.nn.Dropout(self.p_drop)
 
     def forward(self, x):
         B, N, C = x.shape
@@ -334,8 +334,8 @@ class SelfAttention(torch.nn.Module):
         )
 
         x = x.transpose(1, 2).reshape(B, N, C)
+        x = self.drop(x)
         x = self.proj(x)
-        # x = self.drop(x)
         return x
 
 

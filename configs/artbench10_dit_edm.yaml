@@ -24,7 +24,7 @@ data:
   num_workers: 8
 
 augmentation:
-  prob: 0.1
+  prob: 0.12
   types:
     xflip: 1e8          #1e8
     yflip: 0            #1
@@ -44,16 +44,16 @@ model:
   name: "dit_edm"
   arch:
     frontend:
-      channels: [4,16]
+      channels: [16,16]
       resample: [1,2]
-      kern: 3
+      kern: 5
       last_factor: 4
     dit:
       patch_size: [2,2]
-      extra_tokens: 0
-      num_blocks: 18        # 12   12   24    28
-      num_channels: 1024    # 384  768  1024  1152
-      num_heads: 16         # 6    12   16    16
+      extra_tokens: 32
+      num_blocks: 12        # 12   12   24    28
+      num_channels: 768     # 384  768  1024  1152
+      num_heads: 12         # 6    12   16    16
       mlp_ratio: 4
       p_drop: 0.1
       num_channels_cond: 256
@@ -65,7 +65,7 @@ model:
     num_steps: 32
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 3.1
+    cfg: 2.5
     rho: 7
     S_churn: 0
     S_min: 0
@@ -75,7 +75,7 @@ model:
 training:
   ema: 0.999              # set to null for no EMA
   batch_size: 128         # per GPU
-  num_epochs: 200
+  num_epochs: 250
   num_epochs_no_improv: 20
   num_updates_train: 1000
   num_updates_valid: null
