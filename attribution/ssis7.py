@@ -24,15 +24,15 @@ class Attributor(object):
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=2,
+        unlearn_thres=1,
         lr_factor=10,
         frozen_params=[
             "encoder.",
             "decoder.",
-            "unpatchify.",
-            "last.",
             "embedder.",
             ".pos_enc.",
+            "unpatchify.",
+            "last.",
             # ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
@@ -157,6 +157,7 @@ class Attributor(object):
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
                 scores = scores.mean(-1)  # Ng,Nt
+            scores *= 100
 
             # Sort and get correct indices
             ids = torch.argsort(scores, dim=-1, descending=True)
@@ -238,21 +239,22 @@ class Attributor(object):
                     nf, sf, wf = self.get_noise_info(xf.size(), training=True)
                 xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
+                # Losses
                 lr = self.get_model_loss(xr, xrhat, w=wr)
                 lf = self.get_model_loss(xf, xfhat, w=wf)
-                # Step
                 loss = lr - self.lamb * lf
-                optim.zero_grad(set_to_none=True)
-                self.fabric.backward(loss)
-                optim.step()
-                step += 1
+                # Done?
                 if DEBUG_MODE:
                     print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
-                # Done?
                 if (self.unlearn_thres is not None and lf > self.unlearn_thres) or (
                     self.max_steps is not None and step >= self.max_steps
                 ):
                     return model
+                # Step
+                optim.zero_grad(set_to_none=True)
+                self.fabric.backward(loss)
+                optim.step()
+                step += 1
             epoch += 1
 
     ###########################################################################

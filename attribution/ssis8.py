@@ -70,8 +70,7 @@ class Attributor(object):
 
         assert not (self.unlearn_thres is None and self.max_steps is None)
 
-        if self.use_cfg:
-            self.cfg = self.model.sampler.cfg
+        self.cfg = self.model.sampler.cfg
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.model = self.model.cpu()
@@ -178,8 +177,10 @@ class Attributor(object):
                 break
             noiseinfo = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
         # Prepare
-        model.train()  # For testing also the uncond case
+        model.eval()
         noise, sigma, weight = noiseinfo
+        pcond = 0.5 * max(0, self.cfg - 1) / self.cfg
+        mask = (torch.rand_like(sigma) > pcond).float().view(-1, 1)
         # Loop
         idxs = []
         losses = []
@@ -193,9 +194,11 @@ class Attributor(object):
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
                 w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
+                m = repeat(mask, "n 1 -> (n b) 1", b=bsz)
             else:
                 n, s, w = self.get_noise_info(x.size())
-            xhat = self.get_model_pred(model, x, n, s, y, use_cfg=self.use_cfg)
+                m = (torch.rand_like(s) > pcond).float().view(-1, 1)
+            xhat = self.get_model_pred(model, x, n, s, m * y, use_cfg=self.use_cfg)
             loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
             loss = rearrange(loss, "(n b) -> b n", b=bsz)
             if not self.force_same_noise_infer:
