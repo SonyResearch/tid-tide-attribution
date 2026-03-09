@@ -36,6 +36,7 @@ METRIC_NAME = {
     "correl": "Correlation",
     "comp": "COMP",
 }
+METRICS_THAT_ARE_DISTANCES = ("mae", "medae", "euc", "lpips")
 NUM_MAX_VIZ_IMG = 40
 NUM_REF_ROLLS = 2
 # HITRATE_QUANTILE = 0.1
@@ -354,6 +355,8 @@ for what in args.metrics:
             # AUC
             ytrue = torch.cat([torch.zeros_like(tmp), torch.ones_like(ref)], dim=0)
             ypred = torch.cat([tmp, ref], dim=0)
+            if what in METRICS_THAT_ARE_DISTANCES:
+                ypred = -ypred
             val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
             auc[what][method][grp] = val
             # hr
@@ -370,6 +373,8 @@ for what in args.metrics:
         for method2 in args.methods:
             x1 = metrics[what][method]["targets"].cpu()
             x2 = metrics[what][method2]["targets"].cpu()
+            if what in METRICS_THAT_ARE_DISTANCES:
+                x1, x2 = -x1, -x2
             _, val = stats.mannwhitneyu(x1.numpy(), x2.numpy(), alternative="less")
             pval_t[what][method][method2] = val
             x1 = metrics[what][method]["control"].cpu()
