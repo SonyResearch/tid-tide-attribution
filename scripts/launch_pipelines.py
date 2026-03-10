@@ -7,10 +7,10 @@ print(f"Usage: python {sys.argv[0]} seed1-seedN combi1-combiM [--execute]")
 # CALL = "python pipeline.py --what=a,tpost,gpost --job=cifar10_dit_edm --seed=??? --attrib=conddino&&& --sbatch slurm:partition=ds_l40s"
 # CALL = "python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=random&&& --sbatch"
 
-CALL = "python pipeline.py --what=a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
+# CALL = "python pipeline.py --what=a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
 # CALL = "python pipeline.py --what=a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=ssis&&& --sbatch slurm:account=sfxfm slurm:partition=sfxfm"
 
-# CALL = "python pipeline.py --what=a,tpost,gpost --job=coco_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
+CALL = "python pipeline.py --what=a,tpost,gpost --job=coco_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
 # CALL = "python pipeline.py --what=a,tpost,gpost --job=coco_dit_edm --seed=??? --attrib=ssis&&& --sbatch slurm:account=sfxfm slurm:partition=sfxfm"
 
 try:

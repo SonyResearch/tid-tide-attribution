@@ -24,7 +24,6 @@ class Attributor(object):
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=1,
         lr_factor=10,
         frozen_params=[
             "encoder.",
@@ -36,8 +35,8 @@ class Attributor(object):
             # ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
-            ".mlp.",
-            ".bias",
+            # ".mlp.",
+            # ".bias",
         ],
         use_cfg=False,
         use_aug=False,
@@ -57,7 +56,6 @@ class Attributor(object):
         self.num_noises = num_noises
         self.lamb = lamb
         self.max_steps = max_steps
-        self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
@@ -67,8 +65,6 @@ class Attributor(object):
         self.t_sched = t_sched
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
-
-        assert not (self.unlearn_thres is None and self.max_steps is None)
 
         if self.use_cfg:
             self.cfg = self.model.sampler.cfg
@@ -118,6 +114,13 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
+        # Estimate Lnull
+        print("Null loss")
+        model = deepcopy(self.model.module).to(self.device)
+        loss_null = self.estimate_null_loss(model, dl_unlearn)
+        if DEBUG_MODE:
+            print(f"   L_null = {loss_null:.3f}")
+
         # Inference (original model)
         print("Original losses")
         model = deepcopy(self.model.module).to(self.device)
@@ -133,7 +136,7 @@ class Attributor(object):
             ygen = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             # Unlearn
             model = deepcopy(self.model.module).to(self.device)
-            model = self.compute_unlearning(model, dl_unlearn, xgen, ygen)
+            model = self.compute_unlearning(model, dl_unlearn, xgen, ygen, loss_null)
             # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo
@@ -152,7 +155,8 @@ class Attributor(object):
 
             # Loss comparison
             if self.use_loss_ratio:
-                scores = (loss_u - loss_t) / (loss_t + self.eps)
+                #scores = (loss_u - loss_t) / (loss_t + self.eps)
+                scores = (loss_u - loss_t) / (loss_null - loss_t).clamp(min=self.eps)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
@@ -169,6 +173,26 @@ class Attributor(object):
         return ret_idx, all_idx, scores
 
     ###########################################################################
+
+    @torch.inference_mode()
+    def estimate_null_loss(self, model, dl, num_estimates=1000):
+        model.eval()
+        losses = []
+        num = 0
+        for batch in dl:
+            _, x, y = batch[:3]
+            n, s, w = self.get_noise_info(x.size(), training=True)
+            for p in model.parameters():
+                idx = torch.randperm(p.numel())
+                p.copy_(p.view(-1)[idx].view(p.size()))
+            xhat = self.get_model_pred(model, x, n, s, y)
+            l = self.get_model_loss(x, xhat, w=w, reduction="pixels")
+            losses.append(l)
+            num += len(l)
+            if num >= num_estimates:
+                break
+        losses = torch.cat(losses, dim=0)
+        return losses.mean().item()
 
     @torch.inference_mode()
     def compute_inference_losses(self, model, dl, noiseinfo=None):
@@ -210,7 +234,7 @@ class Attributor(object):
         losses = torch.cat(losses, dim=0)
         return idxs, losses, noiseinfo
 
-    def compute_unlearning(self, model, dl, xgen, ygen):
+    def compute_unlearning(self, model, dl, xgen, ygen, loss_null):
         # Prepare
         model.train()
         optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
@@ -246,7 +270,7 @@ class Attributor(object):
                 # Done?
                 if DEBUG_MODE:
                     print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
-                if (self.unlearn_thres is not None and lf > self.unlearn_thres) or (
+                if (lf > loss_null) or (
                     self.max_steps is not None and step >= self.max_steps
                 ):
                     return model
