@@ -7,7 +7,7 @@ from lib import augment
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
-DEBUG_PARAM_NAMES = True
+DEBUG_PARAM_NAMES = False
 
 
 class Attributor(object):
