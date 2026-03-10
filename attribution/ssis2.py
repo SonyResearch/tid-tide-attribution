@@ -29,14 +29,14 @@ class Attributor(object):
             "encoder.",
             "decoder.",
             "embedder.",
-            ".pos_enc.",
+            "pos_enc.",
             "unpatchify.",
             "last.",
             # ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
             # ".mlp.",
-            # ".bias",
+            ".bias",
         ],
         use_cfg=False,
         use_aug=False,
@@ -155,7 +155,7 @@ class Attributor(object):
 
             # Loss comparison
             if self.use_loss_ratio:
-                #scores = (loss_u - loss_t) / (loss_t + self.eps)
+                # scores = (loss_u - loss_t) / (loss_t + self.eps)
                 scores = (loss_u - loss_t) / (loss_null - loss_t).clamp(min=self.eps)
             else:
                 scores = loss_u - loss_t
