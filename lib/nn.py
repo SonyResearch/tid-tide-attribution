@@ -221,7 +221,7 @@ class NewVectorEmbedder(torch.nn.Module):
             self.eps = eps
             if self.possible_drop:
                 self.xdrop = torch.nn.Parameter(torch.zeros(dim_in))
-            self.mlp = torch.nn.Sequential(
+            self.emb_mlp = torch.nn.Sequential(
                 torch.nn.Linear(dim_in, num_cha),
                 torch.nn.SiLU(),
                 torch.nn.Linear(num_cha, num_cha),
@@ -236,7 +236,7 @@ class NewVectorEmbedder(torch.nn.Module):
             zeronorm = x.pow(2).sum(-1, keepdim=True) < self.eps
             xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
             x = torch.where(m | zeronorm, xdrop, x)
-        x = self.mlp(x)
+        x = self.emb_mlp(x)
         x = rearrange(x, "b c -> b 1 c")
         return x
 
