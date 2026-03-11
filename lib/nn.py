@@ -210,7 +210,13 @@ class VectorEmbedder(torch.nn.Module):
 class NewVectorEmbedder(torch.nn.Module):
 
     def __init__(
-        self, dim_in, num_cha, unconditional=False, possible_drop=False, eps=1e-8
+        self,
+        dim_in,
+        num_cha,
+        unconditional=False,
+        possible_drop=False,
+        p_drop_mlp=0,
+        eps=1e-8,
     ):
         super().__init__()
         self.unconditional = unconditional
@@ -224,20 +230,22 @@ class NewVectorEmbedder(torch.nn.Module):
             self.emb_mlp = torch.nn.Sequential(
                 torch.nn.Linear(dim_in, num_cha),
                 torch.nn.SiLU(),
+                torch.nn.Dropout(p_drop_mlp),
                 torch.nn.Linear(num_cha, num_cha),
             )
 
     def forward(self, x, p_drop=0):
         assert x.ndim == 2
         if self.unconditional:
-            return repeat(self.zeros, "d -> b 1 d", b=len(x))
-        if self.possible_drop:
-            m = torch.rand(len(x), 1, device=x.device) < p_drop
-            zeronorm = x.pow(2).sum(-1, keepdim=True) < self.eps
-            xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
-            x = torch.where(m | zeronorm, xdrop, x)
-        x = self.emb_mlp(x)
-        x = rearrange(x, "b c -> b 1 c")
+            x = repeat(self.zeros, "d -> b 1 d", b=len(x))
+        else:
+            if self.possible_drop:
+                m = torch.rand(len(x), 1, device=x.device) < p_drop
+                zeronorm = x.pow(2).sum(-1, keepdim=True) < self.eps
+                xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
+                x = torch.where(m | zeronorm, xdrop, x)
+            x = self.emb_mlp(x)
+            x = rearrange(x, "b c -> b 1 c")
         return x
 
 
