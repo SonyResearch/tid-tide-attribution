@@ -207,6 +207,40 @@ class VectorEmbedder(torch.nn.Module):
         return x
 
 
+class NewVectorEmbedder(torch.nn.Module):
+
+    def __init__(
+        self, dim_in, num_cha, unconditional=False, possible_drop=False, eps=1e-8
+    ):
+        super().__init__()
+        self.unconditional = unconditional
+        if unconditional:
+            self.register_buffer("zeros", torch.zeros(num_cha))
+        else:
+            self.possible_drop = possible_drop
+            self.eps = eps
+            if self.possible_drop:
+                self.xdrop = torch.nn.Parameter(torch.zeros(dim_in))
+            self.mlp = torch.nn.Sequential(
+                torch.nn.Linear(dim_in, num_cha),
+                torch.nn.SiLU(),
+                torch.nn.Linear(num_cha, num_cha),
+            )
+
+    def forward(self, x, p_drop=0):
+        assert x.ndim == 2
+        if self.unconditional:
+            return repeat(self.zeros, "d -> b 1 d", b=len(x))
+        if self.possible_drop:
+            m = torch.rand(len(x), 1, device=x.device) < p_drop
+            zeronorm = x.pow(2).sum(-1, keepdim=True) < self.eps
+            xdrop = repeat(self.xdrop, "d -> b d", b=len(x))
+            x = torch.where(m | zeronorm, xdrop, x)
+        x = self.mlp(x)
+        x = rearrange(x, "b c -> b 1 c")
+        return x
+
+
 ###############################################################################
 
 
@@ -354,6 +388,7 @@ class ConvBlock2d(torch.nn.Module):
         hid_cha_factor=2,
         normtype="instance",
         bias=True,
+        zero_init=True,
     ):
         super().__init__()
         assert kern % 2 == 1
@@ -384,9 +419,10 @@ class ConvBlock2d(torch.nn.Module):
         self.conv2 = torch.nn.Conv2d(
             mid_cha, out_cha, kern, padding=kern // 2, bias=bias
         )
-        torch.nn.init.constant_(self.conv2.weight, 0)
-        if self.conv2.bias is not None:
-            torch.nn.init.constant_(self.conv2.bias, 0)
+        if zero_init:
+            torch.nn.init.constant_(self.conv2.weight, 0)
+            if self.conv2.bias is not None:
+                torch.nn.init.constant_(self.conv2.bias, 0)
         if out_cha != in_cha or resample != 1:
             if down:
                 self.skip = torch.nn.Conv2d(
