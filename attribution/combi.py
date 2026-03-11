@@ -26,7 +26,8 @@ class Attributor(object):
         self.conf = conf
         self.fabric = fabric
         self.model = model
-        self.path = method_path.replace("_combi", "_???")
+        fn_base, _ = os.path.splitext(os.path.basename(__file__))
+        self.path = method_path.replace("_" + fn_base, "_???")
         self.device = device
         self.eps = eps
 
