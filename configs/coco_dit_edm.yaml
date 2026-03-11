@@ -43,6 +43,7 @@ augmentation:
 model:
   name: "dit_edm"
   arch:
+    unconditional: False
     frontend:
       channels: [16,16]
       resample: [1,2]

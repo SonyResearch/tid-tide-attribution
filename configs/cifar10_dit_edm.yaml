@@ -43,6 +43,7 @@ augmentation:
 model:
   name: "dit_edm"
   arch:
+    unconditional: True
     frontend:
       channels: [4,4]
       resample: [1,1]
@@ -65,7 +66,7 @@ model:
     num_steps: 32
     sigma_min: 0.002
     sigma_max: 80
-    cfg: 1.6
+    cfg: 1
     rho: 7
     S_churn: 0
     S_min: 0
