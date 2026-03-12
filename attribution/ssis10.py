@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 from copy import deepcopy
 
 from lib import augment
+from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -20,29 +21,33 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=64,  # 64 for small GPUs, 128 for large GPUs (ref: CIFAR10)
+        batch_size=100,
         num_noises=100,
         lamb=0.05,
         max_steps=None,
-        unlearn_thres=1,
         lr_factor=10,
         frozen_params=[
             "encoder.",
             "decoder.",
-            "unpatchify.",
-            "last.",
-            "embedder.",
-            ".adapter.",
+            "s_embedder.",
+            # "y_embedder.",
+            ".xdrop",
+            "a_embedder.",
+            "x_embedder.",
+            "pos_enc.",
             # ".attention.qkv",
             # ".attention.proj",
             # ".mlp.",
-            # ".bias",
+            ".adapter.",
+            "unpatchify.",
+            "last.",
+            ".bias",
         ],
         use_cfg=False,
         use_aug=False,
         force_same_noise_train=False,
         force_same_noise_infer=True,
-        t_sched=0.7,
+        t_sched="auto_min",
         use_loss_ratio=True,
         eps=1e-3,
     ):
@@ -56,7 +61,6 @@ class Attributor(object):
         self.num_noises = num_noises
         self.lamb = lamb
         self.max_steps = max_steps
-        self.unlearn_thres = unlearn_thres
         self.conf.training.optim.lr /= lr_factor
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
@@ -66,8 +70,6 @@ class Attributor(object):
         self.t_sched = t_sched
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
-
-        assert not (self.unlearn_thres is None and self.max_steps is None)
 
         if self.use_cfg:
             self.cfg = self.model.sampler.cfg
@@ -117,6 +119,45 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
+        # Estimate distances
+        if self.t_sched.startswith("auto_"):
+            mode = self.t_sched.split("_")[-1]
+            distances = []
+            prev_x = []
+            for batch in self.progbar(dl_unlearn, desc="Distances"):
+                _, x, _ = batch[:3]
+                if len(prev_x) > 0:
+                    a = rearrange(x, "b c h w -> b (c h w)")
+                    b = rearrange(torch.cat(prev_x, dim=0), "b c h w -> b (c h w)")
+                    dist = tops.pairwise_distance_matrix(a, b, mode="neuc")
+                    distances.append(dist.view(-1).cpu())
+                prev_x.append(x)
+                if len(prev_x) > 3:
+                    prev_x = prev_x[1:]
+            distances = torch.cat(distances, dim=0)
+            self.t_sched = 1
+            _, sigma, _ = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
+            if mode == "mean":
+                threshold = distances.mean() / 2
+            elif mode == "min":
+                threshold = torch.quantile(distances, 0.05) / 2
+            else:
+                raise NotImplementedError
+            print(distances.min(), distances.mean(), distances.max())
+            print(torch.quantile(distances, torch.FloatTensor([0.01, 0.05, 0.25])))
+            print(sigma)
+            pc = (sigma > threshold).float().mean()
+            print(pc)
+            self.t_sched = pc
+            sys.exit()
+
+        # Estimate Lnull
+        print("Null loss")
+        model = deepcopy(self.model.module).to(self.device)
+        loss_null = self.estimate_null_loss(model, dl_unlearn)
+        if DEBUG_MODE:
+            print(f"   L_null = {loss_null:.3f}")
+
         # Inference (original model)
         print("Original losses")
         model = deepcopy(self.model.module).to(self.device)
@@ -132,7 +173,7 @@ class Attributor(object):
             ygen = repeat(samp_gen_attrib_y[i], "d -> b d", b=self.batch_size)
             # Unlearn
             model = deepcopy(self.model.module).to(self.device)
-            model = self.compute_unlearning(model, dl_unlearn, xgen, ygen)
+            model = self.compute_unlearning(model, dl_unlearn, xgen, ygen, loss_null)
             # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo
@@ -151,16 +192,13 @@ class Attributor(object):
 
             # Loss comparison
             if self.use_loss_ratio:
-                mu = loss_t.mean(1, keepdim=True).clamp(min=1e-6)
-                scores = (loss_u - loss_t) / (loss_t + self.eps * mu)
+                scores = (loss_u - loss_t) / (loss_t + self.eps)
+                # scores = (loss_u - loss_t) / (loss_null - loss_t).clamp(min=self.eps)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
                 scores = scores.mean(-1)  # Ng,Nt
-
-            # Save (for further inspection)
-            fn = os.path.join(self.method_path, "attrib-allidx_scores.pt")
-            torch.save([all_idx.cpu(), scores.cpu()], fn)
+            scores *= 100
 
             # Sort and get correct indices
             ids = torch.argsort(scores, dim=-1, descending=True)
@@ -169,9 +207,29 @@ class Attributor(object):
             for i in range(len(ids)):
                 ret_idx.append(all_idx[ids[i]])
             ret_idx = torch.stack(ret_idx, dim=0)
-        return ret_idx
+        return ret_idx, all_idx, scores
 
     ###########################################################################
+
+    @torch.inference_mode()
+    def estimate_null_loss(self, model, dl, num_estimates=1000):
+        model.eval()
+        losses = []
+        num = 0
+        for batch in dl:
+            _, x, y = batch[:3]
+            n, s, w = self.get_noise_info(x.size(), training=True)
+            for p in model.parameters():
+                idx = torch.randperm(p.numel())
+                p.copy_(p.view(-1)[idx].view(p.size()))
+            xhat = self.get_model_pred(model, x, n, s, y)
+            l = self.get_model_loss(x, xhat, w=w, reduction="pixels")
+            losses.append(l)
+            num += len(l)
+            if num >= num_estimates:
+                break
+        losses = torch.cat(losses, dim=0)
+        return losses.mean().item()
 
     @torch.inference_mode()
     def compute_inference_losses(self, model, dl, noiseinfo=None):
@@ -213,7 +271,7 @@ class Attributor(object):
         losses = torch.cat(losses, dim=0)
         return idxs, losses, noiseinfo
 
-    def compute_unlearning(self, model, dl, xgen, ygen):
+    def compute_unlearning(self, model, dl, xgen, ygen, loss_null):
         # Prepare
         model.train()
         optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
@@ -242,21 +300,22 @@ class Attributor(object):
                     nf, sf, wf = self.get_noise_info(xf.size(), training=True)
                 xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
+                # Losses
                 lr = self.get_model_loss(xr, xrhat, w=wr)
                 lf = self.get_model_loss(xf, xfhat, w=wf)
-                # Step
                 loss = lr - self.lamb * lf
+                # Done?
+                if DEBUG_MODE:
+                    print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
+                if (lf > loss_null) or (
+                    self.max_steps is not None and step >= self.max_steps
+                ):
+                    return model
+                # Step
                 optim.zero_grad(set_to_none=True)
                 self.fabric.backward(loss)
                 optim.step()
                 step += 1
-                if DEBUG_MODE:
-                    print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
-                # Done?
-                if (self.unlearn_thres is not None and lf > self.unlearn_thres) or (
-                    self.max_steps is not None and step >= self.max_steps
-                ):
-                    return model
             epoch += 1
 
     ###########################################################################
@@ -264,7 +323,7 @@ class Attributor(object):
     def get_noise_info(self, size, training=False):
         if training or self.t_sched is None:
             s = torch.randn([size[0], 1, 1, 1], device=self.device)
-            sigma = (2.0 * s - 1.0).exp()
+            sigma = (self.model.sigma_P_std * s + self.model.sigma_P_mean).exp()
         else:
             num = int(size[0] / self.t_sched)
             s = torch.arange(num, device=self.fabric.device)

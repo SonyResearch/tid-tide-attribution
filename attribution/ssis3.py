@@ -4,6 +4,7 @@ from einops import rearrange, repeat
 from copy import deepcopy
 
 from lib import augment
+from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
@@ -22,20 +23,25 @@ class Attributor(object):
         seed=45,
         batch_size=100,
         num_noises=100,
-        lamb=0.1,
-        max_steps=None,
         lr_factor=10,
+        lamb=0.05,
+        loss_null="auto",
+        max_steps=None,
         frozen_params=[
             "encoder.",
             "decoder.",
-            "embedder.",
+            "s_embedder.",
+            # "y_embedder.",
+            ".xdrop",
+            "a_embedder.",
+            "x_embedder.",
             "pos_enc.",
-            "unpatchify.",
-            "last.",
-            # ".adapter.",
             # ".attention.qkv",
             # ".attention.proj",
             # ".mlp.",
+            ".adapter.",
+            "unpatchify.",
+            "last.",
             ".bias",
         ],
         use_cfg=False,
@@ -54,9 +60,10 @@ class Attributor(object):
 
         self.batch_size = batch_size
         self.num_noises = num_noises
-        self.lamb = lamb
-        self.max_steps = max_steps
         self.conf.training.optim.lr /= lr_factor
+        self.lamb = lamb
+        self.loss_null = loss_null
+        self.max_steps = max_steps
         self.frozen_params = frozen_params
         self.use_cfg = use_cfg
         self.use_aug = use_aug
@@ -95,6 +102,8 @@ class Attributor(object):
         if DEBUG_MODE:
             print("\n!!!!! DEBUG MODE !!!!!\n")
 
+        # --- Preparation ---
+
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
             dl_train.dataset,
@@ -114,18 +123,27 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
-        # Estimate Lnull
-        print("Null loss")
-        model = deepcopy(self.model.module).to(self.device)
-        loss_null = self.estimate_null_loss(model, dl_unlearn)
+        # Estimate t_sched?
+        if self.t_sched == "auto":
+            self.t_sched = self.estimate_t_sched(dl_unlearn)
+
+        # Estimate Lnull?
+        if self.loss_null == "auto":
+            print("Null loss")
+            model = deepcopy(self.model.module).to(self.device)
+            loss_null = self.estimate_null_loss(model, dl_unlearn)
+        else:
+            loss_null = self.loss_null
         if DEBUG_MODE:
-            print(f"   L_null = {loss_null:.3f}")
+            print(f"[L_null = {loss_null:.3f}]")
 
         # Inference (original model)
         print("Original losses")
         model = deepcopy(self.model.module).to(self.device)
         all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
         loss_t = loss_t.unsqueeze(0)  # 1,Nt,Nn
+
+        # --- Unlearning ---
 
         # Loop samples
         loss_u = []
@@ -150,18 +168,16 @@ class Attributor(object):
             print(loss_t[0])
             print(loss_u[0])
 
-        # Finalize
-        with torch.inference_mode():
+        # --- Loss ratio ---
 
+        with torch.inference_mode():
             # Loss comparison
             if self.use_loss_ratio:
-                # scores = (loss_u - loss_t) / (loss_t + self.eps)
-                scores = (loss_u - loss_t) / (loss_null - loss_t).clamp(min=self.eps)
+                scores = (loss_u - loss_t) / (loss_t + self.eps)
             else:
                 scores = loss_u - loss_t
             if self.force_same_noise_infer:
                 scores = scores.mean(-1)  # Ng,Nt
-            scores *= 100
 
             # Sort and get correct indices
             ids = torch.argsort(scores, dim=-1, descending=True)
@@ -170,9 +186,32 @@ class Attributor(object):
             for i in range(len(ids)):
                 ret_idx.append(all_idx[ids[i]])
             ret_idx = torch.stack(ret_idx, dim=0)
+
         return ret_idx, all_idx, scores
 
     ###########################################################################
+
+    @torch.inference_mode()
+    def estimate_t_sched(self, dl, num_consec=4, qtl=0.05):
+        distances = []
+        prev_x = []
+        for batch in self.progbar(dl, desc="Distances"):
+            _, x, _ = batch[:3]
+            if len(prev_x) > 0:
+                a = rearrange(x, "b c h w -> b (c h w)")
+                b = rearrange(torch.cat(prev_x, dim=0), "b c h w -> b (c h w)")
+                dist = tops.pairwise_distance_matrix(a, b, mode="neuc")
+                distances.append(dist.view(-1).cpu())
+            prev_x.append(x)
+            if len(prev_x) > num_consec:
+                prev_x = prev_x[1:]
+        distances = torch.cat(distances, dim=0)
+        self.t_sched, t_sched_bkp = 1, self.t_sched
+        _, sigma, _ = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
+        self.t_sched = t_sched_bkp
+        threshold = torch.quantile(distances, qtl) / 2
+        pc = (sigma > threshold).float().mean()
+        return pc
 
     @torch.inference_mode()
     def estimate_null_loss(self, model, dl, num_estimates=1000):
@@ -193,6 +232,8 @@ class Attributor(object):
                 break
         losses = torch.cat(losses, dim=0)
         return losses.mean().item()
+
+    ###########################################################################
 
     @torch.inference_mode()
     def compute_inference_losses(self, model, dl, noiseinfo=None):
