@@ -3,12 +3,12 @@ import torch
 from einops import rearrange
 from torchmetrics.image import StructuralSimilarityIndexMeasure as SSIM
 
-from lib import lib_dinov2, lib_clip, lib_lpips
+from lib import lib_dinov2, lib_clip, lib_lpips, lib_sscd
 
 
 class ImageMetrics:
 
-    def __init__(self, which=[], batch_size=256, device="cpu"):
+    def __init__(self, which=[], batch_size=256, device="cpu", cache_dir=None):
         if type(which) != list:
             which = [which]
         for w in which:
@@ -26,6 +26,7 @@ class ImageMetrics:
                 "comp",
                 "bin",
                 "ssim",
+                "sscd",
             )
         self.which = which
         self.batch_size = batch_size
@@ -35,12 +36,17 @@ class ImageMetrics:
             self.lpips_loss.eval()
         if "clip" in which or "comp" in which:
             self.clip_model, self.clip_preproc = lib_clip.get_model(
-                model_device=self.device
+                model_device=self.device, cache_dir=cache_dir
             )
             self.clip_model.eval()
         if "dino" in which or "comp" in which:
             self.dino_model = lib_dinov2.get_model(device=self.device)
             self.dino_model.eval()
+        if "sscd" in which or "comp" in which:
+            self.sscd_model = lib_sscd.get_model(
+                device=self.device, cache_dir=cache_dir
+            )
+            self.sscd_model.eval()
         self.ssim = SSIM(
             data_range=1.0,
             kernel_size=7,
@@ -116,6 +122,13 @@ class ImageMetrics:
         elif name == "dino":
             fx = lib_dinov2.get_features(self.dino_model, x)
             fy = lib_dinov2.get_features(self.dino_model, y)
+            fx = torch.nn.functional.normalize(fx, dim=-1)
+            fy = torch.nn.functional.normalize(fy, dim=-1)
+            metric = (fx * fy).sum(-1)
+
+        elif name == "sscd":
+            fx = lib_sscd.get_features(self.sscd_model, x)
+            fy = lib_sscd.get_features(self.sscd_model, y)
             fx = torch.nn.functional.normalize(fx, dim=-1)
             fy = torch.nn.functional.normalize(fy, dim=-1)
             metric = (fx * fy).sum(-1)

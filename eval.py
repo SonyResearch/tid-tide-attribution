@@ -33,6 +33,7 @@ METRIC_NAME = {
     "lpipss": "LPIPS",
     "dino": "DINOv2",
     "clip": "CLIP",
+    "sscd": "SSCD",
     "correl": "Correlation",
     "comp": "COMP",
 }
@@ -46,6 +47,9 @@ NUM_REF_ROLLS = 2
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument(
+    "--cachepath", type=str, default="pointer_to/cache/", required=False
+)
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument("--metrics", type=str, default="ssim,clip,dino", required=False)
@@ -186,7 +190,9 @@ fabric = lightning.Fabric(
 )
 fabric.launch()
 fabric.barrier()
-img_metrics = image_metrics.ImageMetrics(which=args.metrics, device=fabric.device)
+img_metrics = image_metrics.ImageMetrics(
+    which=args.metrics, device=fabric.device, cache_dir=args.cachepath
+)
 
 print("Compute metrics...")
 with torch.inference_mode():
