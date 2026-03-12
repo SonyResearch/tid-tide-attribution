@@ -188,7 +188,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    def estimate_t_sched(self, dl, num_consec=4, qtl=0.05):
+    def estimate_t_sched(self, dl, num_consec=3, qtl=0.05):
         distances = []
         prev_x = []
         for batch in self.progbar(dl, desc="Distances"):
@@ -202,10 +202,11 @@ class Attributor(object):
             if len(prev_x) > num_consec:
                 prev_x = prev_x[1:]
         distances = torch.cat(distances, dim=0)
-        self.t_sched, t_sched_bkp = 1, self.t_sched
+        self.t_sched, tmp = 1, self.t_sched
         _, sigma, _ = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
-        self.t_sched = t_sched_bkp
-        threshold = torch.quantile(distances, qtl) / 2
+        self.t_sched = tmp
+        distances, _ = torch.sort(distances, descending=False)
+        threshold = distances[int(qtl * len(distances))] / 2
         pc = (sigma > threshold).float().mean()
         return pc
 
