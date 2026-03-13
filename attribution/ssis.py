@@ -7,7 +7,7 @@ from lib import augment
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
-DEBUG_MODE = True
+DEBUG_MODE = False
 DEBUG_PARAM_NAMES = False
 
 
@@ -25,6 +25,7 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
+        batch_size=100,
         num_noises=50,
         lr_factor=10,
         lamb=0.05,
@@ -51,6 +52,7 @@ class Attributor(object):
         force_same_noise_train=False,
         force_same_noise_infer=True,
         t_sched=0.7,
+        force_t_sched_train=False,
         use_loss_ratio=True,
         eps=1e-3,
     ):
@@ -60,6 +62,7 @@ class Attributor(object):
         self.method_path = method_path
         self.device = device
 
+        self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
         self.conf.training.optim.lr /= lr_factor
         self.lamb = lamb
@@ -70,11 +73,14 @@ class Attributor(object):
         self.force_same_noise_train = force_same_noise_train
         self.force_same_noise_infer = force_same_noise_infer
         self.t_sched = t_sched
+        self.force_t_sched_train = force_t_sched_train
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
+        if self.force_t_sched_train:
+            assert self.batch_size == self.num_noises
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
             it, desc=desc, leave=True, doit=self.fabric.is_global_zero
         )
@@ -101,14 +107,14 @@ class Attributor(object):
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
             dl_train.dataset,
-            batch_size=1600 // self.num_noises,
+            batch_size=max(1, (16 * self.batch_size) // self.num_noises),
             shuffle=False,
             num_workers=8,
             drop_last=False,
         )
         dl_unlearn = torch.utils.data.DataLoader(
             dl_train.dataset,
-            batch_size=self.num_noises,
+            batch_size=self.batch_size,
             shuffle=True,
             num_workers=8,
             drop_last=True,
@@ -117,7 +123,7 @@ class Attributor(object):
             dl_inference, dl_unlearn
         )
 
-        # Auto setup?
+        # Auto-setup?
         if self.t_sched == "auto":
             self.t_sched = self.estimate_t_sched(dl_unlearn)
         if self.loss_null == "auto":
@@ -132,6 +138,7 @@ class Attributor(object):
 
         # Loop samples
         loss_u = []
+        # loss_c = []
         for i in range(len(xgen)):
             print(f"Sample {i+1}/{len(xgen)}...")
             # Unlearn
@@ -142,16 +149,24 @@ class Attributor(object):
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
+            # _, losses, _ = self.compute_inference_losses(
+            #     model, dl_inference, noiseinfo=noiseinfo, force_y=ygen[i]
+            # )
+            # loss_c.append(losses)
             if DEBUG_MODE and i + 1 >= 3:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
+        # loss_c = torch.stack(loss_c, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
-            print("Loss sizes =", loss_u.size(), loss_t.size())
+            print("Loss sizes =", loss_t.size(), loss_u.size())
             print(loss_t[0])
             print(loss_u[0])
 
         # Scores
         scores = self.compute_scores(loss_t, loss_u)
+        if DEBUG_MODE:
+            print("Scores")
+            print(scores[0])
 
         # Get top-k
         ret_idx = get_topk(top_k_attrib, all_idx, scores)
@@ -161,7 +176,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    def compute_inference_losses(self, model, dl, noiseinfo=None):
+    def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo == None:
             for batch in dl:
@@ -181,6 +196,8 @@ class Attributor(object):
             bsz = len(x)
             x = repeat(x, "b c h w -> (n b) c h w", n=len(noise))
             y = repeat(y, "b d -> (n b) d", n=len(noise))
+            if force_y is not None:
+                y = repeat(force_y, "d -> b d", b=len(y))
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
@@ -268,7 +285,7 @@ class Attributor(object):
     ###########################################################################
 
     def get_noise_info(self, size, training=False):
-        if training or self.t_sched is None:
+        if not self.force_t_sched_train and (training or self.t_sched is None):
             s = torch.randn([size[0], 1, 1, 1], device=self.device)
             sigma = (self.model.sigma_P_std * s + self.model.sigma_P_mean).exp()
         else:
