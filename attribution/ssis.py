@@ -138,7 +138,6 @@ class Attributor(object):
 
         # Loop samples
         loss_u = []
-        # loss_c = []
         for i in range(len(xgen)):
             print(f"Sample {i+1}/{len(xgen)}...")
             # Unlearn
@@ -149,14 +148,9 @@ class Attributor(object):
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
-            # _, losses, _ = self.compute_inference_losses(
-            #     model, dl_inference, noiseinfo=noiseinfo, force_y=ygen[i]
-            # )
-            # loss_c.append(losses)
             if DEBUG_MODE and i + 1 >= 3:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
-        # loss_c = torch.stack(loss_c, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
             print("Loss sizes =", loss_t.size(), loss_u.size())
             print(loss_t[0])
@@ -185,7 +179,7 @@ class Attributor(object):
             noiseinfo = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
         # Prepare
         model.eval()
-        noise, sigma, weight = noiseinfo
+        noise, sigma = noiseinfo
         # Loop
         idxs = []
         losses = []
@@ -201,13 +195,12 @@ class Attributor(object):
             if self.force_same_noise_infer:
                 n = repeat(noise, "n c h w -> (n b) c h w", b=bsz)
                 s = repeat(sigma, "n -> (n b)", b=bsz)
-                w = repeat(weight, "n 1 1 1 -> (n b) 1 1 1", b=bsz)
             else:
-                n, s, w = self.get_noise_info(x.size())
+                n, s = self.get_noise_info(x.size())
             # Predict
             xhat = self.get_model_pred(model, x, n, s, y)
             # Loss
-            loss = self.get_model_loss(x, xhat, w=w, reduction="pixels")
+            loss = self.get_model_loss(x, xhat, s, reduction="pixels")
             loss = rearrange(loss, "(n b) -> b n", b=bsz)
             if not self.force_same_noise_infer:
                 loss = loss.mean(-1)
@@ -240,22 +233,19 @@ class Attributor(object):
                 yf = repeat(ygen_i, "d -> b d", b=len(xr))
                 af = None
                 if self.use_aug:
-                    with torch.inference_mode():
-                        xr, ar = self.augment(xr)
-                        xf, af = self.augment(xf)
-                    xr, ar = xr.clone(), ar.clone()
-                    xf, af = xf.clone(), af.clone()
+                    xr, ar = self.get_augmentations(xr)
+                    xf, af = self.get_augmentations(xf)
                 # Predict
-                nr, sr, wr = self.get_noise_info(xr.size(), training=True)
+                nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.force_same_noise_train:
-                    nf, sf, wf = nr, sr, wr
+                    nf, sf = nr, sr
                 else:
-                    nf, sf, wf = self.get_noise_info(xf.size(), training=True)
+                    nf, sf = self.get_noise_info(xf.size(), training=True)
                 xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
-                lr = self.get_model_loss(xr, xrhat, w=wr)
-                lf = self.get_model_loss(xf, xfhat, w=wf)
+                lr = self.get_model_loss(xr, xrhat, sr)
+                lf = self.get_model_loss(xf, xfhat, sf)
                 loss = lr - self.lamb * lf
                 if DEBUG_MODE:
                     print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
@@ -284,6 +274,12 @@ class Attributor(object):
 
     ###########################################################################
 
+    @torch.inference_mode()
+    def get_augmentations(self, x):
+        x, a = self.augment(x)
+        return x, a
+
+    @torch.inference_mode()
     def get_noise_info(self, size, training=False):
         if not self.force_t_sched_train and (training or self.t_sched is None):
             s = torch.randn([size[0], 1, 1, 1], device=self.device)
@@ -301,17 +297,14 @@ class Attributor(object):
             ) ** rho
             sigma = sigma[: size[0]]
         noise = sigma * torch.randn(size, device=self.device)
-        weight = (sigma**2 + self.model.sigma_data**2) / (
-            sigma * self.model.sigma_data
-        ) ** 2
-        return noise, sigma.view(-1), weight
+        return noise, sigma.view(-1)
 
     def get_model_pred(self, model, x, n, s, y, a=None):
         return model(x + n, s, y=y, a=a)
 
-    def get_model_loss(self, x, xhat, w=None, reduction="mean"):
-        if w == None:
-            w = 1
+    def get_model_loss(self, x, xhat, s, reduction="mean"):
+        s = s.view(-1, 1, 1, 1)
+        w = (s**2 + self.model.sigma_data**2) / (s * self.model.sigma_data) ** 2
         loss = w * (xhat - x).pow(2)
         if reduction is None or reduction == "none":
             pass
