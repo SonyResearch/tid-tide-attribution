@@ -30,8 +30,8 @@ class Attributor(object):
         batch_size=100,
         num_noises=50,
         lr_factor=10,
-        lamb=0.05,
-        loss_null=1,  # "auto",
+        lamb=0.02,
+        loss_null="auto",
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -53,7 +53,7 @@ class Attributor(object):
         use_aug=False,
         force_same_noise_train=False,
         force_same_noise_infer=True,
-        t_sched=0.7,
+        t_sched=0.66,
         force_t_sched_train=False,
         use_loss_ratio=True,
         eps=1e-3,
@@ -130,7 +130,9 @@ class Attributor(object):
         if self.t_sched == "auto":
             self.t_sched = self.estimate_t_sched(dl_unlearn)
         if self.loss_null == "auto":
-            self.loss_null = self.estimate_null_loss(dl_unlearn)
+            self.loss_null = self.estimate_null_loss(dl_unlearn).clone()
+        else:
+            self.loss_null *= torch.ones(self.batch_size, device=self.device)
 
         # Inference (original model)
         print("Original losses...")
@@ -215,7 +217,7 @@ class Attributor(object):
         losses = torch.cat(losses, dim=0)
         return idxs, losses, noiseinfo
 
-    def compute_unlearning(self, model, dl, xgen_i, ygen_i):
+    def compute_unlearning(self, model, dl, xgen_i, ygen_i, tol=0.02):
         # Prepare
         model.train()
         optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
@@ -246,13 +248,13 @@ class Attributor(object):
                 xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
-                lr = self.get_model_loss(xr, xrhat, sr, reduction="mean")
-                lf = self.get_model_loss(xf, xfhat, sf, reduction="mean")
-                loss = lr - self.lamb * lf
+                lr = self.get_model_loss(xr, xrhat, sr)
+                lf = self.get_model_loss(xf, xfhat, sf)
+                lf = torch.minimum(lf, self.loss_null)
+                loss = lr.mean() - self.lamb * lf.mean()
                 # Done?
-                if DEBUG_MODE:
-                    print(f"    L = {lr:.3f} vs {lf:.3f}")
-                if (lf >= self.loss_null) or (
+                print(f"    L = {lr.mean():.3f} vs {lf.mean():.3f} ", end="")
+                if (lf >= (1 - tol) * self.loss_null).all() or (
                     self.max_steps is not None and step >= self.max_steps
                 ):
                     return model
@@ -374,7 +376,7 @@ class Attributor(object):
                 break
         losses = torch.stack(losses, dim=-1)
         # Get the average
-        loss_null = losses.mean()
+        loss_null = losses.mean(-1)
         if DEBUG_MODE:
             print(f"Estimated L_null = {loss_null}")
         else:

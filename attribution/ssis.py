@@ -1,5 +1,7 @@
 import sys, os
 import torch
+from omegaconf import OmegaConf
+import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
 
@@ -28,8 +30,8 @@ class Attributor(object):
         batch_size=100,
         num_noises=50,
         lr_factor=10,
-        lamb=0.05,
-        loss_null=1,
+        lamb=0.02,
+        loss_null="auto",
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -51,7 +53,7 @@ class Attributor(object):
         use_aug=False,
         force_same_noise_train=False,
         force_same_noise_infer=True,
-        t_sched=0.7,
+        t_sched=0.66,
         force_t_sched_train=False,
         use_loss_ratio=True,
         eps=1e-3,
@@ -77,6 +79,7 @@ class Attributor(object):
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
+        assert self.device == self.fabric.device
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         if self.force_t_sched_train:
@@ -127,8 +130,9 @@ class Attributor(object):
         if self.t_sched == "auto":
             self.t_sched = self.estimate_t_sched(dl_unlearn)
         if self.loss_null == "auto":
-            model = deepcopy(self.model.module).to(self.device)
-            self.loss_null = self.estimate_null_loss(model, dl_unlearn)
+            self.loss_null = self.estimate_null_loss(dl_unlearn).clone()
+        else:
+            self.loss_null *= torch.ones(self.batch_size, device=self.device)
 
         # Inference (original model)
         print("Original losses...")
@@ -200,7 +204,7 @@ class Attributor(object):
             # Predict
             xhat = self.get_model_pred(model, x, n, s, y)
             # Loss
-            loss = self.get_model_loss(x, xhat, s, reduction="pixels")
+            loss = self.get_model_loss(x, xhat, s)
             loss = rearrange(loss, "(n b) -> b n", b=bsz)
             if not self.force_same_noise_infer:
                 loss = loss.mean(-1)
@@ -213,7 +217,7 @@ class Attributor(object):
         losses = torch.cat(losses, dim=0)
         return idxs, losses, noiseinfo
 
-    def compute_unlearning(self, model, dl, xgen_i, ygen_i):
+    def compute_unlearning(self, model, dl, xgen_i, ygen_i, tol=0.02):
         # Prepare
         model.train()
         optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
@@ -246,11 +250,11 @@ class Attributor(object):
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
                 lf = self.get_model_loss(xf, xfhat, sf)
-                loss = lr - self.lamb * lf
-                if DEBUG_MODE:
-                    print(f"    L = {lr.item():.3f} vs {lf.item():.3f}")
+                lf = torch.minimum(lf, self.loss_null)
+                loss = lr.mean() - self.lamb * lf.mean()
                 # Done?
-                if (self.loss_null is not None and lf > self.loss_null) or (
+                print(f"    L = {lr.mean():.3f} vs {lf.mean():.3f} ", end="")
+                if (lf >= (1 - tol) * self.loss_null).all() or (
                     self.max_steps is not None and step >= self.max_steps
                 ):
                     return model
@@ -282,12 +286,12 @@ class Attributor(object):
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):
         if not self.force_t_sched_train and (training or self.t_sched is None):
-            s = torch.randn([size[0], 1, 1, 1], device=self.device)
+            s = torch.randn(size[0], device=self.device)
             sigma = (self.model.sigma_P_std * s + self.model.sigma_P_mean).exp()
+            sigma = sigma.sort(descending=True).values
         else:
             num = int(size[0] / self.t_sched)
-            s = torch.arange(num, device=self.fabric.device)
-            s = rearrange(s, "n -> n 1 1 1")
+            s = torch.arange(num, device=self.device)
             sigma_min = self.conf.model.sampler.sigma_min
             sigma_max = self.conf.model.sampler.sigma_max
             rho = self.conf.model.sampler.rho
@@ -296,13 +300,13 @@ class Attributor(object):
                 + s / (num - 1) * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
             ) ** rho
             sigma = sigma[: size[0]]
-        noise = sigma * torch.randn(size, device=self.device)
-        return noise, sigma.view(-1)
+        noise = rearrange(sigma, "n -> n 1 1 1") * torch.randn(size, device=self.device)
+        return noise, sigma
 
     def get_model_pred(self, model, x, n, s, y, a=None):
         return model(x + n, s, y=y, a=a)
 
-    def get_model_loss(self, x, xhat, s, reduction="mean"):
+    def get_model_loss(self, x, xhat, s, reduction="pixels"):
         s = s.view(-1, 1, 1, 1)
         w = (s**2 + self.model.sigma_data**2) / (s * self.model.sigma_data) ** 2
         loss = w * (xhat - x).pow(2)
@@ -351,25 +355,32 @@ class Attributor(object):
         return pc
 
     @torch.inference_mode()
-    def estimate_null_loss(self, model, dl, num_estimates=1000):
+    def estimate_null_loss(self, dl, num_estimates=200):
+        # Create initial (null) model
+        path = "--".join(self.method_path.split("--")[:-1] + ["pre"])
+        conf = OmegaConf.load(os.path.join(path, "configuration.yaml"))
+        model_module = importlib.import_module("models." + conf.model.name)
+        with self.fabric.init_module():
+            model = model_module.Model(conf.model, dl.dataset.meta)
+        model = self.fabric.setup(model)
         model.eval()
+        # Iterate some batches
         losses = []
-        num = 0
-        for batch in self.progbar(dl, desc="Null loss"):
+        for i, batch in enumerate(self.progbar(dl, desc="Null loss")):
             _, x, y = batch[:3]
-            n, s, w = self.get_noise_info(x.size(), training=True)
-            for p in model.parameters():
-                idx = torch.randperm(p.numel())
-                p.copy_(p.view(-1)[idx].view(p.size()))
+            n, s = self.get_noise_info(x.size(), training=True)
             xhat = self.get_model_pred(model, x, n, s, y)
-            l = self.get_model_loss(x, xhat, w=w, reduction="pixels")
+            l = self.get_model_loss(x, xhat, s)
             losses.append(l)
-            num += len(l)
-            if num >= num_estimates:
+            if i + 1 >= num_estimates:
                 break
-        losses = torch.cat(losses, dim=0)
-        loss_null = losses.mean().item()
-        print(f"Estimated L_null={loss_null:.3f}")
+        losses = torch.stack(losses, dim=-1)
+        # Get the average
+        loss_null = losses.mean(-1)
+        if DEBUG_MODE:
+            print(f"Estimated L_null = {loss_null}")
+        else:
+            print(f"Estimated L_null = {loss_null.mean()}")
         return loss_null
 
 
