@@ -30,7 +30,7 @@ class Attributor(object):
         batch_size=100,
         num_noises=50,
         lr_factor=10,
-        lamb=20,
+        lamb=30,
         loss_null="auto",
         max_steps=None,
         frozen_params=[
