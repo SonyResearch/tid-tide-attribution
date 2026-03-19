@@ -4,6 +4,7 @@ import torch, lightning
 import matplotlib.pyplot as plt
 from sklearn import metrics as ir_metrics
 from scipy import stats
+import math
 
 from lib import flexdataset, image_metrics
 from utils import image_utils
@@ -39,7 +40,7 @@ METRIC_NAME = {
 }
 METRICS_THAT_ARE_DISTANCES = ("mae", "medae", "euc", "lpips")
 NUM_MAX_VIZ_IMG = 40
-NUM_REF_ROLLS = 2
+NUM_REF_ROLLS = 10
 # HITRATE_QUANTILE = 0.1
 
 ###############################################################################
@@ -165,6 +166,7 @@ for method in args.methods:
 
 # Ref seed distances
 if args.calc_ref:
+    print("Obtain reference images...")
     xgen["ref"] = {}
     for grp in ["targets", "control"]:
         aux = xgen["random"][grp]["pre"]
@@ -352,27 +354,34 @@ for what in args.metrics:
     hr[what] = {}
     median[what] = {}
     for method in args.methods:
+        if method == "ref":
+            continue
         auc[what][method] = {}
         hr[what][method] = {}
         median[what][method] = {}
         for grp in ["targets", "control"]:
+            # -----------------------------------------------------------------
             ref = metrics[what]["random"][grp].cpu()
             tmp = metrics[what][method][grp].cpu()
+            if what in METRICS_THAT_ARE_DISTANCES:
+                ref, tmp = -ref, -tmp
             # AUC
             ytrue = torch.cat([torch.zeros_like(tmp), torch.ones_like(ref)], dim=0)
             ypred = torch.cat([tmp, ref], dim=0)
-            if what in METRICS_THAT_ARE_DISTANCES:
-                ypred = -ypred
             val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
             auc[what][method][grp] = val
-            # hr
-            # val = (tmp <= ref.quantile(HITRATE_QUANTILE)).float().mean().item()
-            val = (tmp < ref).float().mean().item()
-            hr[what][method][grp] = val
             # median
             # val = (tmp.median() - ref.median()).item()
             val = tmp.median().item()
             median[what][method][grp] = val
+            # -----------------------------------------------------------------
+            # ref = metrics[what]["ref"][grp].cpu()
+            # tmp = metrics[what][method][grp].cpu()
+            # hr
+            # thres = ref.max()  # torch.quantile(ref, 0.99)
+            val = (tmp < 0.95 * ref).float().mean().item()
+            hr[what][method][grp] = val
+            # -----------------------------------------------------------------
         # p-value
         pval_t[what][method] = {}
         pval_c[what][method] = {}
@@ -395,14 +404,14 @@ numnums = 13  # not touch
 
 for res, name in [
     (auc, "AUC"),
-    # (hr, f"HR"),
+    # (hr, "HR"),
     (median, "Median"),
 ]:
     print(name)
     first = True
     for method in args.methods:
-        # if method == "random":
-        #     continue
+        if method == "ref":
+            continue
         methodname = METHOD_NAME[method] if method in METHOD_NAME else method
         if first:
             print(
