@@ -32,11 +32,11 @@ class PatchEmbedder(torch.nn.Module):
         self.proj = torch.nn.Conv2d(
             in_cha, out_cha, kernel_size=patch_size, stride=patch_size, bias=bias
         )
-        torch.nn.init.xavier_uniform_(
-            self.proj.weight.view([self.proj.weight.size(0), -1])
-        )
-        if self.proj.bias is not None:
-            torch.nn.init.constant_(self.proj.bias, 0)
+        # torch.nn.init.xavier_uniform_(
+        #     self.proj.weight.view([self.proj.weight.size(0), -1])
+        # )
+        # if self.proj.bias is not None:
+        #     torch.nn.init.constant_(self.proj.bias, 0)
         # Norm
         if norm is None or norm.lower() == "none":
             self.norm = torch.nn.Identity()
@@ -169,7 +169,7 @@ class LabelEmbedder(torch.nn.Module):
             self.num_classes + (1 if self.possible_drop else 0),
             num_cha,
         )
-        torch.nn.init.normal_(self.emb.weight, std=std)
+        # torch.nn.init.normal_(self.emb.weight, std=std)
 
     def forward(self, x, p_drop=0):
         assert x.ndim == 1
@@ -193,7 +193,7 @@ class VectorEmbedder(torch.nn.Module):
         if self.possible_drop:
             self.xdrop = torch.nn.Parameter(torch.zeros(dim_in))
         self.emb = torch.nn.Linear(dim_in, num_cha, bias=False)
-        torch.nn.init.normal_(self.emb.weight, std=std)
+        # torch.nn.init.normal_(self.emb.weight, std=std)
 
     def forward(self, x, p_drop=0):
         assert x.ndim == 2
@@ -220,9 +220,7 @@ class NewVectorEmbedder(torch.nn.Module):
     ):
         super().__init__()
         self.unconditional = unconditional
-        if unconditional:
-            self.register_buffer("zeros", torch.zeros(num_cha))
-        else:
+        if not unconditional:
             self.possible_drop = possible_drop
             self.eps = eps
             if self.possible_drop:
@@ -237,7 +235,7 @@ class NewVectorEmbedder(torch.nn.Module):
     def forward(self, x, p_drop=0):
         assert x.ndim == 2
         if self.unconditional:
-            x = repeat(self.zeros, "d -> b 1 d", b=len(x))
+            return 0
         else:
             if self.possible_drop:
                 m = torch.rand(len(x), 1, device=x.device) < p_drop
