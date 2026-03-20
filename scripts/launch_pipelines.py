@@ -1,48 +1,53 @@
 import sys, os, time, random
 
-SLEEPTIME = 1.5
+print(
+    f"Usage: python {sys.argv[0]} <dataset> seed1-seedN <attrib> attr1-attrM <partition> [--execute]"
+)
 
-print(f"Usage: python {sys.argv[0]} seed1-seedN combi1-combiM [--execute]")
-
-# CALL = "python pipeline.py --what=a,tpost,gpost --job=cifar10_dit_edm --seed=??? --attrib=conddino&&& --sbatch slurm:partition=ds_l40s"
-# CALL = "python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=random&&& --sbatch"
-
-# CALL = "python pipeline.py --what=a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
-# CALL = "python pipeline.py --what=a,tpost,gpost --job=artbench10_dit_edm --seed=??? --attrib=ssis&&& --sbatch slurm:account=sfxfm slurm:partition=sfxfm"
-
-# CALL = "python pipeline.py --what=a,tpost,gpost --job=coco_dit_edm --seed=??? --attrib=ssis&&& --sbatch"
-CALL = "python pipeline.py --what=a,tpost,gpost --job=coco_dit_edm --seed=??? --attrib=ssis&&& --sbatch slurm:account=sfxfm slurm:partition=sfxfm"
-
-try:
-    lo, hi = sys.argv[1].split("-")
-    lo, hi = int(lo), int(hi)
-except:
-    lo, hi = int(sys.argv[1]), int(sys.argv[1])
-SEEDS = [i for i in range(lo, hi + 1)]
-if sys.argv[2].lower() == "none":
-    NUMS = [None]
+# Proc input
+NAMEDATASET = sys.argv[1]
+if "-" in sys.argv[2]:
+    lo, hi = sys.argv[2].split("-")
+    SEEDS = list(range(int(lo), int(hi) + 1))
 else:
-    try:
-        lo, hi = sys.argv[2].split("-")
-        lo, hi = int(lo), int(hi)
-    except:
-        lo, hi = int(sys.argv[2]), int(sys.argv[2])
-    NUMS = [i for i in range(lo, hi + 1)]
-EXECUTE = len(sys.argv) > 3 and sys.argv[3].lower() == "--execute"
+    SEEDS = [int(sys.argv[2])]
+NAMEATTRIB = sys.argv[3]
+if "-" in sys.argv[4]:
+    lo, hi = sys.argv[4].split("-")
+    NUMS = list(range(int(lo), int(hi) + 1))
+else:
+    NUMS = [int(sys.argv[4])]
+PARTITION = sys.argv[5]
+EXECUTE = len(sys.argv) > 6 and sys.argv[6] == "--execute"
+SLEEPTIME = 1.7
 
+# Create call
+CALL = "python pipeline.py --what=<pre>a,tpost,gpost --job=<namedata> --seed=??? --attrib=<nameattrib> --sbatch"
+if NAMEATTRIB == "random":
+    CALL = CALL.replace("<pre>", "tpre,gpre,")
+else:
+    CALL = CALL.replace("<pre>", "")
+CALL = CALL.replace("<namedata>", NAMEDATASET)
+CALL = CALL.replace("<nameattrib>", NAMEATTRIB + "&&&")
+if PARTITION == "sfxfm":
+    CALL += " slurm:account=sfxfm slurm:partition=sfxfm"
+elif PARTITION == "ds_l40s":
+    CALL += " slurm:partition=ds_l40s"
+
+# Info and run
 print()
 print("CALL =", CALL)
 print("SEEDS =", SEEDS)
 print("NUMS =", NUMS)
 print("EXECUTE =", EXECUTE)
 print()
-input('You should have all "combi&&&.py" ready. Ready? ')
+input(f'You should have all "{NAMEATTRIB}&&&.py" ready. Ready? ')
 
 i = 1
 for n in NUMS:
     for s in SEEDS:
         c = CALL.replace("???", str(s))
-        if n is None:
+        if n == 0:
             c = c.replace("&&&", "")
         else:
             c = c.replace("&&&", str(n))
