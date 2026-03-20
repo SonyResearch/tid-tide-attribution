@@ -82,7 +82,7 @@ training:
   num_updates_valid: null
   optim:
     name: "adamw"
-    lr: 1e-4
+    lr: 2e-4
     wd: 0.01
     sched: "warmctt_10"
     min_lr: null          # only used when sched is plateau_xxx
