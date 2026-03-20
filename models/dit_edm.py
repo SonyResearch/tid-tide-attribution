@@ -14,9 +14,12 @@ class Model(torch.nn.Module):
 
     def __init__(self, conf, metadata):
         super().__init__()
+        self.args = (conf, metadata)
+        self.unconditional = conf.arch.unconditional
         # Variables
         self.p_drop_c = conf.loss.p_drop_cond
         self.image_size = list(metadata["image_size"])
+        self.cond_dim = metadata["label_dim"]
         latent_size = [
             conf.arch.frontend.channels[-1],
             self.image_size[1] // math.prod(conf.arch.frontend.resample),
@@ -52,10 +55,12 @@ class Model(torch.nn.Module):
         self.s_embedder = nn.SigmaEmbedder(
             conf.arch.dit.num_channels_cond,
         )
-        self.y_embedder = nn.VectorEmbedder(
-            metadata["label_dim"],
+        self.y_embedder = nn.NewVectorEmbedder(
+            self.cond_dim,
             conf.arch.dit.num_channels_cond,
+            unconditional=conf.arch.unconditional,
             possible_drop=True,
+            p_drop_mlp=conf.arch.dit.p_drop,
         )
         self.a_embedder = nn.LabelEmbedder(
             2,
@@ -99,7 +104,9 @@ class Model(torch.nn.Module):
         # Prepare
         assert sigma.ndim == 1
         if y is None:
-            y = torch.zeros(len(x), 1, dtype=x.dtype, device=x.device)  # no cond
+            y = torch.zeros(
+                len(x), self.cond_dim, dtype=x.dtype, device=x.device
+            )  # no cond
         else:
             assert y.ndim == 2
         if a is None:
