@@ -101,9 +101,10 @@ class Dataset(torch.utils.data.Dataset):
             std=self.meta["image_std"] if self.znorm else 0.5,
             inplace=True,
         )
-        self.crop_size = min(self.meta["image_size"][-1], self.meta["image_size"][-2])
-        self.crop_random = torchvision.transforms.RandomCrop(self.crop_size)
-        self.crop_center = torchvision.transforms.CenterCrop(self.crop_size)
+        assert self.meta["image_size"][-1] == self.meta["image_size"][-2]
+        # self.crop_size = min(self.meta["image_size"][-1], self.meta["image_size"][-2])
+        # self.crop_random = torchvision.transforms.RandomCrop(self.crop_size)
+        # self.crop_center = torchvision.transforms.CenterCrop(self.crop_size)
         # Print
         if self.verbose:
             print(f"  {conf.name} :: {self.split} :: {len(self.filenames)} images")
@@ -144,13 +145,13 @@ class Dataset(torch.utils.data.Dataset):
         i, x, y, c = tmp[:4]
         # Proc x
         x = self.normalize(x.float() / 255)
-        if self.augment:
-            x = self.crop_random(x)
-        else:
-            # special deterministic crop for long vertical portraits
-            if x.size(1) / x.size(2) > 1.3:
-                x = x[:, : max(self.crop_size, int(0.7 * x.size(1))), :]
-            x = self.crop_center(x)
+        # if self.augment:
+        #     x = self.crop_random(x)
+        # else:
+        #     # special deterministic crop for long vertical portraits
+        #     if x.size(1) / x.size(2) > 1.3:
+        #         x = x[:, : max(self.crop_size, int(0.7 * x.size(1))), :]
+        #     x = self.crop_center(x)
         # Proc y
         if y.ndim > 1:
             if self.augment:
