@@ -53,7 +53,9 @@ parser.add_argument(
 )
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
-parser.add_argument("--metrics", type=str, default="ssim,clip,dino", required=False)
+parser.add_argument(
+    "--metrics", type=str, default="ssim,sscd,lpipss,clip,dino", required=False
+)
 parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
@@ -346,19 +348,19 @@ auc = {}
 pval_t = {}  # https://doi.org/10.1256/003590002320603584
 pval_c = {}
 hr = {}
-median = {}
+ratio, ratio_ci = {}, {}
 for what in args.metrics:
     auc[what] = {}
     pval_t[what] = {}
     pval_c[what] = {}
     hr[what] = {}
-    median[what] = {}
+    ratio[what], ratio_ci[what] = {}, {}
     for method in args.methods:
         if method == "ref":
             continue
         auc[what][method] = {}
         hr[what][method] = {}
-        median[what][method] = {}
+        ratio[what][method], ratio_ci[what][method] = {}, {}
         for grp in ["targets", "control"]:
             # -----------------------------------------------------------------
             ref = metrics[what]["random"][grp].cpu()
@@ -370,11 +372,12 @@ for what in args.metrics:
             ypred = torch.cat([tmp, ref], dim=0)
             val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
             auc[what][method][grp] = val
-            # median
-            # val = (tmp.median() - ref.median()).item()
-            # val = tmp.median().item()
-            val = (tmp / ref.clamp(min=1e-3)).mean().item() - 1
-            median[what][method][grp] = val
+            # ratio
+            r = 100 * (tmp / ref.clamp(min=1e-3) - 1)
+            val = r.mean().item()
+            ratio[what][method][grp] = val
+            val = 1.98 * r.std() / math.sqrt(len(r))
+            ratio_ci[what][method][grp] = val
             # -----------------------------------------------------------------
             # ref = metrics[what]["ref"][grp].cpu()
             # tmp = metrics[what][method][grp].cpu()
@@ -406,7 +409,8 @@ numnums = 15  # not touch
 for res, name in [
     (auc, "AUC"),
     # (hr, "HR"),
-    (median, "Median"),
+    (ratio, "Ratio"),
+    # (ratio_ci, "Ratio-ci"),
 ]:
     print(name)
     first = True
@@ -439,8 +443,8 @@ for res, name in [
             val_control = res[metric][method]["control"]
             mu_target.append(val_target)
             mu_control.append(val_control)
-            if name in ("Median"):
-                tmp = f"{val_target*100:+5.1f}% / {val_control*100:+5.1f}%"
+            if name in ("Ratio", "Ratio-ci"):
+                tmp = f"{val_target:+5.1f}% / {val_control:+5.1f}%"
             else:
                 tmp = f"{val_target:6.3f} / {val_control:6.3f}"
             print(
@@ -449,8 +453,8 @@ for res, name in [
             )
         mu_target = sum(mu_target) / len(mu_target)
         mu_control = sum(mu_control) / len(mu_control)
-        if name in ("Median"):
-            tmp = f"{mu_target*100:+5.1f}% / {mu_control*100:+5.1f}%"
+        if name in ("Ratio", "Ratio-ci"):
+            tmp = f"{mu_target:+5.1f}% / {mu_control:+5.1f}%"
         else:
             tmp = f"{mu_target:6.3f} / {mu_control:6.3f}"
         print(tmp + " " * max(0, numchars - len(tmp)), end="")
