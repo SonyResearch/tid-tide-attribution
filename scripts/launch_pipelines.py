@@ -22,15 +22,15 @@ else:
     NUMS = [int(sys.argv[4])]
 PARTITION = sys.argv[5]
 EXECUTE = len(sys.argv) > 6 and sys.argv[6] == "--execute"
-SLEEPTIME = 1.7
+SLEEPTIME = 2.0
 
 # Create call
-CALL = "python pipeline.py --what=<pre>a,tpost,gpost --job=;;; --seed=??? --attrib=<nameattrib> --sbatch"
+CALL = "python pipeline.py --what=<pre>a,tpost,gpost --job=;;; --seed=??? --attrib=<nameattrib>&&& --sbatch"
 if NAMEATTRIB == "random":
     CALL = CALL.replace("<pre>", "tpre,gpre,")
 else:
     CALL = CALL.replace("<pre>", "")
-CALL = CALL.replace("<nameattrib>", NAMEATTRIB + "&&&")
+CALL = CALL.replace("<nameattrib>", NAMEATTRIB)
 if PARTITION == "sfxfm":
     CALL += " slurm:account=sfxfm slurm:partition=sfxfm"
 elif PARTITION == "ds_l40s":
