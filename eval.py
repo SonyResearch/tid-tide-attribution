@@ -373,10 +373,16 @@ for what in args.metrics:
             val = ir_metrics.roc_auc_score(ytrue.numpy(), ypred.numpy())
             auc[what][method][grp] = val
             # ratio
-            r = 100 * (tmp / ref.clamp(min=1e-3) - 1)
-            val = r.mean().item()
+            r = 100 * (tmp / ref.median().clamp(min=0.01) - 1)
+            val = r.median().item()
             ratio[what][method][grp] = val
-            val = 1.98 * r.std() / math.sqrt(len(r))
+            mad = (r - r.median()).abs().median()
+            val = (
+                stats.norm.ppf(1 - 0.05 / 2)
+                * math.sqrt(torch.pi / (2 * len(r)))
+                * mad
+                / 0.6745
+            ).item()
             ratio_ci[what][method][grp] = val
             # -----------------------------------------------------------------
             # ref = metrics[what]["ref"][grp].cpu()
