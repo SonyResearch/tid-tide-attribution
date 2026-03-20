@@ -372,7 +372,8 @@ for what in args.metrics:
             auc[what][method][grp] = val
             # median
             # val = (tmp.median() - ref.median()).item()
-            val = tmp.median().item()
+            # val = tmp.median().item()
+            val = (tmp / ref.clamp(min=1e-3)).mean().item() - 1
             median[what][method][grp] = val
             # -----------------------------------------------------------------
             # ref = metrics[what]["ref"][grp].cpu()
@@ -399,8 +400,8 @@ for what in args.metrics:
 
 # Print & plot
 print("=" * 80)
-numchars = 20
-numnums = 13  # not touch
+numchars = 21
+numnums = 15  # not touch
 
 for res, name in [
     (auc, "AUC"),
@@ -438,14 +439,20 @@ for res, name in [
             val_control = res[metric][method]["control"]
             mu_target.append(val_target)
             mu_control.append(val_control)
-            tmp = f"{val_target:.3f} / {val_control:.3f}"
+            if name in ("Median"):
+                tmp = f"{val_target*100:+5.1f}% / {val_control*100:+5.1f}%"
+            else:
+                tmp = f"{val_target:6.3f} / {val_control:6.3f}"
             print(
                 tmp + " " * max(0, numchars - len(tmp)),
                 end="",
             )
         mu_target = sum(mu_target) / len(mu_target)
         mu_control = sum(mu_control) / len(mu_control)
-        tmp = f"{mu_target:.3f} / {mu_control:.3f}"
+        if name in ("Median"):
+            tmp = f"{mu_target*100:+5.1f}% / {mu_control*100:+5.1f}%"
+        else:
+            tmp = f"{mu_target:6.3f} / {mu_control:6.3f}"
         print(tmp + " " * max(0, numchars - len(tmp)), end="")
         print()
     print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
