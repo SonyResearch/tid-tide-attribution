@@ -31,7 +31,7 @@ class Attributor(object):
         num_noises=50,
         lr_factor=10,
         lamb=0.05,
-        tau=50,
+        tau=60,
         loss_null="auto",
         max_steps=None,
         frozen_params=[
