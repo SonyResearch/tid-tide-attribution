@@ -30,8 +30,8 @@ class Attributor(object):
         batch_size=100,
         num_noises=50,
         lr_factor=10,
-        lamb=20,
-        loss_null="auto",
+        margin=0.5,
+        active_thres=0.05,
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -51,9 +51,9 @@ class Attributor(object):
             ".bias",
         ],
         use_aug=False,
-        force_same_noise_train=False,
+        force_same_noise_train=True,
         force_same_noise_infer=True,
-        t_sched=0.66,
+        t_sched=0.7,
         force_t_sched_train=False,
         use_loss_ratio=True,
         eps=1e-3,
@@ -67,8 +67,8 @@ class Attributor(object):
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
         self.conf.training.optim.lr /= lr_factor
-        self.lamb = lamb
-        self.loss_null = loss_null
+        self.margin = margin
+        self.active_thres = active_thres
         self.max_steps = max_steps
         self.frozen_params = frozen_params
         self.use_aug = use_aug
@@ -127,13 +127,8 @@ class Attributor(object):
         )
 
         # Auto-setup?
-        self.lamb /= len(dl_train.dataset) / self.batch_size
         if self.t_sched == "auto":
             self.t_sched = self.estimate_t_sched(dl_unlearn)
-        if self.loss_null == "auto":
-            self.loss_null = self.estimate_null_loss(dl_unlearn).clone()
-        else:
-            self.loss_null *= torch.ones(self.batch_size, device=self.device)
 
         # Inference (original model)
         print("Original losses...")
@@ -177,7 +172,7 @@ class Attributor(object):
     @torch.inference_mode()
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
-        if noiseinfo == None:
+        if noiseinfo is None:
             for batch in dl:
                 idx, x, y = batch[:3]
                 break
@@ -220,46 +215,53 @@ class Attributor(object):
 
     def compute_unlearning(self, model, dl, xgen_i, ygen_i):
         # Prepare
-        model.eval()  # on purpose
+        model.eval()  # (on purpose, for unlearning)
         optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
         optim = self.fabric.setup_optimizers(optim)
         for name, pars in model.named_parameters():
             pars.requires_grad = not self.is_frozen_param(name)
         # Loop
-        for step, batch in enumerate(self.progbar(dl, desc=f"Unlearn")):
-            # Prepare
-            xr = batch[1]
-            yr = batch[2]
-            ar = None
-            xf = repeat(xgen_i, "c h w -> b c h w", b=len(xr))
-            yf = repeat(ygen_i, "d -> b d", b=len(xr))
-            af = None
-            if self.use_aug:
-                xr, ar = self.get_augmentations(xr)
-                xf, af = self.get_augmentations(xf)
-            # Predict
-            nr, sr = self.get_noise_info(xr.size(), training=True)
-            if self.force_same_noise_train:
-                nf, sf = nr, sr
-            else:
-                nf, sf = self.get_noise_info(xf.size(), training=True)
-            xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
-            xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
-            # Losses
-            lr = self.get_model_loss(xr, xrhat, sr)
-            lr = lr.mean()
-            lf = self.get_model_loss(xf, xfhat, sf)
-            lf = torch.minimum(lf, self.loss_null).mean()
-            loss = lr - self.lamb * lf
-            # Step
-            optim.zero_grad(set_to_none=True)
-            self.fabric.backward(loss)
-            optim.step()
-            # Done?
-            print(f"    L = {lr.item():.3f} vs {lf.item():.3f} ", end="")
-            if self.max_steps is not None and step + 1 >= self.max_steps:
-                return model
-        return model
+        epoch = 0
+        step = 0
+        while True:
+            for batch in self.progbar(dl, desc=f"Unlearn {epoch+1:d}"):
+                # Prepare
+                xr = batch[1]
+                yr = batch[2]
+                ar = None
+                xf = repeat(xgen_i, "c h w -> b c h w", b=len(xr))
+                yf = repeat(ygen_i, "d -> b d", b=len(xr))
+                af = None
+                if self.use_aug:
+                    xr, ar = self.get_augmentations(xr)
+                    xf, af = self.get_augmentations(xf)
+                # Predict
+                nr, sr = self.get_noise_info(xr.size(), training=True)
+                if self.force_same_noise_train:
+                    nf, sf = nr, sr
+                else:
+                    nf, sf = self.get_noise_info(xf.size(), training=True)
+                xrhat = self.get_model_pred(model, xr, nr, sr, yr, a=ar)
+                xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
+                # Losses
+                lr = self.get_model_loss(xr, xrhat, sr)
+                lf = self.get_model_loss(xf, xfhat, sf)
+                loss = (lr - lf + self.margin).clamp(min=0).mean()
+                active = ((lr - lf + self.margin) > 0).float().mean()
+                lr = lr.mean()
+                lf = lf.mean()
+                # Done?
+                print(f"    L = {lr:.3f} vs {lf:.3f} -- {active:.2f}", end="")
+                if (self.max_steps is None and active < self.active_thres) or (
+                    self.max_steps is not None and step >= self.max_steps
+                ):
+                    return model
+                # Step
+                optim.zero_grad(set_to_none=True)
+                self.fabric.backward(loss)
+                optim.step()
+                step += 1
+            epoch += 1
 
     @torch.inference_mode()
     def compute_scores(self, loss_t, loss_u):
@@ -303,8 +305,8 @@ class Attributor(object):
         return model(x + n, s, y=y, a=a)
 
     def get_model_loss(self, x, xhat, s, reduction="pixels"):
-        s = s.view(-1, 1, 1, 1)
         w = (s**2 + self.model.sigma_data**2) / (s * self.model.sigma_data) ** 2
+        w = rearrange(w, "b -> b 1 1 1")
         loss = w * (xhat - x).pow(2)
         if reduction is None or reduction == "none":
             pass
@@ -347,39 +349,8 @@ class Attributor(object):
         distances, _ = torch.sort(distances, descending=False)
         threshold = distances[int(qtl * len(distances))] / 2
         pc = (sigma > threshold).float().mean()
-        print(f"Estimated pc={pc:.2f}")
-        return pc
-
-    @torch.inference_mode()
-    def estimate_null_loss(self, dl, num_estimates=None):
-        # Create initial (null) model
-        path = "--".join(self.method_path.split("--")[:-1] + ["pre"])
-        conf = OmegaConf.load(os.path.join(path, "configuration.yaml"))
-        model_module = importlib.import_module("models." + conf.model.name)
-        with self.fabric.init_module():
-            model = model_module.Model(conf.model, dl.dataset.meta)
-        model = self.fabric.setup(model)
-        model.eval()
-        # Iterate some batches
-        losses = []
-        for i, batch in enumerate(self.progbar(dl, desc="Null loss")):
-            _, x, y = batch[:3]
-            n, s = self.get_noise_info(x.size(), training=True)
-            xhat = self.get_model_pred(model, x, n, s, y)
-            l = self.get_model_loss(x, xhat, s)
-            losses.append(l)
-            if num_estimates is not None and i + 1 >= num_estimates:
-                break
-            if DEBUG_MODE and i > 100:
-                break
-        losses = torch.stack(losses, dim=-1)
-        # Get the average
-        loss_null = losses.mean(-1)
-        if DEBUG_MODE:
-            print(f"Estimated L_null = {loss_null}")
-        else:
-            print(f"Estimated L_null = {loss_null.mean()}")
-        return loss_null
+        print(f"Estimated pc = {pc:.2f}")
+        return pc.item()
 
 
 ###########################################################################
