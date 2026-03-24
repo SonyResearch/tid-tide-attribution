@@ -282,7 +282,7 @@ class Attributor(object):
     def compute_scores(self, loss_t, loss_u):
         # Loss comparison
         if self.use_loss_ratio:
-            scores = (loss_u - loss_t) / (loss_t + self.eps)
+            scores = (loss_u - loss_t) / (loss_u + loss_t + self.eps)
         else:
             scores = loss_u - loss_t
         if self.force_same_noise_infer:
