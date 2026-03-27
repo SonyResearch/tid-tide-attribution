@@ -239,7 +239,7 @@ class Attributor(object):
                 af = None
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
-                    xf, af = self.get_augmentations(xf)
+                    # xf, af = self.get_augmentations(xf)
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
