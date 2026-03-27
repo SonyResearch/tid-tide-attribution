@@ -374,15 +374,17 @@ for what in args.metrics:
             auc[what][method][grp] = val
             # ratio
             r = 100 * (tmp / ref.median().clamp(min=0.01) - 1)
-            val = r.median().item()
+            # val = r.median().item()
+            val = r.mean().item()
             ratio[what][method][grp] = val
-            mad = (r - r.median()).abs().median()
-            val = (
-                stats.norm.ppf(1 - 0.05 / 2)
-                * math.sqrt(torch.pi / (2 * len(r)))
-                * mad
-                / 0.6745
-            ).item()
+            # mad = (r - r.median()).abs().median()
+            # val = (
+            #     stats.norm.ppf(1 - 0.05 / 2)
+            #     * math.sqrt(torch.pi / (2 * len(r)))
+            #     * mad
+            #     / 0.6745
+            # ).item()
+            val = 1.98 * r.std().item() / (len(r) ** 0.5)
             ratio_ci[what][method][grp] = val
             # -----------------------------------------------------------------
             # ref = metrics[what]["ref"][grp].cpu()
