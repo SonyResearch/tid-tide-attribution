@@ -256,9 +256,9 @@ class Attributor(object):
                 loss = lr - self.lamb * lf
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
-                if (self.max_steps is not None and step >= self.max_steps) or (
-                    lf > (1 - self.tol) * self.loss_null
-                ):
+                if (
+                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)
