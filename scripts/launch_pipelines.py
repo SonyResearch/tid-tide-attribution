@@ -35,6 +35,8 @@ if PARTITION == "sfxfm":
     CALL += " slurm:account=sfxfm slurm:partition=sfxfm"
 elif PARTITION == "ds_l40s":
     CALL += " slurm:partition=ds_l40s"
+elif PARTITION == "sfxfm_l40s":
+    CALL += " slurm:account=sfxfm slurm:partition=sfxfm_l40s"
 
 # Info and run
 print()
