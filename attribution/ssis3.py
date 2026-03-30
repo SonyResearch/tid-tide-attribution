@@ -31,7 +31,7 @@ class Attributor(object):
         num_noises=50,
         lr_factor=10,
         margin=0.6,
-        tolerance=0.01,
+        tolerance=0.02,
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -247,15 +247,16 @@ class Attributor(object):
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
                 lf = self.get_model_loss(xf, xfhat, sf)
-                loss = (lr - lf + self.margin).clamp(min=0).mean()
-                active = ((lr - lf + self.margin) > 0).float().mean()
+                loss = (lr - lf + self.margin).clamp(min=0)
+                active = (loss > 0).float().mean()
+                loss = loss.mean()
                 lr = lr.mean()
                 lf = lf.mean()
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} -- {active:.2f}", end="")
-                if (
-                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
-                ) or (self.max_steps is not None and step >= self.max_steps):
+                if (self.max_steps is None and active <= self.tol) or (
+                    self.max_steps is not None and step >= self.max_steps
+                ):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)
