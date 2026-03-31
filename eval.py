@@ -60,6 +60,7 @@ parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
 parser.add_argument("--pval", action="store_true")
+parser.add_argument("--show_controls", action="store_true")
 args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
@@ -411,15 +412,17 @@ for what in args.metrics:
 
 # Print & plot
 print("=" * 80)
-numchars = 21
+numchars = 21 if args.show_controls else 12
 numnums = 15  # not touch
 
-for res, name in [
+todo = [
     (auc, "AUC"),
     # (hr, "HR"),
     (ratio, "Ratio"),
-    # (ratio_ci, "Ratio-ci"),
-]:
+]
+if args.pval:
+    todo.append((ratio_ci, "Ratio-ci"))
+for res, name in todo:
     print(name)
     first = True
     for method in args.methods:
@@ -431,7 +434,7 @@ for res, name in [
                 "   "
                 + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums))
             )
-            print("   " + " " * numchars, end="")
+            print("   " + " " * numchars, end=" ")
             for metric in args.metrics + ["mu"]:
                 metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
                 print(
@@ -452,9 +455,15 @@ for res, name in [
             mu_target.append(val_target)
             mu_control.append(val_control)
             if name in ("Ratio", "Ratio-ci"):
-                tmp = f"{val_target:+5.1f}% / {val_control:+5.1f}%"
+                if args.show_controls:
+                    tmp = f"{val_target:+5.1f}% / {val_control:+5.1f}%"
+                else:
+                    tmp = f"{val_target:+5.1f}%"
             else:
-                tmp = f"{val_target:6.3f} / {val_control:6.3f}"
+                if args.show_controls:
+                    tmp = f"{val_target:6.3f} / {val_control:6.3f}"
+                else:
+                    tmp = f"{val_target:6.3f}"
             print(
                 tmp + " " * max(0, numchars - len(tmp)),
                 end="",
@@ -462,9 +471,15 @@ for res, name in [
         mu_target = sum(mu_target) / len(mu_target)
         mu_control = sum(mu_control) / len(mu_control)
         if name in ("Ratio", "Ratio-ci"):
-            tmp = f"{mu_target:+5.1f}% / {mu_control:+5.1f}%"
+            if args.show_controls:
+                tmp = f"{val_target:+5.1f}% / {val_control:+5.1f}%"
+            else:
+                tmp = f"{val_target:+5.1f}%"
         else:
-            tmp = f"{mu_target:6.3f} / {mu_control:6.3f}"
+            if args.show_controls:
+                tmp = f"{val_target:6.3f} / {val_control:6.3f}"
+            else:
+                tmp = f"{val_target:6.3f}"
         print(tmp + " " * max(0, numchars - len(tmp)), end="")
         print()
     print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
@@ -481,7 +496,8 @@ if args.pval:
                 end="",
             )
             for j, m2 in enumerate(pval_t[metric][m1].keys()):
-                for k, pval in enumerate([pval_t, pval_c]):
+                todo = [pval_t, pval_c] if args.show_controls else [pval_t]
+                for k, pval in enumerate(todo):
                     if k == 0:
                         txt = "&"
                     elif j < i:
