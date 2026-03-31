@@ -30,10 +30,10 @@ class Attributor(object):
         batch_size=None,
         num_noises=100,
         lr_factor=10,
-        lamb=0.05,
-        loss_null=1,
+        lamb=0.1,
+        loss_null="auto",
         tolerance=0.05,
-        max_steps=20,
+        max_steps=None,
         frozen_params=[
             "encoder.",
             "decoder.",
@@ -67,7 +67,9 @@ class Attributor(object):
 
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
-        self.conf.training.optim.lr /= lr_factor
+        self.conf.training.optim.name = "sgd"
+        self.conf.training.optim.lr = 1
+        self.conf.training.optim.wd = 0
         self.lamb = lamb
         self.loss_null = loss_null
         self.tol = tolerance
@@ -177,10 +179,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    # @torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16)
-    def compute_inference_losses(
-        self, model, dl, noiseinfo=None, force_y=None, compile=True
-    ):
+    def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
             for batch in dl:
@@ -188,8 +187,6 @@ class Attributor(object):
                 break
             noiseinfo = self.get_noise_info([self.num_noises] + list(x.size()[1:]))
         # Prepare
-        if compile:
-            model = torch.compile(model, dynamic=False, backend="inductor")
         model.eval()
         noise, sigma = noiseinfo
         # Loop

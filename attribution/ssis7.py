@@ -27,8 +27,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=100,
-        num_noises=50,
+        batch_size=None,
+        num_noises=100,
         lr_factor=10,
         lamb=0.05,
         loss_null="auto",
@@ -54,7 +54,7 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
-        t_sched_train=0.7,
+        t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
         eps=1e-3,
@@ -177,6 +177,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
+    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
@@ -256,9 +257,9 @@ class Attributor(object):
                 loss = lr - self.lamb * lf
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
-                if (self.max_steps is not None and step >= self.max_steps) or (
-                    lf > (1 - self.tol) * self.loss_null
-                ):
+                if (
+                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)

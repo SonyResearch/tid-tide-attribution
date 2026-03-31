@@ -29,8 +29,7 @@ class Attributor(object):
         seed=45,
         batch_size=100,
         num_noises=50,
-        lr_factor=10,
-        lamb=0.05,
+        lr=0.1,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -67,8 +66,7 @@ class Attributor(object):
 
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
-        self.conf.training.optim.lr /= lr_factor
-        self.lamb = lamb
+        self.lr = lr
         self.loss_null = loss_null
         self.tol = tolerance
         self.max_steps = max_steps
@@ -220,8 +218,8 @@ class Attributor(object):
 
     def compute_unlearning(self, model, dl, xgen_i, ygen_i):
         # Prepare
-        model.train()
-        optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
+        model.eval()  # (on purpose, for unlearning)
+        optim = torch.optim.SGD(model.parameters(), lr=self.lr)
         optim = self.fabric.setup_optimizers(optim)
         for name, pars in model.named_parameters():
             pars.requires_grad = not self.is_frozen_param(name)
@@ -253,12 +251,12 @@ class Attributor(object):
                 lr = lr.mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
                 lf = lf.clamp(max=self.loss_null).mean()
-                loss = lr - self.lamb * lf
+                loss = lr - lf
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
-                if (self.max_steps is not None and step >= self.max_steps) or (
-                    lf > (1 - self.tol) * self.loss_null
-                ):
+                if (
+                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)
