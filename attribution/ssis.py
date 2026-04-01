@@ -5,7 +5,7 @@ import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
 
-from lib import augment
+from lib import augment, image_metrics
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
@@ -54,6 +54,7 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
+        use_instance_weights=False,
         t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
@@ -76,12 +77,19 @@ class Attributor(object):
         self.use_aug = use_aug
         self.use_same_noise_train = use_same_noise_train
         self.use_same_noise_infer = use_same_noise_infer
+        self.use_instance_weights = use_instance_weights
         self.t_sched_train = t_sched_train
         self.t_sched_infer = t_sched_infer
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert self.device == self.fabric.device
+        if self.use_instance_weights:
+            metric = "dino"
+            self.image_metrics = image_metrics.ImageMetrics(
+                which=metric, device=self.device
+            )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -240,6 +248,10 @@ class Attributor(object):
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
                     # xf, af = self.get_augmentations(xf)
+                if self.use_instance_weights:
+                    wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
+                else:
+                    wr = 1
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
@@ -250,7 +262,7 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
-                lr = lr.mean()
+                lr = (wr * lr).mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
                 lf = lf.clamp(max=self.loss_null).mean()
                 loss = lr - self.lamb * lf
@@ -287,6 +299,18 @@ class Attributor(object):
     def get_augmentations(self, x):
         x, a = self.augment(x)
         return x, a
+
+    @torch.inference_mode()
+    def get_instance_weight(self, ds, xi, yi, xg, yg, eps=1e-4):
+        xi = ds.denormalize(xi)
+        xg = ds.denormalize(xg)
+        sim = 1.1 * self.image_sim_calc(xi, xg)
+        if not self.model.unconditional:
+            sim = (sim + 1.4 * tops.cosine_similarity(yi, yg)) / 2
+        weight = 1 - sim.clamp(min=0, max=1)
+        if (weight < eps).all():
+            return torch.ones_like(weight)
+        return weight / weight.mean()
 
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):
