@@ -472,14 +472,14 @@ for res, name in todo:
         mu_control = sum(mu_control) / len(mu_control)
         if name in ("Ratio", "Ratio-ci"):
             if args.show_controls:
-                tmp = f"{val_target:+5.1f}% / {val_control:+5.1f}%"
+                tmp = f"{mu_target:+5.1f}% / {mu_control:+5.1f}%"
             else:
-                tmp = f"{val_target:+5.1f}%"
+                tmp = f"{mu_target:+5.1f}%"
         else:
             if args.show_controls:
-                tmp = f"{val_target:6.3f} / {val_control:6.3f}"
+                tmp = f"{mu_target:6.3f} / {mu_control:6.3f}"
             else:
-                tmp = f"{val_target:6.3f}"
+                tmp = f"{mu_target:6.3f}"
         print(tmp + " " * max(0, numchars - len(tmp)), end="")
         print()
     print("   " + "-" * (numchars * (1 + len(args.metrics)) - (numchars - numnums)))
