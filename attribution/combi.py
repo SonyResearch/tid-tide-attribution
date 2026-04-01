@@ -20,7 +20,7 @@ class Attributor(object):
             "das": 8,
             "conddino": 4,
         },
-        normtype="hi-lo",  # "ranks", "hi-lo"
+        normtype="ranks",  # "ranks", "hi-lo"
         eps=1e-9,
     ):
         self.conf = conf
