@@ -301,16 +301,16 @@ class Attributor(object):
         return x, a
 
     @torch.inference_mode()
-    def get_instance_weight(self, ds, xi, yi, xg, yg, eps=1e-4):
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
         xi = ds.denormalize(xi)
         xg = ds.denormalize(xg)
-        sim = 1.1 * self.image_sim_calc(xi, xg)
+        sim = self.image_sim_calc(xi, xg)
         if not self.model.unconditional:
-            sim = (sim + 1.4 * tops.cosine_similarity(yi, yg)) / 2
-        weight = 1 - sim.clamp(min=0, max=1)
-        if (weight < eps).all():
-            return torch.ones_like(weight)
-        return weight / weight.mean()
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
+        return weight
 
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):

@@ -27,8 +27,8 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=100,
-        num_noises=50,
+        batch_size=None,
+        num_noises=100,
         lr_factor=10,
         lamb=0.05,
         loss_null="auto",
@@ -54,9 +54,9 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
-        use_instance_weights=True,
+        use_instance_weights=False,
         t_sched_train=None,
-        t_sched_infer=0.7,
+        t_sched_infer=None,
         use_loss_ratio=True,
         eps=1e-3,
     ):
@@ -85,10 +85,11 @@ class Attributor(object):
 
         assert self.device == self.fabric.device
         if self.use_instance_weights:
-            self.semantic_metric = "dino"
+            metric = "dino"
             self.image_metrics = image_metrics.ImageMetrics(
-                which=self.semantic_metric, device=self.device
+                which=metric, device=self.device
             )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -267,9 +268,9 @@ class Attributor(object):
                 loss = lr - self.lamb * lf
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
-                if (self.max_steps is not None and step >= self.max_steps) or (
-                    lf > (1 - self.tol) * self.loss_null
-                ):
+                if (
+                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)
@@ -300,16 +301,15 @@ class Attributor(object):
         return x, a
 
     @torch.inference_mode()
-    def get_instance_weight(self, ds, xi, yi, xg, yg, eps=1e-4):
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
         xi = ds.denormalize(xi)
         xg = ds.denormalize(xg)
-        sim = self.image_metrics.calc(self.semantic_metric, xi, xg)
+        sim = self.image_sim_calc(xi, xg)
         if not self.model.unconditional:
-            sim = (sim + tops.cosine_similarity(yi, yg)) / 2
-        weight = 1 - sim.clamp(min=0, max=1)
-        weight /= weight.mean() + eps
-        if (weight == 0).all():
-            return torch.ones_like(weight)
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
         return weight
 
     @torch.inference_mode()

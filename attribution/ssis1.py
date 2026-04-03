@@ -5,7 +5,7 @@ import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
 
-from lib import augment
+from lib import augment, image_metrics
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
@@ -27,10 +27,10 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=100,
-        num_noises=50,
+        batch_size=None,
+        num_noises=100,
         lr_factor=10,
-        lamb=0.05,
+        lamb=0.02,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -54,7 +54,7 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
-        use_instance_weights=True,
+        use_instance_weights=False,
         t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
@@ -84,6 +84,12 @@ class Attributor(object):
         self.eps = eps
 
         assert self.device == self.fabric.device
+        if self.use_instance_weights:
+            metric = "dino"
+            self.image_metrics = image_metrics.ImageMetrics(
+                which=metric, device=self.device
+            )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -227,7 +233,6 @@ class Attributor(object):
         optim = self.fabric.setup_optimizers(optim)
         for name, pars in model.named_parameters():
             pars.requires_grad = not self.is_frozen_param(name)
-        modelref = deepcopy(self.model.module).to(self.device)
         # Loop
         epoch = 0
         step = 0
@@ -243,6 +248,10 @@ class Attributor(object):
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
                     # xf, af = self.get_augmentations(xf)
+                if self.use_instance_weights:
+                    wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
+                else:
+                    wr = 1
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
@@ -253,16 +262,6 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
-                if self.use_instance_weights:
-                    with torch.inference_mode():
-                        xrrefhat = self.get_model_pred(modelref, xr, nr, sr, yr, a=ar)
-                        lrref = self.get_model_loss(xr, xrrefhat, sr)
-                        wr = lr - lrref
-                        wr = (wr > torch.quantile(wr, 0.1)).float()
-                        wr /= wr.mean() + 1e-4
-                    wr = wr.clone()
-                else:
-                    wr = 1
                 lr = (wr * lr).mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
                 lf = lf.clamp(max=self.loss_null).mean()
@@ -300,6 +299,18 @@ class Attributor(object):
     def get_augmentations(self, x):
         x, a = self.augment(x)
         return x, a
+
+    @torch.inference_mode()
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
+        xi = ds.denormalize(xi)
+        xg = ds.denormalize(xg)
+        sim = self.image_sim_calc(xi, xg)
+        if not self.model.unconditional:
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
+        return weight
 
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):

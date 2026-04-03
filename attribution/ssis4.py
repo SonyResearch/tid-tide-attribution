@@ -5,7 +5,7 @@ import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
 
-from lib import augment
+from lib import augment, image_metrics
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
@@ -27,9 +27,10 @@ class Attributor(object):
         method_path,
         device="cpu",
         seed=45,
-        batch_size=100,
-        num_noises=50,
-        lr=0.05,
+        batch_size=None,
+        num_noises=100,
+        lr_factor=10,
+        lamb=0.05,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -53,6 +54,7 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
+        use_instance_weights=False,
         t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
@@ -66,7 +68,8 @@ class Attributor(object):
 
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
-        self.lr = lr
+        self.conf.training.optim.lr /= lr_factor
+        self.lamb = lamb
         self.loss_null = loss_null
         self.tol = tolerance
         self.max_steps = max_steps
@@ -74,12 +77,19 @@ class Attributor(object):
         self.use_aug = use_aug
         self.use_same_noise_train = use_same_noise_train
         self.use_same_noise_infer = use_same_noise_infer
+        self.use_instance_weights = use_instance_weights
         self.t_sched_train = t_sched_train
         self.t_sched_infer = t_sched_infer
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert self.device == self.fabric.device
+        if self.use_instance_weights:
+            metric = "dino"
+            self.image_metrics = image_metrics.ImageMetrics(
+                which=metric, device=self.device
+            )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -219,7 +229,7 @@ class Attributor(object):
     def compute_unlearning(self, model, dl, xgen_i, ygen_i):
         # Prepare
         model.eval()  # (on purpose, for unlearning)
-        optim = torch.optim.SGD(model.parameters(), lr=self.lr)
+        optim = pytorch_utils.get_optimizer(self.conf.training.optim, model)
         optim = self.fabric.setup_optimizers(optim)
         for name, pars in model.named_parameters():
             pars.requires_grad = not self.is_frozen_param(name)
@@ -238,6 +248,10 @@ class Attributor(object):
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
                     # xf, af = self.get_augmentations(xf)
+                if self.use_instance_weights:
+                    wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
+                else:
+                    wr = 1
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
@@ -248,10 +262,10 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
-                lr = lr.mean()
+                lr = (wr * lr).mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
                 lf = lf.clamp(max=self.loss_null).mean()
-                loss = lr - lf
+                loss = lr - self.lamb * lf
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
                 if (
@@ -287,11 +301,25 @@ class Attributor(object):
         return x, a
 
     @torch.inference_mode()
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
+        xi = ds.denormalize(xi)
+        xg = ds.denormalize(xg)
+        sim = self.image_sim_calc(xi, xg)
+        if not self.model.unconditional:
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
+        return weight
+
+    @torch.inference_mode()
     def get_noise_info(self, size, training=False):
         t_sched = self.t_sched_train if training else self.t_sched_infer
         if t_sched is None:
             s = torch.randn(size[0], device=self.device)
-            sigma = (self.model.sigma_P_std * s + self.model.sigma_P_mean).exp()
+            sigma = (
+                self.model.sigma_P_std * 0.9 * s + self.model.sigma_P_mean * 1.15
+            ).exp()
             sigma = sigma.sort(descending=True).values
         else:
             num = int(size[0] / t_sched)
