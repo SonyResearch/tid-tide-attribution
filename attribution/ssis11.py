@@ -5,7 +5,7 @@ import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
 
-from lib import augment
+from lib import augment, image_metrics
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
@@ -30,9 +30,8 @@ class Attributor(object):
         batch_size=100,
         num_noises=50,
         lr_factor=10,
-        lamb=0.05,
-        loss_null="auto",
-        tolerance=0.05,
+        margin=0.4,
+        tolerance=0.03,
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -51,9 +50,10 @@ class Attributor(object):
             "last.",
             ".bias",
         ],
-        use_aug=True,
-        use_same_noise_train=False,
+        use_aug=False,
+        use_same_noise_train=True,
         use_same_noise_infer=True,
+        use_instance_weights=False,
         t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
@@ -68,20 +68,26 @@ class Attributor(object):
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
         self.conf.training.optim.lr /= lr_factor
-        self.lamb = lamb
-        self.loss_null = loss_null
+        self.margin = margin
         self.tol = tolerance
         self.max_steps = max_steps
         self.frozen_params = frozen_params
         self.use_aug = use_aug
         self.use_same_noise_train = use_same_noise_train
         self.use_same_noise_infer = use_same_noise_infer
+        self.use_instance_weights = use_instance_weights
         self.t_sched_train = t_sched_train
         self.t_sched_infer = t_sched_infer
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert self.device == self.fabric.device
+        if self.use_instance_weights:
+            metric = "dino"
+            self.image_metrics = image_metrics.ImageMetrics(
+                which=metric, device=self.device
+            )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -133,8 +139,6 @@ class Attributor(object):
                 self.t_sched_train = tmp
             if self.t_sched_infer == "auto":
                 self.t_sched_infer = tmp
-        if self.loss_null == "auto":
-            self.loss_null = self.estimate_null_loss(dl_unlearn)
 
         # Inference (original model)
         print("Original losses...")
@@ -240,6 +244,10 @@ class Attributor(object):
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
                     # xf, af = self.get_augmentations(xf)
+                if self.use_instance_weights:
+                    wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
+                else:
+                    wr = 1
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
@@ -250,14 +258,15 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
-                lr = lr.mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
-                lf = lf.clamp(max=self.loss_null).mean()
-                loss = lr - self.lamb * lf
+                loss = (wr * (lr - lf + self.margin).clamp(min=0)).mean()
+                active = (lr - lf + self.margin > 0).float().mean()
                 # Done?
-                print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
-                if (self.max_steps is not None and step >= self.max_steps) or (
-                    lf > (1 - self.tol) * self.loss_null
+                print(
+                    f"    L = {lr.mean():.3f} vs {lf.mean():.3f} ({active:.2f})", end=""
+                )
+                if (self.max_steps is None and active < self.tol) or (
+                    self.max_steps is not None and step >= self.max_steps
                 ):
                     return model
                 # Step
@@ -287,6 +296,18 @@ class Attributor(object):
     def get_augmentations(self, x):
         x, a = self.augment(x)
         return x, a
+
+    @torch.inference_mode()
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
+        xi = ds.denormalize(xi)
+        xg = ds.denormalize(xg)
+        sim = self.image_sim_calc(xi, xg)
+        if not self.model.unconditional:
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
+        return weight
 
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):
@@ -363,32 +384,6 @@ class Attributor(object):
         pc = (sigma > threshold).float().mean()
         print(f"Estimated pc = {pc:.2f}")
         return pc.item()
-
-    @torch.inference_mode()
-    def estimate_null_loss(self, dl, num_estimates=200):
-        # Create initial (null) model
-        path = "--".join(self.method_path.split("--")[:-1] + ["pre"])
-        conf = OmegaConf.load(os.path.join(path, "configuration.yaml"))
-        model_module = importlib.import_module("models." + conf.model.name)
-        with self.fabric.init_module():
-            model = model_module.Model(conf.model, dl.dataset.meta)
-        model = self.fabric.setup(model)
-        model.eval()
-        # Iterate some batches
-        losses = []
-        for i, batch in enumerate(self.progbar(dl, desc="Null loss")):
-            _, x, y = batch[:3]
-            n, s = self.get_noise_info(x.size(), training=True)
-            xhat = self.get_model_pred(model, x, n, s, y)
-            l = self.get_model_loss(x, xhat, s)
-            losses.append(l)
-            if i + 1 >= num_estimates:
-                break
-        losses = torch.stack(losses, dim=-1)
-        # Get the average
-        loss_null = losses.mean()
-        print(f"Estimated L_null = {loss_null:.3f}")
-        return loss_null.item()
 
 
 ###########################################################################
