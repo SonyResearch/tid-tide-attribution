@@ -102,7 +102,8 @@ for job in args.jobs:
                 "xgen": xgen,
                 "extra": extra,
             }
-            print(f"  {job}  {method}  {pp}  ::  {len(x)}")
+            print(f"\r  {job}  {method}  {pp}  ::  {len(x)}          ", end="")
+    print()
 
 ###############################################################################
 
