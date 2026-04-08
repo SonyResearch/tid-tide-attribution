@@ -3,7 +3,7 @@ import torch
 from einops import rearrange, repeat
 from copy import deepcopy
 
-from utils import print_utils, pytorch_utils
+from utils import print_utils
 
 
 class Attributor(object):
@@ -16,9 +16,13 @@ class Attributor(object):
         method_path,
         device="cpu",
         approaches={
-            "ssis1": 10,
+            "ssis": 10,
             "das": 8,
-            "conddino": 4,
+            "dino": 7,
+            "clip": 6,
+            "dtrak": 4,
+            "cond": 2,
+            "finf": 2,
         },
         normtype="ranks",  # "ranks", "hi-lo"
         eps=1e-9,

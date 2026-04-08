@@ -4,13 +4,16 @@ from omegaconf import OmegaConf
 import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
+from scipy import stats
 
-from lib import augment
+from lib import augment, image_metrics
 from lib import tensor_ops as tops
 from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = True
 DEBUG_PARAM_NAMES = False
+DEBUG_NUM_INFER = 1200
+DEBUG_NUM_SAMPLES = 10
 
 
 ###########################################################################
@@ -30,7 +33,7 @@ class Attributor(object):
         batch_size=None,
         num_noises=100,
         lr_factor=10,
-        lamb=0.1,
+        lamb=0.3,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -54,6 +57,7 @@ class Attributor(object):
         use_aug=False,
         use_same_noise_train=False,
         use_same_noise_infer=True,
+        use_instance_weights=False,
         t_sched_train=None,
         t_sched_infer=0.7,
         use_loss_ratio=True,
@@ -67,9 +71,7 @@ class Attributor(object):
 
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
-        self.conf.training.optim.name = "sgd"
-        self.conf.training.optim.lr = 1
-        self.conf.training.optim.wd = 0
+        self.conf.training.optim.lr /= lr_factor
         self.lamb = lamb
         self.loss_null = loss_null
         self.tol = tolerance
@@ -78,12 +80,19 @@ class Attributor(object):
         self.use_aug = use_aug
         self.use_same_noise_train = use_same_noise_train
         self.use_same_noise_infer = use_same_noise_infer
+        self.use_instance_weights = use_instance_weights
         self.t_sched_train = t_sched_train
         self.t_sched_infer = t_sched_infer
         self.use_loss_ratio = use_loss_ratio
         self.eps = eps
 
         assert self.device == self.fabric.device
+        if self.use_instance_weights:
+            metric = "dino"
+            self.image_metrics = image_metrics.ImageMetrics(
+                which=metric, device=self.device
+            )
+            self.image_sim_calc = lambda x1, x2: self.image_metrics.calc(metric, x1, x2)
         if self.use_aug:
             self.augment = augment.Augmentations(self.conf.augmentation)
         self.progbar = lambda it, desc=None: print_utils.myprogbar(
@@ -153,10 +162,10 @@ class Attributor(object):
             model = self.compute_unlearning(model, dl_unlearn, xgen[i], ygen[i])
             # Inference (unlearned model)
             _, losses, _ = self.compute_inference_losses(
-                model, dl_inference, noiseinfo=noiseinfo
+                model, dl_inference, noiseinfo=noiseinfo, force_y=ygen[i]
             )
             loss_u.append(losses)
-            if DEBUG_MODE and i + 1 >= 3:
+            if DEBUG_MODE and i + 1 >= DEBUG_NUM_SAMPLES:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
@@ -169,6 +178,20 @@ class Attributor(object):
         if DEBUG_MODE:
             print("Scores")
             print(scores[0, :20])
+            basename, _ = os.path.splitext(os.path.basename(__file__))
+            path = self.method_path.replace("_" + basename, "_combi")
+            fn = os.path.join(path, "attrib-ids_all.pt")
+            _, _, refscores = torch.load(fn, weights_only=True, map_location="cpu")
+            refscores = refscores[: scores.size(0), : scores.size(1)]
+            rho = []
+            for i in range(scores.size(0)):
+                rho.append(
+                    stats.spearmanr(
+                        scores[i].cpu().numpy(), refscores[i].cpu().numpy()
+                    ).statistic
+                )
+            print("size =", list(scores.size()))
+            print(f"rho = {sum(rho) / len(rho):.3f}")
             sys.exit()
 
         # Get top-k
@@ -179,6 +202,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
+    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
@@ -214,7 +238,7 @@ class Attributor(object):
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
-            if DEBUG_MODE and num >= 500:
+            if DEBUG_MODE and num >= DEBUG_NUM_INFER:
                 break
         idxs = torch.cat(idxs, dim=0)
         losses = torch.cat(losses, dim=0)
@@ -242,6 +266,10 @@ class Attributor(object):
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
                     # xf, af = self.get_augmentations(xf)
+                if self.use_instance_weights:
+                    wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
+                else:
+                    wr = 1
                 # Predict
                 nr, sr = self.get_noise_info(xr.size(), training=True)
                 if self.use_same_noise_train:
@@ -252,7 +280,7 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
-                lr = lr.mean()
+                lr = (wr * lr).mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
                 lf = lf.clamp(max=self.loss_null).mean()
                 loss = lr - self.lamb * lf
@@ -289,6 +317,18 @@ class Attributor(object):
     def get_augmentations(self, x):
         x, a = self.augment(x)
         return x, a
+
+    @torch.inference_mode()
+    def get_instance_weight(self, ds, xi, yi, xg, yg, q=0.1):
+        xi = ds.denormalize(xi)
+        xg = ds.denormalize(xg)
+        sim = self.image_sim_calc(xi, xg)
+        if not self.model.unconditional:
+            sim += tops.cosine_similarity(yi, yg).clamp(min=0).sqrt()
+        thres = torch.quantile(sim, 1 - q)
+        weight = (sim <= thres).float()
+        weight /= weight.mean()
+        return weight
 
     @torch.inference_mode()
     def get_noise_info(self, size, training=False):

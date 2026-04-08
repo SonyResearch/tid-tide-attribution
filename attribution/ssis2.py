@@ -4,6 +4,7 @@ from omegaconf import OmegaConf
 import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
+from scipy import stats
 
 from lib import augment, image_metrics
 from lib import tensor_ops as tops
@@ -11,6 +12,8 @@ from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
 DEBUG_PARAM_NAMES = False
+DEBUG_NUM_INFER = 1200
+DEBUG_NUM_SAMPLES = 10
 
 
 ###########################################################################
@@ -30,7 +33,7 @@ class Attributor(object):
         batch_size=None,
         num_noises=100,
         lr_factor=10,
-        lamb=0.1,
+        lamb=0.4,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -162,7 +165,7 @@ class Attributor(object):
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
-            if DEBUG_MODE and i + 1 >= 3:
+            if DEBUG_MODE and i + 1 >= DEBUG_NUM_SAMPLES:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
@@ -175,6 +178,20 @@ class Attributor(object):
         if DEBUG_MODE:
             print("Scores")
             print(scores[0, :20])
+            basename, _ = os.path.splitext(os.path.basename(__file__))
+            path = self.method_path.replace("_" + basename, "_combi")
+            fn = os.path.join(path, "attrib-ids_all.pt")
+            _, _, refscores = torch.load(fn, weights_only=True, map_location="cpu")
+            refscores = refscores[: scores.size(0), : scores.size(1)]
+            rho = []
+            for i in range(scores.size(0)):
+                rho.append(
+                    stats.spearmanr(
+                        scores[i].cpu().numpy(), refscores[i].cpu().numpy()
+                    ).statistic
+                )
+            print("size =", list(scores.size()))
+            print(f"rho = {sum(rho) / len(rho):.3f}")
             sys.exit()
 
         # Get top-k
@@ -185,6 +202,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
+    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
@@ -220,7 +238,7 @@ class Attributor(object):
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
-            if DEBUG_MODE and num >= 500:
+            if DEBUG_MODE and num >= DEBUG_NUM_INFER:
                 break
         idxs = torch.cat(idxs, dim=0)
         losses = torch.cat(losses, dim=0)
