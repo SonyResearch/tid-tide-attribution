@@ -4,6 +4,7 @@ from omegaconf import OmegaConf
 import importlib
 from einops import rearrange, repeat
 from copy import deepcopy
+from scipy import stats
 
 from lib import augment, image_metrics
 from lib import tensor_ops as tops
@@ -11,6 +12,8 @@ from utils import print_utils, pytorch_utils
 
 DEBUG_MODE = False
 DEBUG_PARAM_NAMES = False
+DEBUG_NUM_INFER = 1200
+DEBUG_NUM_SAMPLES = 10
 
 
 ###########################################################################
@@ -30,8 +33,9 @@ class Attributor(object):
         batch_size=None,
         num_noises=100,
         lr_factor=10,
-        margin=0.5,
-        tolerance=0.03,
+        lamb=0.3,
+        loss_null="auto",
+        tolerance=0.05,
         max_steps=None,
         frozen_params=[
             "encoder.",
@@ -51,7 +55,7 @@ class Attributor(object):
             ".bias",
         ],
         use_aug=False,
-        use_same_noise_train=True,
+        use_same_noise_train=False,
         use_same_noise_infer=True,
         use_instance_weights=False,
         t_sched_train=None,
@@ -68,7 +72,8 @@ class Attributor(object):
         self.batch_size = num_noises if batch_size is None else batch_size
         self.num_noises = num_noises
         self.conf.training.optim.lr /= lr_factor
-        self.margin = margin
+        self.lamb = lamb
+        self.loss_null = loss_null
         self.tol = tolerance
         self.max_steps = max_steps
         self.frozen_params = frozen_params
@@ -139,6 +144,8 @@ class Attributor(object):
                 self.t_sched_train = tmp
             if self.t_sched_infer == "auto":
                 self.t_sched_infer = tmp
+        if self.loss_null == "auto":
+            self.loss_null = self.estimate_null_loss(dl_unlearn)
 
         # Inference (original model)
         print("Original losses...")
@@ -158,7 +165,7 @@ class Attributor(object):
                 model, dl_inference, noiseinfo=noiseinfo
             )
             loss_u.append(losses)
-            if DEBUG_MODE and i + 1 >= 3:
+            if DEBUG_MODE and i + 1 >= DEBUG_NUM_SAMPLES:
                 break
         loss_u = torch.stack(loss_u, dim=0)  # Ng,Nt,Nn
         if DEBUG_MODE:
@@ -171,6 +178,20 @@ class Attributor(object):
         if DEBUG_MODE:
             print("Scores")
             print(scores[0, :20])
+            basename, _ = os.path.splitext(os.path.basename(__file__))
+            path = self.method_path.replace("_" + basename, "_combi")
+            fn = os.path.join(path, "attrib-ids_all.pt")
+            _, _, refscores = torch.load(fn, weights_only=True, map_location="cpu")
+            refscores = refscores[: scores.size(0), : scores.size(1)]
+            rho = []
+            for i in range(scores.size(0)):
+                rho.append(
+                    stats.spearmanr(
+                        scores[i].cpu().numpy(), refscores[i].cpu().numpy()
+                    ).statistic
+                )
+            print("size =", list(scores.size()))
+            print(f"rho = {sum(rho) / len(rho):.3f}")
             sys.exit()
 
         # Get top-k
@@ -217,7 +238,7 @@ class Attributor(object):
             idxs.append(idx)
             losses.append(loss)
             num += len(loss)
-            if DEBUG_MODE and num >= 500:
+            if DEBUG_MODE and num >= DEBUG_NUM_INFER:
                 break
         idxs = torch.cat(idxs, dim=0)
         losses = torch.cat(losses, dim=0)
@@ -259,16 +280,15 @@ class Attributor(object):
                 xfhat = self.get_model_pred(model, xf, nf, sf, yf, a=af)
                 # Losses
                 lr = self.get_model_loss(xr, xrhat, sr)
+                lr = (wr * lr).mean()
                 lf = self.get_model_loss(xf, xfhat, sf)
-                loss = (wr * (lr - lf + self.margin).clamp(min=0)).mean()
-                active = (lr - lf + self.margin > 0).float().mean()
+                lf = lf.clamp(max=self.loss_null).mean()
+                loss = lr - self.lamb * lf
                 # Done?
-                print(
-                    f"    L = {lr.mean():.3f} vs {lf.mean():.3f} ({active:.2f})", end=""
-                )
-                if (self.max_steps is None and active < self.tol) or (
-                    self.max_steps is not None and step >= self.max_steps
-                ):
+                print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
+                if (
+                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
                 optim.zero_grad(set_to_none=True)
@@ -284,7 +304,7 @@ class Attributor(object):
             loss_t = loss_t.mean(-1)
         # Loss comparison
         if self.use_loss_ratio:
-            scores = (loss_u - loss_t) / (loss_u + loss_t + self.eps)
+            scores = (loss_u - loss_t) / (loss_t + self.eps)
         else:
             scores = loss_u - loss_t
         if self.use_same_noise_infer:
@@ -385,6 +405,32 @@ class Attributor(object):
         pc = (sigma > threshold).float().mean()
         print(f"Estimated pc = {pc:.2f}")
         return pc.item()
+
+    @torch.inference_mode()
+    def estimate_null_loss(self, dl, num_estimates=200):
+        # Create initial (null) model
+        path = "--".join(self.method_path.split("--")[:-1] + ["pre"])
+        conf = OmegaConf.load(os.path.join(path, "configuration.yaml"))
+        model_module = importlib.import_module("models." + conf.model.name)
+        with self.fabric.init_module():
+            model = model_module.Model(conf.model, dl.dataset.meta)
+        model = self.fabric.setup(model)
+        model.eval()
+        # Iterate some batches
+        losses = []
+        for i, batch in enumerate(self.progbar(dl, desc="Null loss")):
+            _, x, y = batch[:3]
+            n, s = self.get_noise_info(x.size(), training=True)
+            xhat = self.get_model_pred(model, x, n, s, y)
+            l = self.get_model_loss(x, xhat, s)
+            losses.append(l)
+            if i + 1 >= num_estimates:
+                break
+        losses = torch.stack(losses, dim=-1)
+        # Get the average
+        loss_null = losses.mean()
+        print(f"Estimated L_null = {loss_null:.3f}")
+        return loss_null.item()
 
 
 ###########################################################################

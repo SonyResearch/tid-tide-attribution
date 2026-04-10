@@ -33,7 +33,7 @@ class Attributor(object):
         batch_size=None,
         num_noises=100,
         lr_factor=10,
-        lamb=0.3,
+        lamb=0.2,
         loss_null="auto",
         tolerance=0.05,
         max_steps=None,
@@ -202,7 +202,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    # @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
@@ -265,7 +265,7 @@ class Attributor(object):
                 af = None
                 if self.use_aug:
                     xr, ar = self.get_augmentations(xr)
-                    # xf, af = self.get_augmentations(xf)
+                    xf, af = self.get_augmentations(xf)
                 if self.use_instance_weights:
                     wr = self.get_instance_weight(dl.dataset, xr, yr, xf, yf).clone()
                 else:
@@ -287,7 +287,7 @@ class Attributor(object):
                 # Done?
                 print(f"    L = {lr:.3f} vs {lf:.3f} ", end="")
                 if (
-                    self.max_steps is None and lf > (1 - self.tol) * self.loss_null
+                    self.max_steps is None and lf >= (1 - self.tol) * self.loss_null
                 ) or (self.max_steps is not None and step >= self.max_steps):
                     return model
                 # Step
@@ -336,7 +336,6 @@ class Attributor(object):
         if t_sched is None:
             s = torch.randn(size[0], device=self.device)
             sigma = (self.model.sigma_P_std * s + self.model.sigma_P_mean).exp()
-            sigma = sigma.sort(descending=True).values
         else:
             num = int(size[0] / t_sched)
             if training:
