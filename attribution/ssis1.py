@@ -202,7 +202,7 @@ class Attributor(object):
     ###########################################################################
 
     @torch.inference_mode()
-    # @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     def compute_inference_losses(self, model, dl, noiseinfo=None, force_y=None):
         # Need noiseinfo?
         if noiseinfo is None:
