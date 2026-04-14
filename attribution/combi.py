@@ -17,11 +17,11 @@ class Attributor(object):
         device="cpu",
         approaches={
             "ssis": 10,
-            "das": 8,
-            "dino": 7,
-            "clip": 6,
-            "dtrak": 4,
-            "cond": 2,
+            "das": 7,
+            "dtrak": 6,
+            "dino": 5,
+            "clip": 5,
+            "cond": 3,
             "finf": 2,
         },
         normtype="ranks",  # "ranks", "hi-lo"
