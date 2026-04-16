@@ -453,6 +453,9 @@ for res, name in todo:
         for metric in args.metrics:
             val_target = res[metric][method]["targets"]
             val_control = res[metric][method]["control"]
+            # if method == "usi":
+            #     val_target = 1 - val_target if val_target < 0.5 else val_target
+            #     val_control = 1 - val_control if val_control < 0.5 else val_control
             mu_target.append(val_target)
             mu_control.append(val_control)
             if name in ("Ratio", "Ratio-ci"):
@@ -511,12 +514,45 @@ if args.pval:
                     else:
                         p = pval[metric][m1][m2]
                         txt += f" ${p:.1e}$ "
-                        txt = (
-                            txt.replace("e", "\cdot 10^{")
-                            .replace("$ ", "}$ ")
-                            .replace("-0", " -")
-                        )
+                        # txt = (
+                        #     txt.replace("e", "\cdot 10^{")
+                        #     .replace("$ ", "}$ ")
+                        #     .replace("-0", " -")
+                        # )
                     print(txt, end="")
             print()
+    # Summary pval
+    # print("Summary p-values:")
+    # summary = {}
+    # for metric in auc.keys():
+    #     for m1 in pval_t[metric].keys():
+    #         if m1 not in summary:
+    #             summary[m1] = {}
+    #         for m2 in pval_t[metric][m1].keys():
+    #             if m2 not in summary[m1]:
+    #                 summary[m1][m2] = []
+    #             summary[m1][m2].append(pval_t[metric][m1][m2])
+    # for i, m1 in enumerate(summary.keys()):
+    #     methodname = METHOD_NAME[m1] if m1 in METHOD_NAME else m1
+    #     print(
+    #         f"   {methodname}" + " " * max(0, numchars - 4 - len(methodname)),
+    #         end="",
+    #     )
+    #     for j, m2 in enumerate(summary[m1].keys()):
+    #         txt = ""
+    #         if j >= i:
+    #             txt += "    -    "
+    #             txt += "            "
+    #         else:
+    #             p = sum(summary[m1][m2]) / len(summary[m1][m2])
+    #             # p = max(summary[m1][m2])
+    #             txt += f" ${p:.1e}$ "
+    #             # txt = (
+    #             #     txt.replace("e", "\cdot 10^{")
+    #             #     .replace("$ ", "}$ ")
+    #             #     .replace("-0", " -")
+    #             # )
+    #         print(txt, end="")
+    #     print()
 
 print("=" * 80)
