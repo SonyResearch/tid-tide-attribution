@@ -18,7 +18,12 @@ METHOD_NAME = {
     "random": "Rand",
     "dtrak": "DTRAK",
     "das": "DAS",
-    "unlearning": "Unlearn",
+    "usi": "AbU",
+    "ssis": "MUCC",
+    "finf": "Forward-INF",
+    "clip": "CLIP",
+    "dino": "DINO",
+    "cond": "Condition",
 }
 METHOD_COLOR = {
     "random": "k",
@@ -32,7 +37,7 @@ METRIC_NAME = {
     "euc": "Euclidean",
     "lpips": "LPIPS",
     "lpipss": "LPIPS",
-    "dino": "DINOv2",
+    "dino": "DINO",
     "clip": "CLIP",
     "sscd": "SSCD",
     "correl": "Correlation",
@@ -314,16 +319,20 @@ for i in range(overlap.size(0)):
 
 # Plot distributions
 fig, axes = plt.subplots(
-    len(args.metrics), 2, figsize=(6 * CM2I * 2, 5 * CM2I * len(args.metrics)), dpi=200
+    len(args.metrics) // 2,
+    2,
+    figsize=(6 * CM2I * 2, 5 * CM2I * len(args.metrics) / 2),
+    dpi=200,
 )
-for j, grp in enumerate(["targets", "control"]):
-    for i, metric in enumerate(args.metrics):
+i, j = 0, 0
+for _, grp in enumerate(["targets"]):
+    for _, metric in enumerate(args.metrics):
         metricname = METRIC_NAME[metric] if metric in METRIC_NAME else metric
         for method in args.methods:
             methodname = METHOD_NAME[method] if method in METHOD_NAME else method
             methodcolor = METHOD_COLOR[method] if method in METHOD_COLOR else None
             tmp = metrics[metric][method][grp].cpu()
-            density = stats.gaussian_kde(tmp.numpy(), bw_method=0.3)
+            density = stats.gaussian_kde(tmp.numpy(), bw_method=0.25)
             if method == "euc" or method == "lpips":
                 lo, hi = max(0, tmp.min() * 0.8), tmp.max() * 1.2
             else:
@@ -332,14 +341,20 @@ for j, grp in enumerate(["targets", "control"]):
             y = density(x)
             y /= sum(y)
             if method == "random":
-                axes[i, j].fill_between(x, x * 0, y, color="tab:gray", alpha=0.25)
+                axes[i, j].fill_between(x, x * 0, y, color="tab:gray", alpha=0.27)
             axes[i, j].plot(x, y, label=methodname, color=methodcolor, linewidth=1)
         axes[i, j].legend(fontsize=5)
         axes[i, j].xaxis.set_tick_params(labelsize=5)
         axes[i, j].yaxis.set_tick_params(labelsize=5)
         axes[i, j].yaxis.set_ticks([])
-        axes[i, j].set_xlabel(metricname + " - " + grp.capitalize(), fontsize=6)
+        axes[i, j].set_xlabel(metricname, fontsize=6)
         axes[i, j].set_ylabel("Density", fontsize=6)
+        j += 1
+        if j == 2:
+            i += 1
+            if i >= len(args.metrics) // 2:
+                break
+            j = 0
 plt.tight_layout()
 plt.savefig(fn_base + "_distrib" + fn_ext)
 

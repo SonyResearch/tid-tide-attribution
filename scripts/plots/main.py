@@ -18,6 +18,6 @@ cfg = {
 }
 
 # Call subscripts
-# image_pairs.run(cfg)
-dist_distrib.run(cfg)
+image_pairs.run(cfg)
+# dist_distrib.run(cfg)
 # image_changes.run(cfg)
