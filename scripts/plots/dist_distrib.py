@@ -11,11 +11,11 @@ FIGNAME = "example_distribs"
 PATH = "pointer_to/logs/"
 CONFIG_FILE = "cifar10_dit_edm_s???_k2.0_na20_sb0"
 SEEDS = [1, 2, 3, 4]
-METHOD = ["das", "cond"]
-METHODNAME = "Attribution Approach"
+METHOD = ["ssis", "finf"]
+METHODNAMES = ["MUCS", "Forward-INF"]
 METRIC = "ssim"
 METRICNAME = "Similarity (SSIM)"
-KERNEL_BW = 0.28
+KERNEL_BW = 0.25
 
 
 def run(cfg):
@@ -78,13 +78,12 @@ def run(cfg):
         figsize=(cfg["width"] * cfg["cm2i"] * 2, cfg["height"] * cfg["cm2i"] * 0.9),
         dpi=200,
     )
-    for i, (d_rand, d_meth, grp) in enumerate(
+    for i, (d_rand, d_meth, method_name) in enumerate(
         [
-            (dist_rand_target, dist_met1_target, "target"),
-            (dist_rand_target, dist_met2_target, "target"),
+            (dist_rand_target, dist_met1_target, METHODNAMES[0]),
+            (dist_rand_target, dist_met2_target, METHODNAMES[1]),
         ]
     ):
-        method_name = "Attribution 1" if i == 0 else "Attribution 2"
         x = torch.linspace(0, 1, 100).numpy()
         xref = 0.81
         ymax = 0
