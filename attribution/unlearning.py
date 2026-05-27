@@ -198,7 +198,9 @@ class Attributor(object):
 
         attrib_idx = torch.stack(attrib_idx)
         print(attrib_idx.shape)
-        return attrib_idx
+        dummy_idx = torch.zeros(0, dtype=torch.long)
+        dummy_scores = torch.zeros(0, dtype=torch.float)
+        return attrib_idx, dummy_idx, dummy_scores
 
     def run_attrib_per_sample(
         self, idx, sample_x, sample_y, dl_gen, dl_train, top_k_attrib, save_ckpt=False

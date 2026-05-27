@@ -160,9 +160,77 @@ if conf.training.ema is not None and conf.training.ema > 0:
 else:
     ema = None
 
+# Optional attribution embedding model
+attrib_helper = None
+if hasattr(conf, "attrib") and conf.attrib is not None and conf.attrib.enabled:
+    from attribution.rtattrib import ActivationProbe, ProbeConfig
+    from attribution.rtattrib import PoolingMLP, TwoTower, AttentionPool
+
+    in_dim = getattr(conf.attrib, "in_dim", None)
+    if in_dim is None:
+        if conf.attrib.kind in ["denoised", "pred_noise"]:
+            in_dim = int(ds_train.meta["image_size"][0])
+            conf.attrib.in_dim = in_dim
+        else:
+            raise ValueError(
+                "conf.attrib.in_dim must be set for residual features to avoid "
+                "LazyLinear under DDP"
+            )
+
+    if conf.attrib.arch == "two_tower":
+        attrib_model = TwoTower(
+            in_dim=conf.attrib.in_dim,
+            hidden_dim=conf.attrib.hidden_dim,
+            out_dim=conf.attrib.out_dim,
+            dropout=conf.attrib.dropout,
+            interaction=getattr(conf.attrib, "interaction", "dot"),
+        )
+        two_tower = True
+    else:
+        attrib_model = PoolingMLP(
+            in_dim=conf.attrib.in_dim,
+            hidden_dim=conf.attrib.hidden_dim,
+            out_dim=conf.attrib.out_dim,
+            dropout=conf.attrib.dropout,
+        )
+        two_tower = False
+
+    attrib_model = fabric.setup(attrib_model)
+    probe = None
+    attn_pool = None
+    if conf.attrib.kind == "residual":
+        probe_cfg = ProbeConfig(
+            kind=conf.attrib.kind,
+            module_name_contains=getattr(conf.attrib, "residual_patterns", None),
+            detach=True,
+        )
+        probe = ActivationProbe(model, probe_cfg)
+        # AttentionPool pools per-block residuals (B, N, C) -> (B, C)
+        # It needs the per-block feature dimension (C), not the concatenated dimension
+        # For transformer blocks, C is always num_channels (768 for this model)
+        attn_pool_dim = conf.model.arch.dit.num_channels if hasattr(conf, 'model') and hasattr(conf.model, 'arch') else in_dim
+        attn_pool = AttentionPool(attn_pool_dim, num_heads=4)
+        attn_pool = fabric.setup(attn_pool)
+
+    attrib_helper = {
+        "model": attrib_model,
+        "probe": probe,
+        "attn_pool": attn_pool,
+        "kind": conf.attrib.kind,
+        "temperature": conf.attrib.temperature,
+        "loss_weight": conf.attrib.loss_weight,
+        "detach_features": getattr(conf.attrib, "detach_features", True),
+        "two_tower": two_tower,
+        "num_views": getattr(conf.attrib, "num_views", 1),
+    }
+
 # Init optimizer & scheduler
 fabric.print("Init optimizer...")
 optim = pytorch_utils.get_optimizer(conf.training.optim, model)
+if attrib_helper is not None:
+    optim.add_param_group({"params": attrib_helper["model"].parameters()})
+    if attrib_helper["attn_pool"] is not None:
+        optim.add_param_group({"params": attrib_helper["attn_pool"].parameters()})
 optim = fabric.setup_optimizers(optim)
 sched, _ = pytorch_utils.get_scheduler(
     conf.training.optim,
@@ -221,6 +289,7 @@ trainer = trainer_module.Trainer(
     ema,
     optim,
     sched,
+    attrib_helper=attrib_helper,
     augment=augmentations,
     limit_batches=conf.limit_batches,
 )

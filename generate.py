@@ -247,6 +247,17 @@ with torch.inference_mode():
             )
             fn = os.path.splitext(args.fn_out)[0] + "_cross_seed_sim.pt"
             torch.save([cross_seed_sim, sim_max, sim_mean, sim_std], fn)
+        # Sort by idx so output order is always consistent regardless of DDP rank assignment.
+        # Both gpre and gpost apply DistributedSampler striding; sorting here means both
+        # always produce samples in ascending dataset-index order, so they always match.
+        sort_perm = torch.argsort(all_idx)
+        all_idx  = all_idx[sort_perm]
+        all_x    = all_x[sort_perm]
+        all_y    = all_y[sort_perm]
+        all_xgen = all_xgen[sort_perm]
+        for key in all_extra.keys():
+            all_extra[key] = all_extra[key][sort_perm]
+
         fabric.print("Save...")
         # pt save
         torch.save([all_idx, all_x, all_y, all_xgen, all_extra], args.fn_out)

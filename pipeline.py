@@ -52,7 +52,7 @@ args.num_gen = args.num_attrib + int(args.num_attrib * args.control_factor)
 
 # Define filenames
 confname = args.job
-jobname_base = f"{args.job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}_sb{args.subsample}"
+jobname_base = f"{args.job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}_sb{args.subsample}_g{args.ngpus}"
 jobname = f"{args.attrib}_{jobname_base}"
 logpath_pre = os.path.join(args.logpath, f"{jobname_base}--pre")
 logpath_post = os.path.join(args.logpath, f"{jobname_base}--post_{args.attrib}")
@@ -140,6 +140,7 @@ for instruct in args.what:
     if instruct == "tpost":
         call = f"python train.py --conf=configs/{confname}.yaml"
         call += f" data.remove_selected_datapoints={fn_attributed}"
+        call += f" attrib.enabled=false"
         if args.subsample > 0:
             call += f" data.subsample_train={args.subsample}"
         call = finalize(call, "post")
@@ -172,9 +173,9 @@ for ae in args_extra:
         arguments += [f"--{name} {val}"]
         overrided_names.append(name)
 if "partition" not in overrided_names:
-    arguments += ["--partition ds"]
+    arguments += ["--partition mt"]
 if "account" not in overrided_names:
-    arguments += ["--account ds"]
+    arguments += ["--account mt"]
 arguments += ["--nodes 1"]
 if "gres" not in overrided_names:
     arguments += [f"--gres gpu:{args.ngpus}"]

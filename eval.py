@@ -5,6 +5,8 @@ import matplotlib.pyplot as plt
 from sklearn import metrics as ir_metrics
 from scipy import stats
 import math
+import json
+import shutil
 
 from lib import flexdataset, image_metrics
 from utils import image_utils
@@ -569,5 +571,57 @@ if args.pval:
     #             # )
     #         print(txt, end="")
     #     print()
+
+###############################################################################
+# Save results to method-specific directories
+###############################################################################
+
+# Build results dictionary
+results = {
+    "auc": {metric: {method: auc[metric].get(method, {}) for method in args.methods}
+            for metric in args.metrics},
+    "ratio": {metric: {method: ratio[metric].get(method, {}) for method in args.methods}
+              for metric in args.metrics},
+    "ratio_ci": {metric: {method: ratio_ci[metric].get(method, {}) for method in args.methods}
+                 for metric in args.metrics},
+    "hit_rate": {metric: {method: hr[metric].get(method, {}) for method in args.metrics}
+                 for metric in args.metrics},
+}
+
+# Save to each method's log directory
+for method in args.methods:
+    if method == "ref":
+        continue
+
+    # Construct path to method's log directory
+    post_dir = os.path.join(args.logpath, args.jobs[0] + "--post_" + method)
+    os.makedirs(post_dir, exist_ok=True)
+
+    # Save JSON with metrics
+    json_path = os.path.join(post_dir, "eval_metrics.json")
+    with open(json_path, "w") as f:
+        # Convert numpy/torch values to Python floats for JSON serialization
+        results_serializable = {}
+        for metric_type in results:
+            results_serializable[metric_type] = {}
+            for metric in results[metric_type]:
+                results_serializable[metric_type][metric] = {}
+                for m in results[metric_type][metric]:
+                    if isinstance(results[metric_type][metric][m], dict):
+                        results_serializable[metric_type][metric][m] = {
+                            k: float(v) if isinstance(v, (float, torch.Tensor)) else v
+                            for k, v in results[metric_type][metric][m].items()
+                        }
+                    else:
+                        results_serializable[metric_type][metric][m] = results[metric_type][metric][m]
+        json.dump(results_serializable, f, indent=2)
+    print(f"Saved metrics to {json_path}")
+
+    # Copy PNG plots to method directory
+    for png_file in [fn_base + "_distrib" + fn_ext, fn_base + "_images-targets.png", fn_base + "_images-control.png"]:
+        if os.path.exists(png_file):
+            dst = os.path.join(post_dir, os.path.basename(png_file))
+            shutil.copy2(png_file, dst)
+            print(f"Copied {png_file} → {dst}")
 
 print("=" * 80)
