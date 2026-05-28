@@ -1,5 +1,5 @@
 from .models import PoolingMLP, TwoTower, AttentionPool
-from .hooks import ActivationProbe, ProbeConfig, run_with_probe, GradientProbe, run_with_gradient_probe
+from .hooks import ActivationProbe, ProbeConfig, run_with_probe, GradientProbe, run_with_gradient_probe, materialize_grad
 from .features import sample_sigma_and_noise, combine_residuals, outputs_to_features
 from attribution.rtattrib_method import Attributor
 
@@ -12,6 +12,7 @@ __all__ = [
     "run_with_probe",
     "GradientProbe",
     "run_with_gradient_probe",
+    "materialize_grad",
     "sample_sigma_and_noise",
     "combine_residuals",
     "outputs_to_features",

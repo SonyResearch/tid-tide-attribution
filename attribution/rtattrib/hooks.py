@@ -88,7 +88,14 @@ class GradientProbe:
     Covers torch.nn.Linear, torch.nn.Embedding, and torch.nn.LayerNorm.
     """
 
-    TARGET_TYPES = (torch.nn.Linear, torch.nn.Embedding, torch.nn.LayerNorm)
+    TARGET_TYPES = (
+        torch.nn.Linear,
+        torch.nn.Embedding,
+        torch.nn.LayerNorm,
+        torch.nn.InstanceNorm2d,
+        torch.nn.Conv2d,
+        torch.nn.ConvTranspose2d,
+    )
 
     def __init__(self, model):
         self.model = model
@@ -146,6 +153,49 @@ class GradientProbe:
             if grad_output and grad_output[0] is not None:
                 self._grad_outputs[name] = grad_output[0].detach()
         return _fn
+
+
+def materialize_grad(module: torch.nn.Module, a: torch.Tensor, g: torch.Tensor) -> Dict[str, torch.Tensor]:
+    """Reconstruct parameter gradients from captured (a, g) by replaying through the module.
+
+    For any deterministic module, running `module(a).backward(g)` yields the same
+    param.grad as the original backward pass, because `a` and `g` are exactly the
+    input activation and output pre-activation gradient recorded during that pass.
+
+    Works for: nn.Linear, nn.Conv2d, nn.ConvTranspose2d, nn.LayerNorm,
+               nn.InstanceNorm2d, nn.Embedding, and custom wrappers thereof.
+
+    Returns {param_name: reconstructed_grad} for parameters of this module only
+    (recurse=False).  Returns {} if the module has no learnable parameters or if
+    the output does not depend on any parameter (e.g. affine=False norms).
+    """
+    if a is None or g is None:
+        return {}
+    a = a.detach()
+    g = g.detach()
+
+    param_req = {}
+    for name, p in module.named_parameters(recurse=False):
+        param_req[name] = p.requires_grad
+        p.requires_grad_(True)
+        p.grad = None
+
+    grads = {}
+    try:
+        with torch.enable_grad():
+            out = module(a)
+            if not out.requires_grad:
+                return {}
+            out.backward(g)
+        for name, p in module.named_parameters(recurse=False):
+            if p.grad is not None:
+                grads[name] = p.grad.clone()
+    finally:
+        for name, p in module.named_parameters(recurse=False):
+            p.grad = None
+            p.requires_grad_(param_req[name])
+
+    return grads
 
 
 def run_with_gradient_probe(
