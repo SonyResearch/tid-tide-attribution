@@ -15,12 +15,11 @@ subfolder named "pt", nested by the last two indices...
 """
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--tmp_dir", type=str, default=None, required=True)
+parser.add_argument("--source_dir", type=str, default=None, required=True)
 parser.add_argument("--dest_dir", type=str, default=None, required=True)
 parser.add_argument("--images_folder", type=str, default="pt_files", required=False)
 parser.add_argument("--max_sample", type=int, default=5000, required=False)
 parser.add_argument("--num_examples", type=int, default=100, required=False)
-parser.add_argument("--njobs", type=int, default=-1)
 parser.add_argument("--image_size", type=int, default=64, required=False)
 parser.add_argument(
     "--path_clip_weights", type=str, default="pointer_to/cache/", required=False
@@ -55,14 +54,14 @@ crop = transforms.CenterCrop(args.image_size)
 
 print("Extracting data...")
 ds_train = dset.CocoCaptions(
-    root="/group2/ds/data/COCO-2017/train2017/",
-    annFile="/group2/ds/data/COCO-2017/annotations/captions_train2017.json",
+    root=os.path.join(args.source_dir, "train2017"),
+    annFile=os.path.join(args.source_dir, "annotations", "captions_train2017.json"),
     transform=COCO_transforms,
 )
 
 ds_test = dset.CocoCaptions(
-    root="/group2/ds/data/COCO-2017/val2017/",
-    annFile="/group2/ds/data/COCO-2017/annotations/captions_val2017.json",
+    root=os.path.join(args.source_dir, "val2017"),
+    annFile=os.path.join(args.source_dir, "annotations", "captions_val2017.json"),
     transform=COCO_transforms,
 )
 

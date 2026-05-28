@@ -1,4 +1,4 @@
-import sys, os, argparse
+import sys, os, argparse, csv
 import torch, torchvision
 from tqdm import tqdm
 import math
@@ -29,14 +29,14 @@ os.makedirs(args.dest_dir)
 
 # Get datasets
 print("Extracting data...")
-with open(os.path.join(args.source_dir, "metadata.csv")) as f:
-    lines = f.readlines()[1:]
 names, labels, splits = [], [], []
-for line in lines:
-    fields = line.split(",")
-    names.append(fields[0])
-    labels.append(fields[6])
-    splits.append(fields[7])
+with open(os.path.join(args.source_dir, "metadata.csv"), newline="") as f:
+    reader = csv.reader(f)
+    next(reader)  # skip header
+    for row in reader:
+        names.append(row[0])
+        labels.append(row[6])
+        splits.append(row[7])
 strlen_idx = len(str(len(names) - 1))
 
 # Create metadata
