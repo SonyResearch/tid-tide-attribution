@@ -69,7 +69,8 @@ class Attributor(object):
         # Load attention pooling model if enabled in config and present in checkpoint
         self.attn_pool = None
         use_attn_pool = getattr(attrib_conf, 'use_attn_pool', True)
-        if self.kind == "residual" and use_attn_pool and os.path.exists(fn_embed):
+        if self.kind == "residual" and use_attn_pool:
+            assert os.path.exists(fn_embed), "Attention pooling enabled but no checkpoint found with attn_pool weights"
             state = torch.load(fn_embed, map_location="cpu", weights_only=False)
             if isinstance(state, dict) and "attn_pool" in state:
                 attn_pool_dim = conf.model.arch.dit.num_channels if hasattr(conf, 'model') and hasattr(conf.model, 'arch') else 768
