@@ -205,12 +205,10 @@ if hasattr(conf, "attrib") and conf.attrib is not None and conf.attrib.enabled:
             detach=True,
         )
         probe = ActivationProbe(model, probe_cfg)
-        # AttentionPool pools per-block residuals (B, N, C) -> (B, C)
-        # It needs the per-block feature dimension (C), not the concatenated dimension
-        # For transformer blocks, C is always num_channels (768 for this model)
-        attn_pool_dim = conf.model.arch.dit.num_channels if hasattr(conf, 'model') and hasattr(conf.model, 'arch') else in_dim
-        attn_pool = AttentionPool(attn_pool_dim, num_heads=4)
-        attn_pool = fabric.setup(attn_pool)
+        if getattr(conf.attrib, 'use_attn_pool', True):
+            attn_pool_dim = conf.model.arch.dit.num_channels if hasattr(conf, 'model') and hasattr(conf.model, 'arch') else in_dim
+            attn_pool = AttentionPool(attn_pool_dim, num_heads=4)
+            attn_pool = fabric.setup(attn_pool)
 
     attrib_helper = {
         "model": attrib_model,

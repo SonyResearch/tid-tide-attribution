@@ -135,10 +135,11 @@ class Attributor(object):
         self.embed_model.eval()
 
         # ------------------------------------------------------------------
-        # Attention pooling (only for kind=="residual")
+        # Attention pooling (only for kind=="residual" and use_attn_pool==True)
         # ------------------------------------------------------------------
         self.attn_pool = None
-        if self.kind == "residual" and os.path.exists(fn_embed):
+        use_attn_pool = getattr(attrib_conf, 'use_attn_pool', True)
+        if self.kind == "residual" and use_attn_pool and os.path.exists(fn_embed):
             state = torch.load(fn_embed, map_location="cpu", weights_only=False)
             if isinstance(state, dict) and "attn_pool" in state:
                 attn_pool_dim = (
