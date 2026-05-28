@@ -104,6 +104,7 @@ attrib:
   loss_weight: 1.0
   detach_features: true
   use_attn_pool: true
+  residual_combine: "cat"  # "cat" or "add"
   num_views: 2
   similarity_metric: "cosine"  # "cosine" or "dot"
   heatmap_every: 1

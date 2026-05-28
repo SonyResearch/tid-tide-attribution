@@ -4,8 +4,8 @@ import torch.nn.functional as F
 
 from attribution.rtattrib import ActivationProbe, ProbeConfig
 from attribution.rtattrib import PoolingMLP, TwoTower, AttentionPool
+from attribution.rtattrib.features import sample_sigma_and_noise, outputs_to_features
 from attribution.rtattrib.hooks import run_with_probe
-from attribution.rtattrib.models import spatial_average_pool
 from utils import pytorch_utils
 
 
@@ -33,6 +33,7 @@ class Attributor(object):
         self.kind = attrib_conf.kind
         self.temperature = attrib_conf.temperature
         self.similarity_metric = getattr(attrib_conf, "similarity_metric", "cosine")
+        self.residual_combine = getattr(attrib_conf, "residual_combine", "cat")
 
         # Build embedding model
         if attrib_conf.arch == "two_tower":
@@ -57,10 +58,8 @@ class Attributor(object):
         if os.path.exists(fn_embed):
             state = torch.load(fn_embed, map_location="cpu", weights_only=False)
             if isinstance(state, dict) and "model" in state:
-                # New format with model and attn_pool
                 self.embed_model.load_state_dict(state["model"])
             else:
-                # Old format with just model state dict
                 self.embed_model.load_state_dict(state)
 
         self.embed_model = self.embed_model.to(self.device)
@@ -181,49 +180,6 @@ class Attributor(object):
         return ret_idx.cpu(), train_idx.cpu(), scores.cpu()
 
     def _extract_features(self, x, y):
-        sigma, x_noisy = _sample_sigma_and_noise(self.model, x)
+        sigma, x_noisy = sample_sigma_and_noise(self.model, x)
         outputs = run_with_probe(self.model, x_noisy, sigma.view(-1), y=y, a=None, probe=self.probe)
-        if self.kind == "denoised":
-            feat = outputs["denoised"]
-        elif self.kind == "pred_noise":
-            feat = outputs["pred_noise"]
-        elif self.kind == "residual":
-            feat = _combine_residuals(outputs.get("residual", {}), attn_pool=self.attn_pool)
-        else:
-            raise ValueError(f"Unknown kind: {self.kind}")
-        return feat
-
-
-def _sample_sigma_and_noise(model, x):
-    model_base = model.module if hasattr(model, "module") else model
-    if hasattr(model_base, "sigma_P_mean") and hasattr(model_base, "sigma_P_std"):
-        s = torch.randn([len(x), 1, 1, 1], device=x.device)
-        sigma = (model_base.sigma_P_std * s + model_base.sigma_P_mean).exp()
-    elif hasattr(model_base, "sigma") and hasattr(model_base, "epsilon_t"):
-        s = torch.rand([len(x), 1, 1, 1], device=x.device)
-        sigma = model_base.sigma(1 + s * (model_base.epsilon_t - 1))
-    else:
-        raise NotImplementedError("Unknown noise schedule for model")
-    noise = sigma * torch.randn_like(x)
-    return sigma, x + noise
-
-
-def _combine_residuals(residual_dict, attn_pool=None):
-    """Pool residual activations using attention pooling or spatial averaging.
-
-    For 3D tensors (sequence features), prefers learned attention pooling.
-    Falls back to spatial averaging for other tensor shapes.
-    """
-    if not residual_dict:
-        raise ValueError("Residual activations are empty; check hook patterns")
-    pooled = []
-    for val in residual_dict.values():
-        if val.ndim == 3 and attn_pool is not None:
-            # Use learned attention pooling for sequence features (B, N, C)
-            pooled.append(attn_pool(val))
-        else:
-            # Fall back to spatial averaging for other shapes
-            pooled.append(spatial_average_pool(val))
-    if len(pooled) == 1:
-        return pooled[0]
-    return torch.cat(pooled, dim=1)
+        return outputs_to_features(outputs, self.kind, attn_pool=self.attn_pool, combine=self.residual_combine)

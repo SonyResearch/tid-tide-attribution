@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 from utils import pytorch_utils, print_utils
+from attribution.rtattrib.features import sample_sigma_and_noise, outputs_to_features
 
 
 ###############################################################################
@@ -280,7 +281,7 @@ class Trainer(object):
         view_embs_k = []
 
         for view_idx in range(num_views):
-            sigma, x_noisy = self._sample_sigma_and_noise(x)
+            sigma, x_noisy = sample_sigma_and_noise(self.model, x)
             with torch.inference_mode():
                 out = run_with_probe(
                     self.model,
@@ -410,40 +411,10 @@ class Trainer(object):
         fig.savefig(fn_base + ".png", dpi=150)
         plt.close(fig)
 
-    def _sample_sigma_and_noise(self, x):
-        model = self.model.module if hasattr(self.model, "module") else self.model
-        if hasattr(model, "sigma_P_mean") and hasattr(model, "sigma_P_std"):
-            s = torch.randn([len(x), 1, 1, 1], device=x.device)
-            sigma = (model.sigma_P_std * s + model.sigma_P_mean).exp()
-        elif hasattr(model, "sigma") and hasattr(model, "epsilon_t"):
-            s = torch.rand([len(x), 1, 1, 1], device=x.device)
-            sigma = model.sigma(1 + s * (model.epsilon_t - 1))
-        else:
-            raise NotImplementedError("Unknown noise schedule for model")
-        noise = sigma * torch.randn_like(x)
-        return sigma, x + noise
-
     def _select_features(self, outputs, kind):
-        if kind == "denoised":
-            return outputs["denoised"]
-        if kind == "pred_noise":
-            return outputs["pred_noise"]
-        if kind == "residual":
-            from attribution.rtattrib.models import spatial_average_pool
-            residuals = outputs.get("residual", {})
-            if not residuals:
-                raise ValueError("Residual activations are empty; check hook patterns")
-            pooled = []
-            attn_pool = self.attrib_helper.get("attn_pool") if self.attrib_helper else None
-            for val in residuals.values():
-                if val.ndim == 3 and attn_pool is not None:
-                    # Use learned attention pooling for sequence features
-                    pooled.append(attn_pool(val))
-                else:
-                    # Use spatial averaging for other shapes
-                    pooled.append(spatial_average_pool(val))
-            return pooled[0] if len(pooled) == 1 else torch.cat(pooled, dim=1)
-        raise ValueError(f"Unknown feature kind: {kind}")
+        attn_pool = self.attrib_helper.get("attn_pool") if self.attrib_helper else None
+        combine = getattr(self.attrib_helper.get("conf_attrib"), 'residual_combine', 'cat') if self.attrib_helper else 'cat'
+        return outputs_to_features(outputs, kind, attn_pool=attn_pool, combine=combine)
 
     ###########################################################################
 

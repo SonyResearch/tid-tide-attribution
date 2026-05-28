@@ -1,5 +1,6 @@
 from .models import PoolingMLP, TwoTower, AttentionPool
 from .hooks import ActivationProbe, ProbeConfig, run_with_probe
+from .features import sample_sigma_and_noise, combine_residuals, outputs_to_features
 from attribution.rtattrib_method import Attributor
 
 __all__ = [
@@ -9,5 +10,8 @@ __all__ = [
     "ActivationProbe",
     "ProbeConfig",
     "run_with_probe",
+    "sample_sigma_and_noise",
+    "combine_residuals",
+    "outputs_to_features",
     "Attributor",
 ]

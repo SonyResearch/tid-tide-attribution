@@ -220,6 +220,7 @@ if hasattr(conf, "attrib") and conf.attrib is not None and conf.attrib.enabled:
         "detach_features": getattr(conf.attrib, "detach_features", True),
         "two_tower": two_tower,
         "num_views": getattr(conf.attrib, "num_views", 1),
+        "conf_attrib": conf.attrib,
     }
 
 # Init optimizer & scheduler
