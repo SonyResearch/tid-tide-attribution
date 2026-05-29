@@ -268,6 +268,29 @@ else:
     fabric.print(f"  Loaded {fn_ckpt}")
     fabric.print(f"  [epoch={start_epoch}, cost_best={cost_best:.3f}]")
 
+    if attrib_helper is not None:
+        fn_attr = os.path.join(conf.path.logs, "attrib_model.pt")
+        if not os.path.exists(fn_attr):
+            raise RuntimeError(
+                f"Resuming with attrib model but {fn_attr} not found. "
+                "Cannot resume without the saved attribution MLP weights."
+            )
+        fabric.print("Loading attrib model...")
+        attr_state = torch.load(fn_attr, map_location="cpu", weights_only=False)
+        attrib_epoch = attr_state.get("epoch")
+        if attrib_epoch != start_epoch:
+            raise RuntimeError(
+                f"attrib_model.pt epoch ({attrib_epoch}) does not match "
+                f"diffusion checkpoint epoch ({start_epoch}). "
+                "The checkpoints are out of sync."
+            )
+        m = attrib_helper["model"]
+        (m.module if hasattr(m, "module") else m).load_state_dict(attr_state["model"])
+        if attrib_helper.get("attn_pool") is not None and "attn_pool" in attr_state:
+            p = attrib_helper["attn_pool"]
+            (p.module if hasattr(p, "module") else p).load_state_dict(attr_state["attn_pool"])
+        fabric.print(f"  Loaded attrib_model.pt (epoch={attrib_epoch})")
+
 ###############################################################################
 # Train loop
 ###############################################################################
