@@ -450,6 +450,7 @@ class Trainer(object):
             self.fabric.save(fn_best, state)
         if self.attrib_helper is not None and self.attrib_helper["model"] is not None:
             fn_attr = os.path.join(self.all_conf.path.logs, "attrib_model.pt")
+            fn_attr_best = os.path.join(self.all_conf.path.logs, "attrib_model_best.pt")
             attr_state = {
                 "model": self.attrib_helper["model"].state_dict(),
                 "epoch": epoch + 1,
@@ -457,6 +458,8 @@ class Trainer(object):
             if self.attrib_helper.get("attn_pool") is not None:
                 attr_state["attn_pool"] = self.attrib_helper["attn_pool"].state_dict()
             self.fabric.save(fn_attr, attr_state)
+            if is_best:
+                self.fabric.save(fn_attr_best, attr_state)
         if (
             self.conf.checkpoint_mult_epoch is not None
             and (epoch + 1) % self.conf.checkpoint_mult_epoch == 0
