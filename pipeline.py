@@ -113,6 +113,8 @@ for instruct in args.what:
         call = f"python train.py --conf=configs/{confname}.yaml"
         if args.subsample > 0:
             call += f" data.subsample_train={args.subsample}"
+        if args.use_last_ckpt:
+            call += f" checkpoint={logpath_pre}/checkpoint_last.ckpt"
         call = finalize(call, "pre")
         lines.append(call)
 
