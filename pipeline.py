@@ -20,6 +20,7 @@ parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
+parser.add_argument("--low_priority", action="store_true")
 parser.add_argument("--ngpus", type=int, default=1, required=False)
 parser.add_argument("--base_job", type=str, default=None, required=False,
                     help="Base job whose pre-dir holds reference samples.pt "
@@ -201,6 +202,8 @@ if "gres" not in overrided_names:
     arguments += [f"--gres gpu:{args.ngpus}"]
 if "ntasks-per-node" not in overrided_names:
     arguments += [f"--ntasks-per-node {args.ngpus}"]
+if args.low_priority:
+    arguments += ["--nice 100"]
 
 # Prepare sh file
 if args.sbatch:
