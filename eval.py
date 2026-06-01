@@ -55,15 +55,16 @@ NUM_REF_ROLLS = 10
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument("--outpath", type=str, default="pointer_to/eval_results/", required=False)
 parser.add_argument(
     "--cachepath", type=str, default="pointer_to/cache/", required=False
 )
 parser.add_argument("--jobs", type=str, default=None, required=True)
 parser.add_argument("--methods", type=str, default=None, required=True)
 parser.add_argument(
-    "--metrics", type=str, default="ssim,sscd,lpipss,clip,dino", required=False
+    "--metrics", type=str, default="ssim,sscd,lpipss,clip", required=False
 )
-parser.add_argument("--fn_out", type=str, default="erase.png", required=False)
+parser.add_argument("--fn_out", type=str, default=None, required=False)
 parser.add_argument("--device", type=str, default="cuda", required=False)
 parser.add_argument("--calc_ref", action="store_true")
 parser.add_argument("--pval", action="store_true")
@@ -72,6 +73,10 @@ args = parser.parse_args()
 args.jobs = args.jobs.split(",")
 args.methods = args.methods.split(",")
 args.metrics = args.metrics.split(",")
+os.makedirs(args.outpath, exist_ok=True)
+if args.fn_out is None:
+    args.fn_out = os.path.join(args.outpath, "eval.png")
+os.makedirs(os.path.dirname(os.path.abspath(args.fn_out)), exist_ok=True)
 fn_base, fn_ext = os.path.splitext(args.fn_out)
 assert "random" in args.methods, 'The "random" method must be included'
 
@@ -573,55 +578,51 @@ if args.pval:
     #     print()
 
 ###############################################################################
-# Save results to method-specific directories
+# Save results
 ###############################################################################
 
-# Build results dictionary
-results = {
-    "auc": {metric: {method: auc[metric].get(method, {}) for method in args.methods}
-            for metric in args.metrics},
-    "ratio": {metric: {method: ratio[metric].get(method, {}) for method in args.methods}
-              for metric in args.metrics},
-    "ratio_ci": {metric: {method: ratio_ci[metric].get(method, {}) for method in args.methods}
-                 for metric in args.metrics},
-    "hit_rate": {metric: {method: hr[metric].get(method, {}) for method in args.metrics}
-                 for metric in args.metrics},
-}
+def _to_serializable(v):
+    if isinstance(v, (float, int)):
+        return v
+    if isinstance(v, torch.Tensor):
+        return float(v)
+    return v
 
-# Save to each method's log directory
+# Build combined results dictionary (all methods in one object)
+results = {}
+for metric_type, data_dict in [("auc", auc), ("ratio", ratio), ("ratio_ci", ratio_ci), ("hit_rate", hr)]:
+    results[metric_type] = {}
+    for metric in args.metrics:
+        results[metric_type][metric] = {}
+        for method in args.methods:
+            if method == "ref":
+                continue
+            raw = data_dict[metric].get(method, {})
+            if isinstance(raw, dict):
+                results[metric_type][metric][method] = {k: _to_serializable(v) for k, v in raw.items()}
+            else:
+                results[metric_type][metric][method] = _to_serializable(raw)
+
+# Save combined JSON to outpath
+combined_json_path = os.path.join(args.outpath, os.path.basename(fn_base) + ".json")
+with open(combined_json_path, "w") as f:
+    json.dump(results, f, indent=2)
+print(f"Saved combined metrics to {combined_json_path}")
+
+# Also save per-method JSON to each method's log directory
 for method in args.methods:
     if method == "ref":
         continue
-
-    # Construct path to method's log directory
     post_dir = os.path.join(args.logpath, args.jobs[0] + "--post_" + method)
     os.makedirs(post_dir, exist_ok=True)
-
-    # Save JSON with metrics
+    method_results = {}
+    for metric_type in results:
+        method_results[metric_type] = {}
+        for metric in results[metric_type]:
+            method_results[metric_type][metric] = results[metric_type][metric].get(method, {})
     json_path = os.path.join(post_dir, "eval_metrics.json")
     with open(json_path, "w") as f:
-        # Convert numpy/torch values to Python floats for JSON serialization
-        results_serializable = {}
-        for metric_type in results:
-            results_serializable[metric_type] = {}
-            for metric in results[metric_type]:
-                results_serializable[metric_type][metric] = {}
-                for m in results[metric_type][metric]:
-                    if isinstance(results[metric_type][metric][m], dict):
-                        results_serializable[metric_type][metric][m] = {
-                            k: float(v) if isinstance(v, (float, torch.Tensor)) else v
-                            for k, v in results[metric_type][metric][m].items()
-                        }
-                    else:
-                        results_serializable[metric_type][metric][m] = results[metric_type][metric][m]
-        json.dump(results_serializable, f, indent=2)
+        json.dump(method_results, f, indent=2)
     print(f"Saved metrics to {json_path}")
-
-    # Copy PNG plots to method directory
-    for png_file in [fn_base + "_distrib" + fn_ext, fn_base + "_images-targets.png", fn_base + "_images-control.png"]:
-        if os.path.exists(png_file):
-            dst = os.path.join(post_dir, os.path.basename(png_file))
-            shutil.copy2(png_file, dst)
-            print(f"Copied {png_file} → {dst}")
 
 print("=" * 80)
