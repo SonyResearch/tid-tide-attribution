@@ -20,12 +20,10 @@ If attrib_model_posthoc.pt already exists, MLP training is skipped.
 
 import os
 import torch
-import torch.nn.functional as F
 
-from attribution.rtattrib import ActivationProbe, ProbeConfig
-from attribution.rtattrib import PoolingMLP, TwoTower, AttentionPool
-from attribution.rtattrib.features import sample_sigma_and_noise, outputs_to_features
-from attribution.rtattrib.hooks import run_with_probe
+from attribution.rtattrib.attrib_utils import (
+    build_embed_model, build_attn_pool, build_probe, extract_features, attribute,
+)
 from attribution.rtattrib.losses import multi_view_info_nce
 
 
@@ -52,52 +50,23 @@ class Attributor:
             self.fabric.load(ckpt_file, {"ema": self.model})
             self.model.eval()
 
-        self.kind             = attrib_conf.kind
-        self.temperature      = attrib_conf.temperature
-        self.loss_weight      = attrib_conf.loss_weight
-        self.num_views        = max(1, int(getattr(attrib_conf, "num_views", 2)))
+        self.kind              = attrib_conf.kind
+        self.temperature       = attrib_conf.temperature
+        self.loss_weight       = attrib_conf.loss_weight
+        self.num_views         = max(1, int(getattr(attrib_conf, "num_views", 2)))
         self.similarity_metric = getattr(attrib_conf, "similarity_metric", "cosine")
-        self.residual_combine = getattr(attrib_conf, "residual_combine", "cat")
+        self.residual_combine  = getattr(attrib_conf, "residual_combine", "cat")
+        self.num_aug           = int(getattr(attrib_conf, "num_aug", 1))
+        self.align_noise       = bool(getattr(attrib_conf, "align_noise", False))
 
         self.posthoc_epochs = int(getattr(attrib_conf, "posthoc_epochs", 100))
         self.posthoc_lr     = float(getattr(attrib_conf, "posthoc_lr", 1e-4))
 
-        # Build MLP (fresh weights — no pre-training checkpoint loaded)
-        if attrib_conf.arch == "two_tower":
-            self.embed_model = TwoTower(
-                in_dim=getattr(attrib_conf, "in_dim", None),
-                hidden_dim=attrib_conf.hidden_dim,
-                out_dim=attrib_conf.out_dim,
-                dropout=attrib_conf.dropout,
-                interaction=self.similarity_metric,
-            )
-        else:
-            self.embed_model = PoolingMLP(
-                in_dim=getattr(attrib_conf, "in_dim", None),
-                hidden_dim=attrib_conf.hidden_dim,
-                out_dim=attrib_conf.out_dim,
-                dropout=attrib_conf.dropout,
-            )
-        self.embed_model = self.fabric.setup(self.embed_model)
-
-        # Attention pooling (fresh weights)
-        self.attn_pool = None
-        if self.kind == "residual" and getattr(attrib_conf, "use_attn_pool", True):
-            attn_pool_dim = (
-                conf.model.arch.dit.num_channels
-                if hasattr(conf, "model") and hasattr(conf.model, "arch")
-                else 768
-            )
-            self.attn_pool = AttentionPool(attn_pool_dim, num_heads=4)
-            self.attn_pool = self.fabric.setup(self.attn_pool)
-
-        # Activation probe
-        probe_cfg = ProbeConfig(
-            kind=self.kind,
-            module_name_contains=getattr(attrib_conf, "residual_patterns", None),
-            detach=True,
-        )
-        self.probe = ActivationProbe(self.model, probe_cfg) if self.kind == "residual" else None
+        # Build MLP and attention pool (fresh weights — no pre-training checkpoint)
+        self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
+        attn_pool = build_attn_pool(conf, attrib_conf)
+        self.attn_pool = self.fabric.setup(attn_pool) if attn_pool is not None else None
+        self.probe = build_probe(self.model, attrib_conf)
 
     # ------------------------------------------------------------------
 
@@ -172,15 +141,9 @@ class Attributor:
                 x, y = x.to(self.device), y.to(self.device)
                 view_embs = []
                 for _ in range(self.num_views):
-                    sigma, x_noisy = sample_sigma_and_noise(self.model, x)
-                    with torch.inference_mode():
-                        out = run_with_probe(
-                            self.model, x_noisy, sigma.view(-1),
-                            y=y, a=None, probe=self.probe,
-                        )
-                    feat = outputs_to_features(
-                        out, self.kind, attn_pool=self.attn_pool,
-                        combine=self.residual_combine,
+                    feat = extract_features(
+                        self.model, x, y, self.kind, self.probe,
+                        self.attn_pool, self.residual_combine,
                     )
                     view_embs.append(self.embed_model(feat))
                 loss = multi_view_info_nce(
@@ -224,65 +187,21 @@ class Attributor:
 
     # ------------------------------------------------------------------
 
-    @torch.inference_mode()
     def _attribute(self, dl_train, xgen, ygen, top_k_attrib):
-        test_embs = []
-        for i in range(len(xgen)):
-            xq = xgen[i].unsqueeze(0).to(self.device)
-            yq = ygen[i].unsqueeze(0).to(self.device)
-            test_embs.append(self.embed_model(self._extract_features(xq, yq)))
-        test_embs = torch.cat(test_embs, dim=0)
+        def extract_fn(x, y, aug=None):
+            return extract_features(
+                self.model, x, y, self.kind, self.probe,
+                self.attn_pool, self.residual_combine, aug=aug,
+            )
 
-        train_embs, train_idx = [], []
-        for batch in dl_train:
-            idx, x, y = batch[:3]
-            x, y = x.to(self.device), y.to(self.device)
-            train_embs.append(self.embed_model(self._extract_features(x, y)))
-            train_idx.append(idx)
-        train_embs = torch.cat(train_embs, dim=0)
-        train_idx  = torch.cat(train_idx,  dim=0)
-
-        # All-gather across DDP ranks
-        all_n = self.fabric.all_gather(
-            torch.tensor([train_idx.shape[0]], device=self.device, dtype=torch.long)
-        ).flatten()
-        max_n, local_n = int(all_n.max().item()), train_idx.shape[0]
-        if local_n < max_n:
-            pad = max_n - local_n
-            train_idx  = torch.cat([train_idx,  torch.full((pad,), -1, device=self.device, dtype=train_idx.dtype)])
-            train_embs = torch.cat([train_embs, torch.zeros((pad, train_embs.shape[1]), device=self.device, dtype=train_embs.dtype)])
-
-        gathered_idx  = self.fabric.all_gather(train_idx)
-        gathered_embs = self.fabric.all_gather(train_embs)
-        idx_parts, emb_parts = [], []
-        for i in range(gathered_idx.shape[0]):
-            n_i = int(all_n[i].item())
-            if n_i > 0:
-                idx_parts.append(gathered_idx[i][:n_i])
-                emb_parts.append(gathered_embs[i][:n_i])
-        train_idx  = torch.cat(idx_parts)  if idx_parts else train_idx[:0]
-        train_embs = torch.cat(emb_parts)  if emb_parts else train_embs[:0]
-
-        if self.similarity_metric == "cosine":
-            scores = F.normalize(test_embs, dim=-1) @ F.normalize(train_embs, dim=-1).t()
-        elif self.similarity_metric == "dot":
-            scores = test_embs @ train_embs.t()
-        else:
-            raise ValueError(f"Unknown similarity_metric: {self.similarity_metric}")
-
-        ret_idx = torch.stack([
-            train_idx[scores[i].argsort(descending=True)[:top_k_attrib]]
-            for i in range(len(xgen))
-        ])
-        return ret_idx.cpu(), train_idx.cpu(), scores.cpu()
-
-    def _extract_features(self, x, y):
-        sigma, x_noisy = sample_sigma_and_noise(self.model, x)
-        outputs = run_with_probe(
-            self.model, x_noisy, sigma.view(-1), y=y, a=None, probe=self.probe
-        )
-        return outputs_to_features(
-            outputs, self.kind, attn_pool=self.attn_pool, combine=self.residual_combine
+        return attribute(
+            self.embed_model, dl_train, xgen, ygen,
+            self.device, self.fabric, extract_fn,
+            self.similarity_metric, top_k_attrib,
+            symmetric=True,
+            num_aug=self.num_aug,
+            align_noise=self.align_noise,
+            model=self.model,
         )
 
 
