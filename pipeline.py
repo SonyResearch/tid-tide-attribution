@@ -3,6 +3,9 @@ import sys, os, argparse
 EXECUTE_CALLS = True
 NEED_TRAK_ENV = ("dtrak", "das")
 
+# Methods that run attribution/rtattrib_posthoc.py directly (no pre-dir needed).
+POSTHOC_ATTRIB_METHODS = {"rtattrib_posthoc"}
+
 # Load arguments
 parser = argparse.ArgumentParser()
 parser.add_argument("--what", type=str, default=None, required=True)
@@ -18,6 +21,9 @@ parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
 parser.add_argument("--sbatch", action="store_true")
 parser.add_argument("--ngpus", type=int, default=1, required=False)
+parser.add_argument("--base_job", type=str, default=None, required=False,
+                    help="Base job whose pre-dir holds reference samples.pt "
+                         "(for posthoc methods that skip tpre/gpre)")
 args, args_extra = parser.parse_known_args()
 
 # Check what to do
@@ -56,7 +62,12 @@ jobname_base = f"{args.job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}
 jobname = f"{args.attrib}_{jobname_base}"
 logpath_pre = os.path.join(args.logpath, f"{jobname_base}--pre")
 logpath_post = os.path.join(args.logpath, f"{jobname_base}--post_{args.attrib}")
-fn_samples_pre = f"{logpath_pre}/samples.pt"
+# For posthoc methods, reference samples come from the base pre-dir (--base_job).
+if args.base_job is not None:
+    base_jobname = f"{args.base_job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}_sb{args.subsample}_g{args.ngpus}"
+    fn_samples_pre = os.path.join(args.logpath, f"{base_jobname}--pre", "samples.pt")
+else:
+    fn_samples_pre = f"{logpath_pre}/samples.pt"
 fn_samples_post = f"{logpath_post}/samples.pt"
 fn_attributed = f"{logpath_post}/attrib-ids.pt"
 fn_sh = os.path.join(args.logpath, "tmp", f"{jobname}.sh")
@@ -131,11 +142,18 @@ for instruct in args.what:
         # lines.append("rm -rf " + logpath_post)
         # lines.append("mkdir " + logpath_post)
         lines.append("python scripts/prepare_folder.py " + logpath_post + " post")
-        call = f"python attrib.py --method={args.attrib}" + get_arg_checkpoint("pre")
-        call += f" --fn_samples={fn_samples_pre}"
-        call += f" --fn_out={fn_attributed}"
-        call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
-        call = finalize(call, "pre", in_trak_env=args.attrib in NEED_TRAK_ENV)
+        if args.attrib in POSTHOC_ATTRIB_METHODS:
+            call = f"python -m attribution.rtattrib_posthoc"
+            call += f" --conf=configs/{confname}.yaml"
+            call += f" --fn_out={fn_attributed}"
+            call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
+            call = finalize(call, "pre")
+        else:
+            call = f"python attrib.py --method={args.attrib}" + get_arg_checkpoint("pre")
+            call += f" --fn_samples={fn_samples_pre}"
+            call += f" --fn_out={fn_attributed}"
+            call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
+            call = finalize(call, "pre", in_trak_env=args.attrib in NEED_TRAK_ENV)
         lines.append(call)
 
     # Train 2nd model
