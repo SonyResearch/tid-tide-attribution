@@ -10,6 +10,14 @@ from attribution.rtattrib.features import sample_sigma_and_noise, outputs_to_fea
 ###############################################################################
 
 
+def _grad_norm(parameters):
+    """L2 norm of gradients across all parameters (skips params with no grad)."""
+    grads = [p.grad for p in parameters if p.grad is not None]
+    if not grads:
+        return torch.tensor(0.0)
+    return torch.stack([g.detach().norm() for g in grads]).norm()
+
+
 def get_checkpoint_names(path, prefix="checkpoint"):
     fn_last = os.path.join(path, prefix + "_last.ckpt")
     fn_best = os.path.join(path, prefix + "_best.ckpt")
@@ -261,6 +269,16 @@ class Trainer(object):
                         param.grad, nan=0, posinf=1e5, neginf=-1e5, out=param.grad
                     )
             #"""
+            # Log gradient norms for attribution MLP and attn_pool
+            if self.attrib_helper is not None:
+                if self.attrib_helper.get("model") is not None:
+                    logdict_iter["grad_norm_mlp"] = _grad_norm(
+                        self.attrib_helper["model"].parameters()
+                    )
+                if self.attrib_helper.get("attn_pool") is not None:
+                    logdict_iter["grad_norm_attn_pool"] = _grad_norm(
+                        self.attrib_helper["attn_pool"].parameters()
+                    )
             self.optim.step()
         # Log more info
         with torch.inference_mode():
@@ -292,8 +310,6 @@ class Trainer(object):
                     probe=helper["probe"],
                 )
             feat = self._select_features(out, helper["kind"])
-            if helper["detach_features"]:
-                feat = feat.detach()
 
             attrib_model = helper["model"]
             if helper["two_tower"]:
