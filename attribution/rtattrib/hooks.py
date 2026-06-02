@@ -141,10 +141,15 @@ class GradientProbe:
         self.disable()
 
     def _fwd_hook(self, name):
-        def _fn(_module, inp, _out):
+        def _fn(module, inp, _out):
             # inp[0]: (B, ..., in_features) for Linear/LayerNorm, or (B, ...) int for Embedding
             if inp and inp[0] is not None:
-                self._inputs[name] = inp[0].detach()
+                a = inp[0]
+                if isinstance(module, torch.nn.Embedding) and not a.is_floating_point():
+                    # Convert integer indices to one-hot so (a, g) is trackable.
+                    # ∇W = one_hot(idx)^T @ g, matching the true sparse embedding gradient.
+                    a = torch.nn.functional.one_hot(a, num_classes=module.num_embeddings).float()
+                self._inputs[name] = a.detach()
         return _fn
 
     def _bwd_hook(self, name):
@@ -183,7 +188,11 @@ def materialize_grad(module: torch.nn.Module, a: torch.Tensor, g: torch.Tensor) 
     grads = {}
     try:
         with torch.enable_grad():
-            out = module(a)
+            if isinstance(module, torch.nn.Embedding) and a.is_floating_point():
+                # a is one-hot float: use matrix multiply to replay (module(int) won't accept floats)
+                out = a @ module.weight
+            else:
+                out = module(a)
             if not out.requires_grad:
                 return {}
             out.backward(g)

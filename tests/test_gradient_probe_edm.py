@@ -76,7 +76,7 @@ def collect_factorized_grads(model, x, y):
     result = {}
     for layer_name, (a, g) in probe.get_factorized_gradients().items():
         module = named.get(layer_name)
-        if module is None:
+        if module is None or a is None or g is None:
             continue
         for param_name, grad in materialize_grad(module, a, g).items():
             result[(layer_name, param_name)] = grad
@@ -134,6 +134,28 @@ def run():
         print(f"{len(common)} parameters passed, but {missed} were not captured by the probe.")
     else:
         print("FAILED — see rows above.")
+
+    # Full named_parameters audit: list every param that is not verified or failed
+    failed_keys  = {(ln, pn) for ln, pn in common
+                    if (trad[(ln,pn)] - facto[(ln,pn)]).abs().max().item() >= 1e-4}
+    verified_keys = set(common)
+    all_param_keys = {(ln, pn)
+                      for ln, mod in model.named_modules()
+                      for pn, _ in mod.named_parameters(recurse=False)}
+    not_verified = sorted(all_param_keys - verified_keys)
+
+    print()
+    print("=" * 60)
+    print("Parameters not verified or failed:")
+    print("=" * 60)
+    for ln, pn in sorted(failed_keys):
+        print(f"  FAIL     {ln}.{pn}")
+    for ln, pn in not_verified:
+        print(f"  UNVERIFIED  {ln}.{pn}")
+    if not failed_keys and not not_verified:
+        print("  (none)")
+
+    if not all_ok:
         sys.exit(1)
 
 
