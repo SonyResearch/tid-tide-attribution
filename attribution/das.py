@@ -15,7 +15,7 @@ from torch.func import vmap, grad
 
 os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
-FORCE_ALL_CALCS = True
+FORCE_ALL_CALCS = False
 
 import trak
 
@@ -39,6 +39,18 @@ p = CudaProjector(
 )
 print("Output from projector: ", p.project(x, model_id=0))
 del p, x
+
+
+def _detect_resume_row(path, n_rows, proj_dim):
+    """Return the index of the first uncomputed row (0 = start fresh, n_rows = complete)."""
+    if not os.path.exists(path):
+        return 0
+    arr = np.memmap(path, dtype=np.float32, mode="r", shape=(n_rows, proj_dim))
+    nonzero = np.any(arr != 0, axis=1)
+    if nonzero.all():
+        return n_rows
+    zero_rows = np.where(~nonzero)[0]
+    return int(zero_rows[0])
 
 
 class Attributor(object):
@@ -142,31 +154,47 @@ class Attributor(object):
         print("Sigma values for computing loss: ", timesteps.tolist())
 
         # Computing loss for training set
-        error_train = self.get_train_loss(dl_train, timesteps)
-        error_train = self.load_error(error_train)
+        error_train_path = os.path.join(self.method_path, "das_error_train.npy")
+        if not FORCE_ALL_CALCS and os.path.exists(error_train_path):
+            self.fabric.print("Loading previously computed train error")
+            error_train = torch.from_numpy(np.load(error_train_path))
+        else:
+            error_train = self.get_train_loss(dl_train, timesteps)
+            error_train = self.load_error(error_train)
+            np.save(error_train_path, error_train.numpy())
+            self.fabric.print(f"Saved train error to {error_train_path}")
 
         # for training set
         train_grad_path = os.path.join(self.method_path, "das_train_grads.npy")
-        if FORCE_ALL_CALCS or not os.path.exists(train_grad_path):
-            self.fabric.print("Computing gradients for training set")
-            train_dstore_keys = np.memmap(
-                train_grad_path,
-                dtype=np.float32,
-                mode="w+",
-                shape=(len(ds_train), self.proj_dim),
-            )
-            self.train_idx = self.get_grads(
-                dl_train, timesteps, projector, train_dstore_keys, return_idx=True
-            )
-        else:
+        n_train = len(ds_train)
+        start_row = 0 if FORCE_ALL_CALCS else _detect_resume_row(
+            train_grad_path, n_train, self.proj_dim
+        )
+        if start_row >= n_train:
             self.fabric.print("Loading gradients previously computed for training set")
             train_dstore_keys = np.memmap(
-                train_grad_path,
-                dtype=np.float32,
-                mode="r",
-                shape=(len(ds_train), self.proj_dim),
+                train_grad_path, dtype=np.float32, mode="r",
+                shape=(n_train, self.proj_dim),
             )
             self.train_idx = self.get_all_idx(dl_train)
+        else:
+            if start_row == 0:
+                self.fabric.print("Computing gradients for training set")
+                mode = "w+"
+            else:
+                self.fabric.print(
+                    f"Resuming gradient computation from row {start_row} / {n_train}"
+                )
+                mode = "r+"
+            train_dstore_keys = np.memmap(
+                train_grad_path, dtype=np.float32, mode=mode,
+                shape=(n_train, self.proj_dim),
+            )
+            start_batch = start_row // self.batch_size
+            self.train_idx = self.get_grads(
+                dl_train, timesteps, projector, train_dstore_keys,
+                return_idx=True, start_batch=start_batch,
+            )
 
         # for generation attrib set
         gen_grad_path = os.path.join(self.method_path, "das_gen_grads.npy")
@@ -260,7 +288,8 @@ class Attributor(object):
         return batch_loss_list
 
     def get_grads(
-        self, dataloader, timesteps, projector, dstore_keys, return_idx=False
+        self, dataloader, timesteps, projector, dstore_keys, return_idx=False,
+        start_batch=0,
     ):
 
         params = {
@@ -307,6 +336,9 @@ class Attributor(object):
 
                 bsz = x.shape[0]
                 all_idx.append(idx)
+
+                if step < start_batch:
+                    continue
 
                 for index_t, t in enumerate(timesteps):
                     tsteps = torch.tensor([t] * bsz, device=self.device)
