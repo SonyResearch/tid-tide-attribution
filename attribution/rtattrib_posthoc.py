@@ -15,7 +15,8 @@ Checkpoints saved to posthoc_ckpt_dir:
   attrib_model_posthoc.pt       — last epoch (used for resume)
   attrib_model_posthoc_best.pt  — best l_attr epoch
 
-If attrib_model_posthoc.pt already exists, MLP training is skipped.
+If attrib_model_posthoc.pt already exists and epoch >= posthoc_epochs, training is skipped.
+If it exists with epoch < posthoc_epochs (partial run / preemption), training resumes from that epoch.
 """
 
 import os
@@ -83,7 +84,7 @@ class Attributor:
     def _fn_best(self):
         return os.path.join(self.method_path, "attrib_model_posthoc_best.pt")
 
-    def _save(self, epoch, cost_best, is_best):
+    def _save(self, epoch, cost_best, is_best, optim=None):
         state = {
             "model": self.embed_model.state_dict(),
             "epoch": epoch,
@@ -91,50 +92,77 @@ class Attributor:
         }
         if self.attn_pool is not None:
             state["attn_pool"] = self.attn_pool.state_dict()
+        if optim is not None:
+            state["optim"] = optim.state_dict()
         self.fabric.save(self._fn_last(), state)
         if is_best:
             self.fabric.save(self._fn_best(), state)
 
-    def _load(self, path):
+    def _load(self, path, optim=None):
         state = torch.load(path, map_location="cpu", weights_only=False)
         m = self.embed_model
         (m.module if hasattr(m, "module") else m).load_state_dict(state["model"])
         if self.attn_pool is not None and "attn_pool" in state:
             p = self.attn_pool
             (p.module if hasattr(p, "module") else p).load_state_dict(state["attn_pool"])
+        if optim is not None and "optim" in state:
+            optim.load_state_dict(state["optim"])
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
 
     def _train_mlp(self, dl_train):
         fn_last = self._fn_last()
+        start_epoch = 0
+        cost_best = float("inf")
 
-        # Skip if already fully trained
-        if os.path.exists(fn_last):
-            ep, _ = self._load(fn_last)
-            if ep >= self.posthoc_epochs:
-                self.fabric.print(f"[rtattrib_posthoc] Loaded {fn_last} (epoch={ep}), skipping training.")
-                self.embed_model.eval()
-                if self.attn_pool is not None:
-                    self.attn_pool.eval()
-                return
-            self.fabric.print(f"[rtattrib_posthoc] Found checkpoint at epoch={ep} < {self.posthoc_epochs}, retraining from scratch.")
-
-        self.fabric.print(
-            f"[rtattrib_posthoc] Training MLP: {self.posthoc_epochs} epochs, "
-            f"lr={self.posthoc_lr}, lw={self.loss_weight}, views={self.num_views}"
-        )
+        # Build optimizer first — required before restoring its state
         params = list(self.embed_model.parameters())
         if self.attn_pool is not None:
             params += list(self.attn_pool.parameters())
         optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=0.01)
         optim = self.fabric.setup_optimizers(optim)
 
+        if os.path.exists(fn_last):
+            saved = torch.load(fn_last, map_location="cpu", weights_only=False)
+            saved_epoch = saved.get("epoch", 0)
+
+            if saved_epoch >= self.posthoc_epochs:
+                # Training complete — restore model weights and return
+                self._load(fn_last)
+                self.fabric.print(
+                    f"[rtattrib_posthoc] Loaded {fn_last} (epoch={saved_epoch}), skipping training."
+                )
+                self.embed_model.eval()
+                if self.attn_pool is not None:
+                    self.attn_pool.eval()
+                return
+
+            if "optim" not in saved:
+                # Partial checkpoint without optimizer state — cannot resume safely
+                self.fabric.print(
+                    f"[rtattrib_posthoc] Checkpoint (epoch={saved_epoch}) has no optimizer state "
+                    f"— retraining from scratch."
+                )
+                # start_epoch stays 0; model and optimizer remain freshly initialised
+            else:
+                # Valid partial checkpoint — resume from saved epoch
+                start_epoch, cost_best = self._load(fn_last, optim=optim)
+                self.fabric.print(
+                    f"[rtattrib_posthoc] Resuming MLP from epoch {start_epoch}/{self.posthoc_epochs}, "
+                    f"cost_best={cost_best:.4f}"
+                )
+
+        if start_epoch == 0:
+            self.fabric.print(
+                f"[rtattrib_posthoc] Training MLP: {self.posthoc_epochs} epochs, "
+                f"lr={self.posthoc_lr}, lw={self.loss_weight}, views={self.num_views}"
+            )
+
         self.embed_model.train()
         if self.attn_pool is not None:
             self.attn_pool.train()
 
         import time
-        cost_best = float("inf")
-        for epoch in range(self.posthoc_epochs):
+        for epoch in range(start_epoch, self.posthoc_epochs):
             t0 = time.time()
             epoch_loss, n_batches = 0.0, 0
             for batch in dl_train:
@@ -162,7 +190,7 @@ class Attributor:
             is_best = avg < cost_best
             if is_best:
                 cost_best = avg
-            self._save(epoch + 1, cost_best, is_best)
+            self._save(epoch + 1, cost_best, is_best, optim=optim)
 
             elapsed = time.time() - t0
             step = epoch + 1
