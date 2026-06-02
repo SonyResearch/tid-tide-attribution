@@ -150,7 +150,7 @@ for instruct in args.what:
             call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
             call = finalize(call, "pre")
         else:
-            call = f"python attrib.py --method={args.attrib}" + get_arg_checkpoint("pre")
+            call = f"python -u attrib.py --method={args.attrib}" + get_arg_checkpoint("pre")
             call += f" --fn_samples={fn_samples_pre}"
             call += f" --fn_out={fn_attributed}"
             call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
@@ -203,7 +203,7 @@ if "gres" not in overrided_names:
 if "ntasks-per-node" not in overrided_names:
     arguments += [f"--ntasks-per-node {args.ngpus}"]
 if args.low_priority:
-    arguments += ["--nice 100"]
+    arguments += ["--nice=100"]
 
 # Prepare sh file
 if args.sbatch:
