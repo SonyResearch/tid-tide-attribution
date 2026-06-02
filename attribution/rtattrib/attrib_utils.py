@@ -83,14 +83,16 @@ def extract_features(model, x, y, kind, probe, attn_pool, residual_combine, aug=
 # TTA / noise alignment helpers
 # ---------------------------------------------------------------------------
 
-def _sample_shared_augmentations(model, img_shape, device, n_aug):
+def _sample_shared_augmentations(model, img_shape, device, n_aug, use_schedule=False):
     """Pre-generate n_aug (sigma, epsilon) pairs to share across all samples.
 
     Every sample in the same split will receive the exact same noise tensor
     epsilon_i for augmentation i (broadcast over the batch dimension).
 
     Args:
-        img_shape: (C, H, W) of a single image (used to allocate epsilon).
+        img_shape:     (C, H, W) of a single image (used to allocate epsilon).
+        use_schedule:  if True, space sigmas evenly along the EDM rho schedule
+                       (sigma_max → sigma_min) instead of sampling from the prior.
 
     Returns:
         List of n_aug (sigma, epsilon) tuples:
@@ -100,17 +102,33 @@ def _sample_shared_augmentations(model, img_shape, device, n_aug):
     model_base = model.module if hasattr(model, "module") else model
     C, H, W = img_shape[-3:]
     augs = []
-    for _ in range(n_aug):
-        if hasattr(model_base, "sigma_P_mean") and hasattr(model_base, "sigma_P_std"):
-            s     = torch.randn([1, 1, 1, 1], device=device)
-            sigma = (model_base.sigma_P_std * s + model_base.sigma_P_mean).exp()
-        elif hasattr(model_base, "sigma") and hasattr(model_base, "epsilon_t"):
-            s     = torch.rand([1, 1, 1, 1], device=device)
-            sigma = model_base.sigma(1 + s * (model_base.epsilon_t - 1))
-        else:
-            raise NotImplementedError("Unknown noise schedule for model")
-        epsilon = torch.randn(1, C, H, W, device=device)
-        augs.append((sigma, epsilon))
+
+    if use_schedule:
+        sigma_max = model_base.sampler.sigma_max
+        sigma_min = model_base.sampler.sigma_min
+        rho       = model_base.sampler.rho
+        idx    = torch.arange(n_aug, device=device, dtype=torch.float32)
+        sigmas = (
+            sigma_max ** (1 / rho)
+            + idx / max(n_aug - 1, 1)
+            * (sigma_min ** (1 / rho) - sigma_max ** (1 / rho))
+        ) ** rho
+        for i in range(n_aug):
+            sigma   = sigmas[i].reshape(1, 1, 1, 1)
+            epsilon = torch.randn(1, C, H, W, device=device)
+            augs.append((sigma, epsilon))
+    else:
+        for _ in range(n_aug):
+            if hasattr(model_base, "sigma_P_mean") and hasattr(model_base, "sigma_P_std"):
+                s     = torch.randn([1, 1, 1, 1], device=device)
+                sigma = (model_base.sigma_P_std * s + model_base.sigma_P_mean).exp()
+            elif hasattr(model_base, "sigma") and hasattr(model_base, "epsilon_t"):
+                s     = torch.rand([1, 1, 1, 1], device=device)
+                sigma = model_base.sigma(1 + s * (model_base.epsilon_t - 1))
+            else:
+                raise NotImplementedError("Unknown noise schedule for model")
+            epsilon = torch.randn(1, C, H, W, device=device)
+            augs.append((sigma, epsilon))
     return augs
 
 
@@ -164,6 +182,7 @@ def attribute(
     symmetric=False,
     num_aug=1,
     align_noise=False,
+    use_schedule_aug=False,
     model=None,
 ):
     """Compute attribution scores and return top-k training indices.
@@ -183,6 +202,9 @@ def attribute(
                             Default 1 preserves original behaviour.
         align_noise:        if True, all samples within each split (train/test)
                             share the same set of sigma levels. Default False.
+        use_schedule_aug:   if True, space augmentation sigmas evenly along the
+                            EDM rho schedule instead of sampling from the prior.
+                            Requires align_noise=True and num_aug > 1.
         model:              diffusion model; required when align_noise=True.
 
     Returns:
@@ -193,8 +215,8 @@ def attribute(
     if align_noise and num_aug > 1:
         assert model is not None, "model must be provided when align_noise=True"
         img_shape   = xgen[0].shape          # (C, H, W)
-        test_augs   = _sample_shared_augmentations(model, img_shape, device, num_aug)
-        train_augs  = _sample_shared_augmentations(model, img_shape, device, num_aug)
+        test_augs   = _sample_shared_augmentations(model, img_shape, device, num_aug, use_schedule=use_schedule_aug)
+        train_augs  = _sample_shared_augmentations(model, img_shape, device, num_aug, use_schedule=use_schedule_aug)
     else:
         test_augs = train_augs = None
 

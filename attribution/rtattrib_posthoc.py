@@ -58,6 +58,7 @@ class Attributor:
         self.residual_combine  = getattr(attrib_conf, "residual_combine", "cat")
         self.num_aug           = int(getattr(attrib_conf, "num_aug", 1))
         self.align_noise       = bool(getattr(attrib_conf, "align_noise", False))
+        self.use_schedule_aug  = bool(getattr(attrib_conf, "use_schedule_aug", False))
 
         self.posthoc_epochs = int(getattr(attrib_conf, "posthoc_epochs", 100))
         self.posthoc_lr     = float(getattr(attrib_conf, "posthoc_lr", 1e-4))
@@ -201,6 +202,7 @@ class Attributor:
             symmetric=True,
             num_aug=self.num_aug,
             align_noise=self.align_noise,
+            use_schedule_aug=self.use_schedule_aug,
             model=self.model,
         )
 
