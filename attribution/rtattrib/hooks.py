@@ -161,50 +161,99 @@ class GradientProbe:
 
 
 def materialize_grad(module: torch.nn.Module, a: torch.Tensor, g: torch.Tensor) -> Dict[str, torch.Tensor]:
-    """Reconstruct parameter gradients from captured (a, g) by replaying through the module.
+    """Reconstruct parameter gradients from probe's (a, g) using closed-form formulas.
 
-    For any deterministic module, running `module(a).backward(g)` yields the same
-    param.grad as the original backward pass, because `a` and `g` are exactly the
-    input activation and output pre-activation gradient recorded during that pass.
-
-    Works for: nn.Linear, nn.Conv2d, nn.ConvTranspose2d, nn.LayerNorm,
-               nn.InstanceNorm2d, nn.Embedding, and custom wrappers thereof.
+    Never calls the module or any backward pass.  Only the module *type* is
+    inspected to pick the right gradient formula.
 
     Returns {param_name: reconstructed_grad} for parameters of this module only
-    (recurse=False).  Returns {} if the module has no learnable parameters or if
-    the output does not depend on any parameter (e.g. affine=False norms).
+    (recurse=False).  Returns {} for unsupported types or parameter-less layers.
     """
     if a is None or g is None:
         return {}
-    a = a.detach()
-    g = g.detach()
 
-    param_req = {}
-    for name, p in module.named_parameters(recurse=False):
-        param_req[name] = p.requires_grad
-        p.requires_grad_(True)
-        p.grad = None
+    import torch.nn.functional as F  # local to avoid circular import at module level
 
-    grads = {}
-    try:
-        with torch.enable_grad():
-            if isinstance(module, torch.nn.Embedding) and a.is_floating_point():
-                # a is one-hot float: use matrix multiply to replay (module(int) won't accept floats)
-                out = a @ module.weight
-            else:
-                out = module(a)
-            if not out.requires_grad:
-                return {}
-            out.backward(g)
-        for name, p in module.named_parameters(recurse=False):
-            if p.grad is not None:
-                grads[name] = p.grad.clone()
-    finally:
-        for name, p in module.named_parameters(recurse=False):
-            p.grad = None
-            p.requires_grad_(param_req[name])
+    # Embedding: two cases depending on what the probe captured as 'a'
+    if isinstance(module, torch.nn.Embedding):
+        gf = g.float().detach().reshape(-1, g.shape[-1])  # (B*T, embed_dim)
+        if a.is_floating_point():
+            # a is a float representation (e.g. one-hot): ∇W = a^T @ g
+            af = a.float().detach().reshape(-1, a.shape[-1])  # (B*T, vocab)
+            return {"weight": af.T @ gf}
+        else:
+            # a is integer indices: ∇W[i] = Σ_{pos: a[pos]==i} g[pos]
+            idx    = a.detach().reshape(-1).long()
+            grad_w = torch.zeros_like(module.weight)
+            grad_w.index_add_(0, idx, gf)
+            return {"weight": grad_w}
 
-    return grads
+    if not a.is_floating_point():
+        return {}
+
+    a = a.float().detach()
+    g = g.float().detach()
+    B = a.shape[0]
+
+    if isinstance(module, torch.nn.Linear):
+        a_flat = a.reshape(-1, a.shape[-1])           # (B*T, in_dim)
+        g_flat = g.reshape(-1, g.shape[-1])           # (B*T, out_dim)
+        result = {"weight": g_flat.T @ a_flat}
+        if module.bias is not None:
+            result["bias"] = g_flat.sum(0)
+        return result
+
+    if isinstance(module, torch.nn.Conv2d):
+        x_unf  = F.unfold(a, kernel_size=module.kernel_size,
+                          dilation=module.dilation, padding=module.padding,
+                          stride=module.stride)                    # (B, C_in*kH*kW, L)
+        g_flat = g.reshape(B, g.shape[1], -1)                     # (B, C_out, L)
+        grad_w = torch.bmm(g_flat, x_unf.mT).sum(0)              # (C_out, C_in*kH*kW)
+        result = {"weight": grad_w.reshape_as(module.weight)}
+        if module.bias is not None:
+            result["bias"] = g_flat.sum(dim=[0, 2])
+        return result
+
+    if isinstance(module, torch.nn.ConvTranspose2d) and all(p == 0 for p in module.padding):
+        kH, kW = module.kernel_size
+        sH, sW = module.stride
+        dH, dW = module.dilation
+        H, W, C_out = a.shape[2], a.shape[3], g.shape[1]
+        x_flat = a.reshape(B, a.shape[1], H * W)                  # (B, C_in, L)
+        patches = [
+            g[:, :, ki*dH:ki*dH + H*sH:sH, kj*dW:kj*dW + W*sW:sW].reshape(B, C_out, -1)
+            for ki in range(kH) for kj in range(kW)
+        ]
+        g_unf  = torch.stack(patches, dim=2).reshape(B, C_out * kH * kW, H * W)
+        grad_w = torch.bmm(x_flat, g_unf.mT).sum(0)               # (C_in, C_out*kH*kW)
+        result = {"weight": grad_w.reshape_as(module.weight)}
+        if module.bias is not None:
+            result["bias"] = g.reshape(B, C_out, -1).sum(dim=[0, 2])
+        return result
+
+    if isinstance(module, torch.nn.LayerNorm):
+        x_norm   = F.layer_norm(a, module.normalized_shape,
+                                weight=None, bias=None, eps=module.eps)
+        sum_dims = list(range(a.ndim - len(module.normalized_shape)))
+        result = {}
+        if module.weight is not None:
+            result["weight"] = (g * x_norm).sum(sum_dims)
+        if module.bias is not None:
+            result["bias"] = g.sum(sum_dims)
+        return result
+
+    if isinstance(module, torch.nn.InstanceNorm2d) and module.affine:
+        mean   = a.mean(dim=[2, 3], keepdim=True)
+        var    = a.var(dim=[2, 3], keepdim=True, unbiased=False)
+        x_norm = (a - mean) / (var + module.eps).sqrt()
+        result = {}
+        if module.weight is not None:
+            result["weight"] = (g * x_norm).sum(dim=[0, 2, 3])
+        if module.bias is not None:
+            result["bias"] = g.sum(dim=[0, 2, 3])
+        return result
+
+    return {}
 
 
 def run_with_gradient_probe(
