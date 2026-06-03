@@ -19,6 +19,7 @@ from attribution.attrib_utils import compute_loss
 import torch
 import torch.nn as nn
 from torch.func import vmap
+from torch.utils.checkpoint import checkpoint
 
 from attribution.rtattrib.hooks import GradientProbe
 
@@ -64,7 +65,8 @@ class TestModel(nn.Module):
         if x.dim() < 2: # For vmap test, add a dummy sequence dimension
             x = x.unsqueeze(0)  # (1, 8)
         x = self.embed(x).unsqueeze(1).expand(-1, 6, -1)  # (B, T, 32)
-        x = self.block(x)
+        # x = self.block(x)
+        x = checkpoint(self.block, x)  # Test that checkpointing works with GradientProbe
         return self.head(x.mean(1))                        # (B, 4)
 
 
@@ -149,28 +151,29 @@ def run():
     facto = collect_factorized_grads(model, x, target)
     facto_ps = collect_factorized_grads_persample(model, x, target)
 
-    weights = dict(model.named_parameters())
-    buffers = dict(model.named_buffers())
-    grads_fn = torch.func.grad(compute_loss, has_aux=False, argnums=1)    
-    gs = vmap(grads_fn,
-                in_dims=(None, None, None, 0, 0),
-                randomness='different')(
-                    model,
-                    weights,
-                    buffers,
-                    x,
-                    target
-                )    
-    print(f'{gs.keys()=}')
+    # weights = dict(model.named_parameters())
+    # buffers = dict(model.named_buffers())
+    # grads_fn = torch.func.grad(compute_loss, has_aux=False, argnums=1)    
+    # gs = vmap(grads_fn,
+    #             in_dims=(None, None, None, 0, 0),
+    #             randomness='different')(
+    #                 model,
+    #                 weights,
+    #                 buffers,
+    #                 x,
+    #                 target
+    #             )    
+    # print(f'{gs.keys()=}')
     print(f'{facto.keys()=}')
     print(f'{facto_ps.keys()=}')
 
-    print(f'{gs["embed.weight"].shape=}')
+    # print(f'{gs["embed.weight"].shape=}')
     print(f'{facto["embed"].shape=}')
     print(f'{facto_ps["embed"].shape=}')
 
-    print(f'{gs["embed.weight"]=}')
+    # print(f'{gs["embed.weight"]*2=}')
     print(f'{facto_ps["embed"]=}')
+    # assert torch.allclose(gs["embed.weight"]*2/10, facto_ps["embed"]), "Per-sample factorized gradients do not match vmap-computed gradients."
 
     assert set(trad) == set(facto), (
         f"Layer mismatch:\n  traditional: {sorted(trad)}\n  factorized:  {sorted(facto)}"
