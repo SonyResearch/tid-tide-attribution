@@ -120,11 +120,10 @@ def collect_factorized_grads_persample(model, x, target):
             continue
         if a is None or g is None:
             continue
-        # Flatten batch + sequence dims, leaving feature dims last
-        a_flat = a.reshape(-1, a.shape[-1])   # (N, in_features)
-        g_flat = g.reshape(-1, g.shape[-1])   # (N, out_features)
-        # result[name] = g_flat.T @ a_flat      # (out_features, in_features)
-        result[name] = torch.einsum("bo,bi->boi", g_flat, a_flat)    # (in_features, out_features) matches nn.Linear's weight shape
+        if a.dim() < 3:
+            result[name] = torch.einsum("bo,bi->boi", g, a)    # (in_features, out_features) matches nn.Linear's weight shape
+        else:  
+            result[name] = torch.einsum("bto,bti->boi", g, a)    # (B, out_features, in_features)
     return result
 
 def compute_loss(model,
