@@ -50,6 +50,180 @@ def build_probe(model, attrib_conf):
 
 
 # ---------------------------------------------------------------------------
+# Factorised gradient helpers (shared with tracin.py and similar methods)
+# ---------------------------------------------------------------------------
+
+def grad_mean_pool(x: torch.Tensor) -> torch.Tensor:
+    """Pool a layer activation/gradient tensor to (B, features).
+
+    Shapes handled:
+        (B, features)           → unchanged
+        (B, T, features)        → mean over T   (Linear, LayerNorm)
+        (B, C, H, W)            → mean over H,W (Conv2d)
+        (B, C, D, H, W)         → mean over D,H,W
+    """
+    if x.ndim == 2:
+        return x
+    if x.ndim == 3:
+        return x.mean(dim=1)
+    if x.ndim == 4:
+        return x.mean(dim=[2, 3])
+    return x.mean(dim=list(range(1, x.ndim - 1)))
+
+
+def grad_pool_layer(
+    a: torch.Tensor,
+    g: torch.Tensor,
+    module,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return (A, G) for use with grad_norm_sq / grad_dot_prod.
+
+    Ghost-product layers — return 3-D (B, T, dim) tensors; no weight matrix formed:
+        Linear (+bias):     A = (B, T, in_dim[+1]),  G = (B, T, out_dim)
+        Conv2d (+bias):     A = x_unf.mT (B, L, C_in*kH*kW[+1]),  G = g_flat.mT (B, L, C_out)
+        ConvTranspose2d:    A = x_flat.mT (B, L, C_in[+1]),  G = g_unf.mT (B, L, C_out*kH*kW)
+        Embedding:          A = (B, T, vocab_size),  G = (B, T, embed_dim)
+
+    Exact-reduction layers — return 2-D (B, D) / (B, 1); gradient already reduced over T:
+        LayerNorm / InstanceNorm2d:  A = [∇γ | ∇β] (B, D),  G = ones (B, 1)
+
+    Fallback: plain mean-pool → 2-D approximation.
+    """
+    B = a.shape[0]
+
+    if isinstance(module, torch.nn.Conv2d):
+        x_unf = F.unfold(a.float(), kernel_size=module.kernel_size,
+                         dilation=module.dilation, padding=module.padding,
+                         stride=module.stride)                       # (B, C_in*kH*kW, L)
+        if module.bias is not None:
+            ones  = torch.ones(B, 1, x_unf.shape[2], device=x_unf.device, dtype=x_unf.dtype)
+            x_unf = torch.cat([x_unf, ones], dim=1)                 # (B, C_in*kH*kW+1, L)
+        g_flat = g.float().reshape(B, g.shape[1], -1)               # (B, C_out, L)
+        return x_unf.mT, g_flat.mT                                   # (B, L, C_in*kH*kW[+1]), (B, L, C_out)
+
+    if isinstance(module, torch.nn.ConvTranspose2d):
+        kH, kW = module.kernel_size
+        sH, sW = module.stride
+        dH, dW = module.dilation
+        pH, pW = module.padding
+        H, W, C_out = a.shape[2], a.shape[3], g.shape[1]
+        x_flat = a.float().reshape(B, a.shape[1], H * W)            # (B, C_in, L)
+        # Re-pad g to undo the output-crop that ConvTranspose2d's padding applies,
+        # restoring the full (H-1)·s+(k-1)·d+1 output for the strided extraction.
+        gp = F.pad(g.float(), (pW, pW, pH, pH)) if (pH or pW) else g.float()
+        patches = [
+            gp[:, :, ki*dH:ki*dH + H*sH:sH, kj*dW:kj*dW + W*sW:sW].reshape(B, C_out, -1)
+            for ki in range(kH) for kj in range(kW)
+        ]
+        g_unf = torch.stack(patches, dim=2).reshape(B, C_out * kH * kW, H * W)
+        A_w   = x_flat.mT                                            # (B, L, C_in)
+        G_w   = g_unf.mT                                             # (B, L, C_out*kH*kW)
+
+        if module.bias is None:
+            return A_w, G_w
+
+        # Bias uses g_out (not g_unf) — embed weight and bias into orthogonal subspaces
+        # to avoid cross-talk: extend dims and append a virtual bias token.
+        #   weight positions l: A[l] = [x[l] | 0],          G[l] = [g_unf[l] | 0…]
+        #   bias token    L:    A[L] = [0…0  | 1],           G[L] = [0…0 | ∇b]
+        C_in  = A_w.shape[-1]
+        bias_grad = g.float().reshape(B, C_out, -1).sum(-1)         # (B, C_out) = ∇b
+
+        zeros_a = torch.zeros(B, A_w.shape[1], 1, device=a.device, dtype=torch.float32)
+        A_w_ext = torch.cat([A_w, zeros_a], dim=-1)                  # (B, L, C_in+1)
+        A_bias  = torch.zeros(B, 1, C_in + 1, device=a.device, dtype=torch.float32)
+        A_bias[:, 0, -1] = 1.0
+        A_ext = torch.cat([A_w_ext, A_bias], dim=1)                  # (B, L+1, C_in+1)
+
+        zeros_g = torch.zeros(B, G_w.shape[1], C_out, device=g.device, dtype=torch.float32)
+        G_w_ext = torch.cat([G_w, zeros_g], dim=-1)                  # (B, L, C_out*kH*kW+C_out)
+        G_bias  = torch.zeros(B, 1, G_w_ext.shape[-1], device=g.device, dtype=torch.float32)
+        G_bias[:, 0, -C_out:] = bias_grad
+        G_ext = torch.cat([G_w_ext, G_bias], dim=1)                  # (B, L+1, C_out*kH*kW+C_out)
+
+        return A_ext, G_ext
+
+    if isinstance(module, (torch.nn.LayerNorm, torch.nn.InstanceNorm2d)):
+        x, gf = a.float(), g.float()
+        if isinstance(module, torch.nn.LayerNorm):
+            x_norm     = F.layer_norm(x, module.normalized_shape, weight=None, bias=None, eps=module.eps)
+            token_dims = list(range(1, x.ndim - len(module.normalized_shape)))
+            reduce     = (lambda t: t.sum(token_dims)) if token_dims else (lambda t: t)
+        else:
+            mean   = x.mean(dim=[2, 3], keepdim=True)
+            var    = x.var(dim=[2, 3], keepdim=True, unbiased=False)
+            x_norm = (x - mean) / (var + module.eps).sqrt()
+            reduce = lambda t: t.sum(dim=[2, 3])
+        parts = [reduce(gf * x_norm).reshape(B, -1)]                # ∇γ
+        if module.bias is not None:
+            parts.append(reduce(gf).reshape(B, -1))                 # ∇β
+        a_pool = torch.cat(parts, dim=-1)
+        return a_pool, torch.ones(B, 1, device=a_pool.device, dtype=a_pool.dtype)
+
+    if isinstance(module, torch.nn.Linear):
+        a_flat = a.float().reshape(B, -1, a.shape[-1])               # (B, T, in_dim)
+        g_flat = g.float().reshape(B, -1, g.shape[-1])               # (B, T, out_dim)
+        if module.bias is not None:
+            ones   = torch.ones(B, a_flat.shape[1], 1, device=a_flat.device, dtype=a_flat.dtype)
+            a_flat = torch.cat([a_flat, ones], dim=-1)               # (B, T, in_dim+1)
+        return a_flat, g_flat                                         # (B, T, in_dim[+1]), (B, T, out_dim)
+
+    if isinstance(module, torch.nn.Embedding):
+        a_flat = a.float().reshape(B, -1, a.shape[-1])               # (B, T, vocab_size)
+        g_flat = g.float().reshape(B, -1, g.shape[-1])               # (B, T, embed_dim)
+        return a_flat, g_flat                                         # (B, T, vocab_size), (B, T, embed_dim)
+
+    raise NotImplementedError(f"Unknown module type for grad pooling: {type(module)}")
+
+
+def grad_norm_sq(a: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
+    """Per-sample ||∇params||^2 (B,).
+
+    3-D (ghost product): Σ_{t,s} (g[t]·g[s])(a[t]·a[s]) = sum((A@Aᵀ) ⊙ (G@Gᵀ))
+    2-D (exact-reduction layers): ||a||^2 * ||g||^2
+    """
+    if a.ndim == 3:
+        return ((a @ a.mT) * (g @ g.mT)).sum((-2, -1))
+    return (a ** 2).sum(-1) * (g ** 2).sum(-1)
+
+
+def grad_dot_prod(
+    a_q: torch.Tensor, g_q: torch.Tensor,
+    a_z: torch.Tensor, g_z: torch.Tensor,
+    looped: bool = False,
+    materialized: bool = True,
+) -> torch.Tensor:
+    """<∇params_q, ∇params_z> as (n_q, n_z).
+
+    3-D modes (ghost product layers):
+      materialized: materialise ∇W = gᵀ@a per sample, then flat @ flat.T  [fast, O(n·out·in) mem]
+      looped:       per-query Gram matrices (n_z,T,T)                      [safe,  O(n_z·T²) mem]
+      default:      fully vectorised (n_q,n_z,T,T) einsum                  [fastest, O(n_q·n_z·T²) mem]
+    2-D (exact-reduction layers): (a_q @ a_z.T) * (g_q @ g_z.T)
+    """
+    if a_q.ndim == 3:
+        if materialized:
+            # ∇W_i = g_q[i]ᵀ @ a_q[i]  →  (n_q, out_dim, in_dim[+1])
+            flat_q = torch.bmm(g_q.transpose(1, 2), a_q).reshape(a_q.shape[0], -1)
+            flat_z = torch.bmm(g_z.transpose(1, 2), a_z).reshape(a_z.shape[0], -1)
+            return flat_q @ flat_z.T
+        if looped:
+            # Peak memory: (n_z, T, T) — safe when n_q * n_z * T² would OOM
+            n_q, n_z = a_q.shape[0], a_z.shape[0]
+            scores = torch.zeros(n_q, n_z, device=a_q.device, dtype=a_q.dtype)
+            for i in range(n_q):
+                AA = torch.einsum('tl,jsl->jts', a_q[i], a_z)       # (n_z, T, T)
+                GG = torch.einsum('tk,jsk->jts', g_q[i], g_z)       # (n_z, T, T)
+                scores[i] = (AA * GG).sum((-2, -1))
+            return scores
+        # Vectorised: peak memory 2 × (n_q, n_z, T, T)
+        AA = torch.einsum('itl,jsl->ijts', a_q, a_z)                # (n_q, n_z, T, T)
+        GG = torch.einsum('itk,jsk->ijts', g_q, g_z)                # (n_q, n_z, T, T)
+        return (AA * GG).sum((-2, -1))                               # (n_q, n_z)
+    return (a_q @ a_z.t()) * (g_q @ g_z.t())
+
+
+# ---------------------------------------------------------------------------
 # Feature extraction
 # ---------------------------------------------------------------------------
 
