@@ -262,8 +262,7 @@ class Attributor(object):
                 time_loss_list = []
 
                 for index_t, t in enumerate(timesteps):
-                    tsteps = torch.tensor([t] * bsz, device=self.device)
-                    tsteps = tsteps.long()
+                    tsteps = t.float().expand(bsz).to(self.device)
 
                     noise_seed = 0 + index_t
                     generator = torch.Generator(device="cuda")
@@ -341,8 +340,7 @@ class Attributor(object):
                     continue
 
                 for index_t, t in enumerate(timesteps):
-                    tsteps = torch.tensor([t] * bsz, device=self.device)
-                    tsteps = tsteps.long()
+                    tsteps = t.float().expand(bsz).to(self.device)
 
                     noise_seed = 0 + index_t
                     generator = torch.Generator(device="cuda")

@@ -200,7 +200,7 @@ class Attributor:
         a_pool is divided by the full per-sample gradient norm across all layers.
         """
         bsz = x.shape[0]
-        sigma = torch.tensor([t] * bsz, device=self.device).long()
+        sigma = t.expand(bsz)
         generator = torch.Generator(device=self.device)
         generator.manual_seed(index_t)
 
