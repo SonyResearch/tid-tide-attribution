@@ -65,6 +65,8 @@ class Trainer(object):
         self.heatmap_dir = None
         self.last_heatmap_epoch = None
         self.heatmap_counter = 0
+        self._global_step = 0
+        self._total_steps = None
         if hasattr(self.all_conf, "attrib") and self.all_conf.attrib is not None:
             self.heatmap_every = getattr(self.all_conf.attrib, "heatmap_every", None)
             self.heatmap_dir = getattr(self.all_conf.attrib, "heatmap_dir", "heatmaps")
@@ -95,6 +97,14 @@ class Trainer(object):
             if self.conf.optim.sched.startswith("plateau"):
                 self.sched.step(cost_best)
         epoch_best = start_epoch
+        # Compute total training steps for λ(t) schedule
+        num_updates_train = self.conf.num_updates_train
+        if num_updates_train is not None:
+            world_size = getattr(self.fabric, "world_size", 1)
+            effective_updates = max(1, num_updates_train // world_size) if world_size > 1 else num_updates_train
+            self._total_steps = end_epoch * effective_updates
+        else:
+            self._total_steps = None
         lr = self.sched.get_last_lr()[0]
 
         # Epoch loop
@@ -251,11 +261,16 @@ class Trainer(object):
         logdict_iter["l_diff"] = loss.detach()
         # Optional attribution loss (embedding training)
         if training and self.attrib_helper is not None:
-            loss_attr = self._attrib_loss(x, y, a)
+            from attribution.rtattrib.schedule import compute_lambda
+            conf_attrib = self.attrib_helper.get("conf_attrib")
+            lambda_t = compute_lambda(self._global_step, self._total_steps, conf_attrib)
+            loss_attr = self._attrib_loss(x, y, a, lambda_t=lambda_t)
             if loss_attr is not None:
                 logdict_iter["l_attr"] = loss_attr.detach()
+                logdict_iter["lambda_t"] = lambda_t
                 loss = loss + loss_attr
                 logdict_iter["l_total"] = loss.detach()
+            self._global_step += 1
         # Backward
         if training:
             self.optim.zero_grad(set_to_none=True)
@@ -286,9 +301,10 @@ class Trainer(object):
         logdict.append(logdict_iter)
         return logdict
 
-    def _attrib_loss(self, x, y, a):
+    def _attrib_loss(self, x, y, a, lambda_t=1.0):
         helper = self.attrib_helper
-        if helper["loss_weight"] == 0:
+        effective_weight = helper["loss_weight"] * lambda_t
+        if effective_weight == 0:
             return None
 
         from attribution.rtattrib.hooks import run_with_probe
@@ -347,7 +363,7 @@ class Trainer(object):
                 emb_q,
                 emb_k,
                 temperature=helper["temperature"],
-                weight=helper["loss_weight"],
+                weight=effective_weight,
                 return_logits=True,
             )
             if logits is not None:
@@ -358,7 +374,7 @@ class Trainer(object):
                 emb_q,
                 emb_k,
                 temperature=helper["temperature"],
-                weight=helper["loss_weight"],
+                weight=effective_weight,
             )
         return loss_attr
 
