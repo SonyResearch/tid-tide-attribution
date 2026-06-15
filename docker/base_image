@@ -1,0 +1,62 @@
+FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04
+
+# need this, otherwise we will get stuck at `container "dart" waiting: "CreateContainerConfigError"`
+RUN useradd -u 1000 dev
+
+# Install Python 3.10, pip, git, and venv support
+RUN apt-get update && \
+    apt-get install -y python3 python3-pip python3-venv git && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN ln -sf /usr/bin/python3 /usr/bin/python
+
+RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.10 1 \
+ && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 1 \
+ && update-alternatives --install /usr/bin/pip pip /usr/bin/pip3 1
+
+RUN mkdir -p /home/dev/workspace && chown -R dev /home/dev
+WORKDIR /home/dev
+ENV HOME /home/dev
+
+# Create venv and install all dependencies
+RUN python3 -m venv .venv
+ENV PATH="/home/dev/.venv/bin:$PATH"
+
+RUN pip install --no-cache-dir \
+    icdiff==2.0.7 \
+    lightning==2.5.1 \
+    tensorboard==2.19.0 \
+    einops==0.8.1 \
+    pandas \
+    lpips \
+    scikit-learn==1.7.2 \
+    open_clip_torch==2.32.0 \
+    torch-fidelity==0.3.0 \
+    torchinfo==1.8.0 \
+    omegaconf==2.3.0 \
+    matplotlib==3.10.3 \
+    pycocotools==2.0.10
+
+# PyTorch needs a separate index URL — install after the rest
+RUN pip install --no-cache-dir \
+    torch==2.5.1 torchaudio==2.5.1 torchvision==0.20.1 \
+    --index-url https://download.pytorch.org/whl/cu121
+
+# Clone TinyAutoencoder weights (adjust the path to match your project layout)
+RUN mkdir -p /home/dev/workspace/pointer_to/cache && \
+    git clone https://github.com/madebyollin/taesd.git \
+        /home/dev/workspace/pointer_to/cache/taesd
+
+# Huggingface login
+RUN --mount=type=secret,id=hf_token \
+    hf auth login --token $(cat /run/secrets/hf_token) && \
+    chown -R 1000:1000 /home/dev/.cache
+
+# WANDB login
+RUN --mount=type=secret,id=wandb_api_key \
+    wandb login $(cat /run/secrets/wandb_api_key) && \
+    chown 1000:1000 /home/dev/.netrc
+
+RUN chown -R 1000:1000 /home/dev/.venv
+
+USER 1000
