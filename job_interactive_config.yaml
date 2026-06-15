@@ -7,7 +7,7 @@ dart:
   build: test_build
   # Path to the example script, using directory configured in the Dockerfile
   command: "sleep 360000"
-  config_zip: "/tda/mfmt_shixuan_project"
+  config_zip: "/group2/mt/intern_projects/shixuan/mfmt_shixuan_project"
   jobs:
     trainer:
       ssh_interactive:
