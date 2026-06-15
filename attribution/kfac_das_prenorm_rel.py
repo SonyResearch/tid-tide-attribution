@@ -1,41 +1,38 @@
-"""KFAC-DAS with per-sample gradient prenormalisation and relative damping.
+"""KFAC-DAS prenorm + relative damping — one-sided whitening (exact speedup).
 
-Standalone combination of kfac_das_rel.py and prenormalisation. The per-sample
-gradients are taken of the DAS objective — the mean model output ∇ mean(x_pred)
-(no target) — not the MSE denoising loss used by the kfac_trak family.
+Numerically identical to kfac_das_prenorm_rel.py, but faster in Pass 2.
 
-1. Prenormalisation. Each (a_pool, g_pool) is normalised per sample to unit
-   Frobenius norm immediately after the forward-backward pass, before both
-   covariance accumulation (Pass 1) and score computation (Pass 2). The
-   factors therefore capture the angular structure of the gradients, and every
-   (sample, timestep) contributes equally — no domination by high-gradient
-   sigmas. There is no post-whitening normalisation, so each layer contributes
-   equal magnitude to the score (per-layer weighting, unlike kfac_trak_rel's
-   joint-across-layers cosine).
+Because the prenorm variant applies NO normalisation in the whitened space, the
+per-layer score is a pure bilinear form
 
-2. Relative damping. Per-factor damping proportional to the factor's own
-   spectrum:
+    score(q, z) = vec(∇W_q)ᵀ (G⊗A)⁻¹ vec(∇W_z) = tr(A⁻¹ ∇W_qᵀ G⁻¹ ∇W_z).
 
-       damp = ALPHA * trace(M) / D        (= ALPHA * mean eigenvalue)
+kfac_das_prenorm_rel computes this by applying M^{-1/2} to BOTH sides (Ã=a@A^{-1/2},
+G̃=g@G^{-1/2}) so a plain dot product reconstructs the score. With no nonlinearity
+between the halves we can instead apply the FULL inverse to the gen side only and
+leave the (50 000-sample) train side raw:
 
-   With prenormalised inputs every factor has trace(M) = 1/T, so an absolute
-   lamb would land at a different spectral percentile per layer dimension;
-   the relative form keeps the damping at the same point of every spectrum.
+    gen:   a_q @ A⁻¹ , g_q @ G⁻¹
+    train: a_z , g_z              (raw prenorm'd pools, no matmul)
+    score: grad_dot_prod(whitened gen, raw train)
 
-3. Eigendecomposition caching. Pass 1 caches the UNDAMPED eigendecomposition
-   (vals, vecs) of every factor; inverse square roots are rebuilt at run time,
-   so scanning ALPHA only costs Pass 2.
+This eliminates every train-side whitening matmul (the dominant-volume side),
+keeping only a cheap full-inverse whiten on the 20 gen samples per timestep.
+The result equals kfac_das_prenorm_rel up to float rounding — same scores, same
+ranking, just less compute. (This trick only works because prenorm skips the
+whitened-space cosine; kfac_das_rel normalises there and cannot use it.)
 
-   Cache files:
-       kfac_das_prenorm_rel_eig.pt              undamped eigendecompositions
-       kfac_das_prenorm_rel_scores_a{ALPHA}.pt  scores for one ALPHA
-       kfac_das_prenorm_rel_train_idx.pt        training indices
+Caching:
+  * Pass 1 (factor eigendecomposition) is identical to kfac_das_prenorm_rel, so
+    this script REUSES the sibling --post_kfac_das_prenorm_rel/<prefix>_eig.pt if
+    present, skipping Pass 1 entirely. Otherwise it computes and saves its own.
+  * Scores cached per-ALPHA: kfac_das_prenorm_rel_fast_scores_a{ALPHA}.pt
 
-ALPHA defaults to 0.1 and can be overridden without editing this file via the
-environment variable KFAC_DAS_PRENORM_REL_ALPHA.
+ALPHA defaults to 0.1, overridable via env var KFAC_DAS_PRENORM_REL_FAST_ALPHA.
 """
 
 import os
+import re
 import torch
 import torch.nn.functional as F
 import sys
@@ -48,8 +45,9 @@ from attribution.rtattrib.attrib_utils import grad_pool_layer, grad_dot_prod
 
 
 FORCE_ALL_CALCS = False
-CACHE_PREFIX    = "kfac_das_prenorm_rel"
-ALPHA           = float(os.environ.get("KFAC_DAS_PRENORM_REL_ALPHA", "0.1"))
+CACHE_PREFIX    = "kfac_das_prenorm_rel_fast"
+SIBLING_PREFIX  = "kfac_das_prenorm_rel"          # source of the shared eig cache
+ALPHA           = float(os.environ.get("KFAC_DAS_PRENORM_REL_FAST_ALPHA", "0.1"))
 
 _KFAC_TYPES = (
     torch.nn.Linear,
@@ -64,11 +62,7 @@ _FIM_TYPES = (
 
 
 def _layer_kind(mod) -> str:
-    """Return "kfac", "fim", or "unknown" for a module.
-
-    Classification is by module type, not by tensor shape, so it stays
-    correct regardless of whether the layer has a token/spatial dimension.
-    """
+    """Return "kfac", "fim", or "unknown" for a module."""
     if isinstance(mod, _KFAC_TYPES):
         return "kfac"
     if isinstance(mod, _FIM_TYPES):
@@ -77,12 +71,7 @@ def _layer_kind(mod) -> str:
 
 
 def _prenorm(a_pool: torch.Tensor, g_pool: torch.Tensor):
-    """Normalise (a, g) per sample by their individual Frobenius norms.
-
-    Works for both 3-D (B, T, d) KFAC layers and 2-D (B, D) FIM layers.
-    Keeps the Kronecker factorisation consistent: each sample contributes a
-    unit-norm a_i and unit-norm g_i to the covariance accumulators.
-    """
+    """Normalise (a, g) per sample by their individual Frobenius norms."""
     a_norm = a_pool.norm(dim=list(range(1, a_pool.ndim)), keepdim=True).clamp(min=1e-8)
     g_norm = g_pool.norm(dim=list(range(1, g_pool.ndim)), keepdim=True).clamp(min=1e-8)
     return a_pool / a_norm, g_pool / g_norm
@@ -98,22 +87,7 @@ def kfac_accumulate_linear(
     A_acc: torch.Tensor,
     G_acc: torch.Tensor,
 ) -> int:
-    """Accumulate KFAC outer-product sums for a 3-D ghost-product layer.
-
-    Handles Linear (+bias), Embedding, Conv2d, ConvTranspose2d — any layer
-    for which grad_pool_layer returns (B, T, d_in) and (B, T, d_out).
-    The T dimension (tokens or spatial patches) is flattened with B so that
-    all B*T positions are treated as independent samples.
-
-    Args:
-        a_pool: (B, T, d_in)   input activation tokens
-        g_pool: (B, T, d_out)  output gradient tokens
-        A_acc:  (d_in,  d_in)  running accumulator (modified in-place)
-        G_acc:  (d_out, d_out) running accumulator (modified in-place)
-
-    Returns:
-        Number of effective samples added (B*T).
-    """
+    """Accumulate KFAC outer-product sums for a 3-D ghost-product layer."""
     B, T, d_in  = a_pool.shape
     d_out = g_pool.shape[2]
     a_flat = a_pool.reshape(B * T, d_in).float()
@@ -128,35 +102,11 @@ def fim_accumulate(
     g_pool: torch.Tensor,
     F_acc: torch.Tensor,
 ) -> int:
-    """Accumulate exact (non-diagonal) FIM outer products for any layer.
-
-    The FIM is F = E[g_vec g_vec^T] where g_vec is the vectorised parameter gradient.
-
-    For 2-D inputs (B, D) — LayerNorm / InstanceNorm2d:
-        a_pool IS the full parameter gradient ∇γβ (already reduced over tokens).
-        g_pool = ones(B, 1) is a placeholder; ignored here.
-        g_vec = a_pool  →  F_acc += a_pool^T @ a_pool   (D × D)
-        Count = B.
-
-    For 3-D inputs (B, T, d_in / d_out) — Linear, Embedding, Conv2d, …:
-        Materialise ∇W_i = G_i^T @ A_i per sample  →  vectorise to (out*in,).
-        F_acc += g_vec^T @ g_vec   ((out*in) × (out*in))
-        Count = B.
-
-    Args:
-        a_pool: (B, T, d_in) or (B, D)   'a' output from grad_pool_layer
-        g_pool: (B, T, d_out) or (B, 1)  'g' output from grad_pool_layer
-        F_acc:  (D, D) or (out*in, out*in) running accumulator (modified in-place)
-
-    Returns:
-        Number of effective samples added (always B, not B*T).
-    """
+    """Accumulate exact (non-diagonal) FIM outer products for any layer."""
     B = a_pool.shape[0]
     if a_pool.ndim == 2:
-        # 2-D: gradient IS a_pool; g_pool = ones, ignored
         F_acc += a_pool.float().T @ a_pool.float()
     else:
-        # 3-D: materialise ∇W_i = G_i^T @ A_i  →  (B, out_dim, in_dim)
         g_vec = torch.bmm(
             g_pool.float().transpose(1, 2),  # (B, d_out, T)
             a_pool.float(),                  # (B, T, d_in)
@@ -170,76 +120,55 @@ def fim_accumulate(
 # ---------------------------------------------------------------------------
 
 def eig_factor(acc: torch.Tensor, count: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Eigendecompose the UNDAMPED factor mean M = acc / count.
-
-    No damping is applied here — damping is chosen at inversion time so the
-    cached eigendecomposition can be reused for any ALPHA.
-
-    Returns:
-        vals: (D,)   float64 eigenvalues, ascending
-        vecs: (D, D) float32 eigenvectors (columns)
-    """
+    """Eigendecompose the UNDAMPED factor mean M = acc / count."""
     M = acc.double().cpu() / max(count, 1)
     M = (M + M.T) * 0.5                              # enforce symmetry
     vals, vecs = torch.linalg.eigh(M)
     return vals, vecs.float()
 
 
-def inv_sqrt_from_eig(
+def inv_from_eig(
     vals: torch.Tensor,
     vecs: torch.Tensor,
     alpha: float,
 ) -> tuple[torch.Tensor, float, float]:
-    """Build M^{-1/2} with relative damping from a cached eigendecomposition.
+    """Build the FULL inverse M^{-1} (not M^{-1/2}) with relative damping.
 
-        damp     = alpha * mean(vals)          (= alpha * trace(M) / D)
-        M^{-1/2} = Q diag(1/sqrt(vals + damp)) Q^T
+        damp  = alpha * mean(vals)          (= alpha * trace(M) / D)
+        M^{-1} = Q diag(1/(vals + damp)) Q^T
 
-    Returns:
-        inv_sqrt:   (D, D) float32
-        damp:       the damping value used
-        frac_above: fraction of eigenvalues above damp (whitening activity;
-                    ~0 means the factor acts as a scaled identity)
+    Returns (inv, damp, frac_above) where frac_above is the fraction of
+    eigenvalues above damp (whitening activity; ~0 means scaled identity).
     """
     vals = vals.double().clamp(min=0.0)
     damp = (alpha * vals.mean()).clamp(min=1e-30).item()
-    inv  = 1.0 / (vals + damp).sqrt()
+    inv  = 1.0 / (vals + damp)                       # NO sqrt: full inverse
     frac_above = (vals > damp).double().mean().item()
     Q = vecs.double()
     return ((Q * inv.unsqueeze(0)) @ Q.T).float(), damp, frac_above
 
 
 # ---------------------------------------------------------------------------
-# Whitening helpers
+# Whitening helper (applies the FULL inverse; used on the gen side only)
 # ---------------------------------------------------------------------------
 
-def whiten_pools(
+def whiten_pools_full(
     a_pool: torch.Tensor,
     g_pool: torch.Tensor,
     layer_inv: dict,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply whitening transform to (a_pool, g_pool).
+    """Apply the full-inverse whitening to (a_pool, g_pool).
 
-    KFAC (3-D layers):
-        Ã = a_pool @ A_inv_sqrt    (B, T, d_in) @ (d_in, d_in) → (B, T, d_in)
-        G̃ = g_pool @ G_inv_sqrt    (B, T, d_out) @ (d_out, d_out) → (B, T, d_out)
-
-    FIM (2-D, LayerNorm):
-        ã = a_pool @ F_inv_sqrt    (B, D) @ (D, D) → (B, D)
-        g̃ = g_pool unchanged       (B, 1)
-
-    After whitening, grad_dot_prod(Ã_q, G̃_q, Ã_z, G̃_z) recovers
-    the F^{-1}-preconditioned inner product vec(∇W_q)^T F^{-1} vec(∇W_z).
+    KFAC: Ã = a_pool @ A_inv,  G̃ = g_pool @ G_inv
+    FIM:  ã = a_pool @ F_inv,  g̃ = g_pool (unchanged)
     """
     dev  = a_pool.device
-    kind = layer_inv["kind"]
-    if kind == "kfac":
-        A_inv_sqrt = layer_inv["A_inv_sqrt"].to(dev)
-        G_inv_sqrt = layer_inv["G_inv_sqrt"].to(dev)
-        return a_pool @ A_inv_sqrt, g_pool @ G_inv_sqrt
-    else:  # "fim": F_inv_sqrt is a (D, D) matrix
-        F_inv_sqrt = layer_inv["F_inv_sqrt"].to(dev)
-        return a_pool @ F_inv_sqrt, g_pool
+    if layer_inv["kind"] == "kfac":
+        A_inv = layer_inv["A_inv"].to(dev)
+        G_inv = layer_inv["G_inv"].to(dev)
+        return a_pool @ A_inv, g_pool @ G_inv
+    F_inv = layer_inv["F_inv"].to(dev)
+    return a_pool @ F_inv, g_pool
 
 
 # ---------------------------------------------------------------------------
@@ -267,12 +196,21 @@ class Attributor:
         self.num_workers = num_workers
         self.alpha       = ALPHA
 
+        # Sibling dir whose Pass-1 eig cache we can reuse (identical Pass 1).
+        self.sibling_path = re.sub(
+            rf"(--post_{SIBLING_PREFIX})_fast$", r"\1", method_path
+        )
+
         if conf.data.name == "cifar2":
             self.loss_time_samples = 10
         elif conf.data.name == "cifar10":
             self.loss_time_samples = 100
         else:
             self.loss_time_samples = 50
+            # 64x64+ images (artbench etc.) have ~4x the DiT tokens of cifar;
+            # shrink the batch so KFAC activations fit. Batch size does not
+            # affect results (accumulators sum over all samples regardless).
+            self.batch_size = 16
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -284,7 +222,7 @@ class Attributor:
         for p in self.model.parameters():
             p.requires_grad_(True)
         self.fabric.print(
-            f"KFAC-DAS (prenorm-rel, alpha={self.alpha:g}) started on {self.device}"
+            f"KFAC-DAS (prenorm-rel-fast, alpha={self.alpha:g}) started on {self.device}"
         )
         named_mods = dict(self.model.named_modules())
         self._print_layer_info(samp_gen_attrib_x[:1], samp_gen_attrib_y[:1], named_mods)
@@ -304,26 +242,16 @@ class Attributor:
         timesteps = self._make_timesteps()
         probe     = GradientProbe(self.model)
 
-        self.fabric.print(
-            f"  {n_gen} gen samples, {len(timesteps)} timesteps"
-        )
+        self.fabric.print(f"  {n_gen} gen samples, {len(timesteps)} timesteps")
 
-        # ── Pass 1: accumulate and eigendecompose (undamped) ───────────────
-        eig_path = os.path.join(self.method_path, f"{CACHE_PREFIX}_eig.pt")
-        if not FORCE_ALL_CALCS and os.path.exists(eig_path):
-            self.fabric.print("Loading cached factor eigendecompositions ...")
-            eig_cache = torch.load(eig_path, weights_only=False, map_location="cpu")
-        else:
-            self.fabric.print("Pass 1: accumulating KFAC/FIM factors (prenorm) ...")
-            eig_cache = self._accumulate_and_eig(dl_train, timesteps, probe, named_mods)
-            torch.save(eig_cache, eig_path)
-            self.fabric.print(f"  Saved eigendecompositions → {eig_path}")
+        # ── Pass 1: load eig cache (own → sibling → compute) ───────────────
+        eig_cache = self._load_or_compute_eig(dl_train, timesteps, probe, named_mods)
 
-        # ── Invert with relative damping (cheap; redone for every alpha) ───
+        # ── Build full inverses with relative damping (cheap per alpha) ────
         kfac_inv = self._build_inv(eig_cache)
         del eig_cache
 
-        # ── Pass 2: stream TRAK scores ──────────────────────────────────────
+        # ── Pass 2: stream TRAK scores (one-sided whitening) ───────────────
         scores_path    = os.path.join(
             self.method_path, f"{CACHE_PREFIX}_scores_a{self.alpha:g}.pt"
         )
@@ -333,7 +261,7 @@ class Attributor:
             scores    = torch.load(scores_path, weights_only=True, map_location=self.device)
             train_idx = torch.load(train_idx_path, weights_only=True, map_location="cpu")
         else:
-            self.fabric.print("Pass 2: computing TRAK scores (prenorm) ...")
+            self.fabric.print("Pass 2: computing TRAK scores (one-sided whitening)...")
             scores, train_idx = self._stream_scores(
                 dl_train, timesteps, probe, named_mods,
                 gen_x, gen_y, n_gen, kfac_inv,
@@ -348,22 +276,30 @@ class Attributor:
         return ret_idx, train_idx, scores
 
     # ------------------------------------------------------------------ #
-    # Pass 1: accumulate and eigendecompose
+    # Pass 1: eig cache (own → sibling → compute)
     # ------------------------------------------------------------------ #
+
+    def _load_or_compute_eig(self, dl_train, timesteps, probe, named_mods):
+        own_eig = os.path.join(self.method_path, f"{CACHE_PREFIX}_eig.pt")
+        sib_eig = os.path.join(self.sibling_path, f"{SIBLING_PREFIX}_eig.pt")
+
+        if not FORCE_ALL_CALCS and os.path.exists(own_eig):
+            self.fabric.print(f"Loading own cached eigendecompositions ({own_eig}) ...")
+            return torch.load(own_eig, weights_only=False, map_location="cpu")
+        if not FORCE_ALL_CALCS and os.path.exists(sib_eig):
+            self.fabric.print(f"Reusing sibling eigendecompositions ({sib_eig}) ...")
+            return torch.load(sib_eig, weights_only=False, map_location="cpu")
+
+        self.fabric.print("Pass 1: accumulating KFAC/FIM factors (prenorm)...")
+        eig_cache = self._accumulate_and_eig(dl_train, timesteps, probe, named_mods)
+        torch.save(eig_cache, own_eig)
+        self.fabric.print(f"  Saved eigendecompositions → {own_eig}")
+        return eig_cache
 
     def _accumulate_and_eig(self, dl_train, timesteps, probe, named_mods):
         """One pass over training × timesteps to build prenorm'd KFAC/FIM
-        accumulators, then eigendecompose the UNDAMPED factor means.
-
-        Layer classification based on the rank of a_pool returned by grad_pool_layer:
-          3-D (B, T, dim): KFAC (Linear, Embedding, Conv2d, ConvTranspose2d)
-          2-D (B, D):      exact FIM (LayerNorm, InstanceNorm2d)
-
-        Returns:
-            {layer_name: {"kind": "kfac", "A_vals", "A_vecs", "G_vals", "G_vecs"}
-                       | {"kind": "fim",  "F_vals", "F_vecs"}}
-        """
-        accum: dict = {}   # layer → {kind, accumulators, count}
+        accumulators, then eigendecompose the UNDAMPED factor means."""
+        accum: dict = {}
 
         for _, batch in tqdm(enumerate(dl_train), total=len(dl_train), desc="KFAC/FIM pass 1"):
             if len(batch) >= 3:
@@ -395,7 +331,7 @@ class Attributor:
                                 "count": 0,
                             }
                         else:
-                            continue  # unsupported module type
+                            continue
 
                     entry = accum[lname]
                     if entry["kind"] == "kfac":
@@ -429,36 +365,23 @@ class Attributor:
         return eig_cache
 
     # ------------------------------------------------------------------ #
-    # Inversion with relative damping (+ spectrum diagnostics)
+    # Full inverse with relative damping (+ spectrum diagnostics)
     # ------------------------------------------------------------------ #
 
     def _build_inv(self, eig_cache):
-        """Build {layer: inv_sqrt tensors} from cached eigendecompositions.
-
-        Prints, per factor type, how much of the spectrum sits above the
-        damping — the sanity check that the whitening is actually active
-        (frac_above ≈ 0 everywhere means scaled-identity collapse, i.e. the
-        damping is too large relative to the factor spectra).
-        """
+        """Build {layer: full-inverse tensors} from cached eigendecompositions."""
         kfac_inv = {}
         stats    = {"A": [], "G": [], "F": []}
         for lname, e in eig_cache.items():
             if e["kind"] == "kfac":
-                A_inv, dA, fA = inv_sqrt_from_eig(e["A_vals"], e["A_vecs"], self.alpha)
-                G_inv, dG, fG = inv_sqrt_from_eig(e["G_vals"], e["G_vecs"], self.alpha)
-                kfac_inv[lname] = {
-                    "kind":       "kfac",
-                    "A_inv_sqrt": A_inv,
-                    "G_inv_sqrt": G_inv,
-                }
+                A_inv, dA, fA = inv_from_eig(e["A_vals"], e["A_vecs"], self.alpha)
+                G_inv, dG, fG = inv_from_eig(e["G_vals"], e["G_vecs"], self.alpha)
+                kfac_inv[lname] = {"kind": "kfac", "A_inv": A_inv, "G_inv": G_inv}
                 stats["A"].append((fA, dA, lname))
                 stats["G"].append((fG, dG, lname))
             else:
-                F_inv, dF, fF = inv_sqrt_from_eig(e["F_vals"], e["F_vecs"], self.alpha)
-                kfac_inv[lname] = {
-                    "kind":       "fim",
-                    "F_inv_sqrt": F_inv,
-                }
+                F_inv, dF, fF = inv_from_eig(e["F_vals"], e["F_vecs"], self.alpha)
+                kfac_inv[lname] = {"kind": "fim", "F_inv": F_inv}
                 stats["F"].append((fF, dF, lname))
 
         self.fabric.print(f"  Relative damping: alpha = {self.alpha:g}")
@@ -479,18 +402,11 @@ class Attributor:
         return kfac_inv
 
     # ------------------------------------------------------------------ #
-    # Pass 2: streaming TRAK scores
+    # Pass 2: streaming TRAK scores (gen whitened, train raw)
     # ------------------------------------------------------------------ #
 
     def _stream_scores(self, dl_train, timesteps, probe, named_mods,
                        gen_x, gen_y, n_gen, kfac_inv):
-        """Outer loop over timesteps, inner over training batches.
-
-        score(q, z) = (1/T) Σ_t Σ_l grad_dot_prod(Ã_q^t, G̃_q^t, Ã_z^t, G̃_z^t)
-
-        Mirrors TracIn _stream_scores: one timestep's gen embeddings at a time,
-        freed after each iteration to keep GPU memory flat.
-        """
         n_train   = len(dl_train.dataset)
         scores    = torch.zeros(n_gen, n_train, device=self.device)
         train_idx = None
@@ -498,8 +414,8 @@ class Attributor:
         for index_t in tqdm(range(len(timesteps)), desc="TRAK timesteps"):
             t = timesteps[index_t]
 
-            # Whitened gen pools for this timestep (kept until end of iteration)
-            gen_t = self._whitened_pools_at_t(
+            # Gen pools whitened with the FULL inverse (kept until iter end).
+            gen_t = self._whiten_gen_at_t(
                 gen_x.to(self.device), gen_y.to(self.device),
                 t, index_t, probe, named_mods, kfac_inv,
             )
@@ -519,9 +435,8 @@ class Attributor:
                 if index_t == 0 and idx is not None:
                     all_idx.append(idx.cpu())
 
-                train_t = self._whitened_pools_at_t(
-                    x, y, t, index_t, probe, named_mods, kfac_inv,
-                )
+                # Train side: RAW prenorm'd pools, no whitening matmul.
+                train_t = self._forward_backward_at_t(x, y, t, index_t, probe, named_mods)
                 for lname, (a_q, g_q) in gen_t.items():
                     if lname not in train_t:
                         continue
@@ -547,12 +462,9 @@ class Attributor:
     def _forward_backward_at_t(self, x, y, t, index_t, probe, named_mods):
         """DAS objective forward+backward; per-sample prenormalised pools.
 
-        Gradient is of the mean model output (no target). Noise is globally
-        aligned: a single epsilon broadcast to all samples, seeded by index_t
-        (same convention as tracin.py).
-
-        Returns:
-            {layer_name: (a_pool, g_pool)} — unit-norm per sample.
+        Gradient is of the mean model output (no target). Returns
+        {layer_name: (a_pool, g_pool)} — unit-norm per sample (raw, the train
+        side uses these directly).
         """
         bsz     = x.shape[0]
         sigma   = t.expand(bsz)
@@ -585,14 +497,14 @@ class Attributor:
             result[lname] = (a_pool, g_pool)
         return result
 
-    def _whitened_pools_at_t(self, x, y, t, index_t, probe, named_mods, kfac_inv):
-        """Whiten prenorm'd pools; no post-whitening normalisation."""
+    def _whiten_gen_at_t(self, x, y, t, index_t, probe, named_mods, kfac_inv):
+        """Whiten the gen pools with the FULL inverse; no normalisation."""
         raw = self._forward_backward_at_t(x, y, t, index_t, probe, named_mods)
         result = {}
         for lname, (a_pool, g_pool) in raw.items():
             if lname not in kfac_inv:
                 continue
-            a_w, g_w = whiten_pools(a_pool, g_pool, kfac_inv[lname])
+            a_w, g_w = whiten_pools_full(a_pool, g_pool, kfac_inv[lname])
             result[lname] = (a_w, g_w)
         return result
 
@@ -649,13 +561,13 @@ class Attributor:
             else:
                 skipped.append(f"  {name}  [unsupported type: {type(mod).__name__}]")
 
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL] KFAC layers ({len(kfac_rows)}):")
+        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] KFAC layers ({len(kfac_rows)}):")
         for s in kfac_rows:
             self.fabric.print(s)
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL] Exact-FIM layers ({len(fim_rows)}):")
+        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] Exact-FIM layers ({len(fim_rows)}):")
         for s in fim_rows:
             self.fabric.print(s)
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL] Skipped (no grad) ({len(skipped)}):")
+        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] Skipped (no grad) ({len(skipped)}):")
         for s in skipped:
             self.fabric.print(s)
         self.fabric.print("")
