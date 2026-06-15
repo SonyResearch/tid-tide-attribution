@@ -95,3 +95,38 @@ def multi_view_info_nce(
     if return_logits:
         return loss, logits
     return loss
+
+
+def gradient_regularization_loss(
+    emb, grad_sim, similarity_metric="cosine", loss_format="l2", weight=1.0
+):
+    """Counterfactual regularization: match embedding similarity to gradient similarity.
+
+    Args:
+        emb:               (B, D) embeddings, differentiable.
+        grad_sim:          (B, B) gradient similarity targets (treated as constants).
+        similarity_metric: sim function on the embedding side ("cosine" or "dot").
+        loss_format:       "l2" — mean squared error over off-diagonal pairs.
+        weight:            loss weight; 0 returns a constant 0 (regularization off).
+    """
+    if weight == 0:
+        return emb.new_tensor(0.0)
+
+    if similarity_metric == "cosine":
+        e = F.normalize(emb, dim=-1)
+        emb_sim = e @ e.t()
+    elif similarity_metric == "dot":
+        emb_sim = emb @ emb.t()
+    else:
+        raise ValueError(f"Unknown similarity_metric: {similarity_metric}")
+
+    grad_sim = grad_sim.detach().to(dtype=emb_sim.dtype, device=emb_sim.device)
+    # Exclude the diagonal: self-similarity is trivially matched under cosine
+    # and would dilute the loss.
+    off_diag = ~torch.eye(emb.shape[0], dtype=torch.bool, device=emb_sim.device)
+
+    if loss_format == "l2":
+        loss = (emb_sim - grad_sim)[off_diag].pow(2).mean()
+    else:
+        raise ValueError(f"Unknown grad_reg loss_format: {loss_format}")
+    return loss * weight

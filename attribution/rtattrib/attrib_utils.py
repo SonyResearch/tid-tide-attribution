@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from .models import PoolingMLP, TwoTower, AttentionPool
-from .hooks import ActivationProbe, ProbeConfig, run_with_probe
+from .hooks import ActivationProbe, ProbeConfig, run_with_residual_probe, run_with_probes
 from .features import sample_sigma_and_noise, outputs_to_features
 
 
@@ -223,6 +223,44 @@ def grad_dot_prod(
     return (a_q @ a_z.t()) * (g_q @ g_z.t())
 
 
+def get_grad_similarity(factorized_grads, named_mods, style="tracin", eps=1e-8):
+    """Within-batch pairwise similarity of per-sample training-loss gradients.
+
+    Args:
+        factorized_grads: {layer_name: (a, g)} from GradientProbe.
+        named_mods:       dict(model.named_modules()) for the SAME model the
+                          probe was registered on (names must match).
+        style:            sim function on the gradient side:
+                          "tracin" — cosine similarity of full gradients
+                          "dot"    — raw dot product of full gradients
+
+    Returns:
+        (B, B) detached float tensor.
+    """
+    dot, norm_sq = None, None
+    with torch.no_grad():
+        for name, (a, g) in factorized_grads.items():
+            if a is None or g is None or not a.is_floating_point():
+                continue
+            module = named_mods.get(name)
+            if module is None:
+                continue
+            A, G = grad_pool_layer(a, g, module)
+            layer_dot = grad_dot_prod(A, G, A, G, materialized=True)
+            dot = layer_dot if dot is None else dot + layer_dot
+            if style == "tracin":
+                layer_norm = grad_norm_sq(A, G)
+                norm_sq = layer_norm if norm_sq is None else norm_sq + layer_norm
+    if dot is None:
+        raise ValueError("No factorized gradients captured; check GradientProbe")
+    if style == "dot":
+        return dot
+    if style == "tracin":
+        norm = norm_sq.clamp_min(eps).sqrt()
+        return dot / (norm.unsqueeze(0) * norm.unsqueeze(1))
+    raise ValueError(f"Unknown grad_reg_style: {style}")
+
+
 # ---------------------------------------------------------------------------
 # Feature extraction
 # ---------------------------------------------------------------------------
@@ -249,8 +287,39 @@ def extract_features(model, x, y, kind, probe, attn_pool, residual_combine, aug=
             sigma   = sigma.expand(x.shape[0], 1, 1, 1).to(x.device)
             epsilon = epsilon.to(x.device)
             x_noisy = x + sigma * epsilon
-        outputs = run_with_probe(model, x_noisy, sigma.view(-1), y=y, a=None, probe=probe)
+        outputs = run_with_residual_probe(model, x_noisy, sigma.view(-1), y=y, a=None, probe=probe)
     return outputs_to_features(outputs, kind, attn_pool=attn_pool, combine=residual_combine)
+
+
+def extract_features_and_grads(
+    model, x, y, kind, probe, attn_pool, residual_combine,
+    grad_probe, named_mods, grad_reg_style="tracin", aug=None,
+):
+    """Like extract_features, but additionally backpropagates the EDM training
+    loss in the same pass and returns within-batch pairwise gradient
+    similarities (the regularization target).
+
+    Sigma/noise sampling is identical to extract_features, so the returned
+    features follow the same distribution as the plain contrastive views.
+
+    Returns:
+        feat:     attribution features (differentiable w.r.t. attn_pool only).
+        grad_sim: (B, B) detached gradient similarity matrix.
+    """
+    if aug is None:
+        sigma, x_noisy = sample_sigma_and_noise(model, x)
+    else:
+        sigma, epsilon = aug
+        sigma   = sigma.expand(x.shape[0], 1, 1, 1).to(x.device)
+        epsilon = epsilon.to(x.device)
+        x_noisy = x + sigma * epsilon
+    outputs = run_with_probes(
+        model, x_noisy, sigma.view(-1), x, y=y, a=None,
+        residual_probe=probe, grad_probe=grad_probe,
+    )
+    feat = outputs_to_features(outputs, kind, attn_pool=attn_pool, combine=residual_combine)
+    grad_sim = get_grad_similarity(outputs["factorized_grads"], named_mods, style=grad_reg_style)
+    return feat, grad_sim
 
 
 # ---------------------------------------------------------------------------

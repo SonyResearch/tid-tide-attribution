@@ -11,6 +11,19 @@ Config keys under conf.attrib (overridable via pipeline pipe: args):
   attrib.posthoc_lr       (float, default 1e-4)       AdamW learning rate
   attrib.posthoc_ckpt_dir (str,   default conf.path.logs = --pre dir)
 
+Gradient-based counterfactual regularization (in parallel with the contrastive
+loss; trained against within-batch pairwise gradient similarities computed in
+the same forward-backward pass that collects the residual features):
+  attrib.grad_reg_weight  (float, default 0.0)        loss weight; 0 disables —
+                                                      contrastive results are
+                                                      then bit-identical to before
+  attrib.grad_reg_style   (str,   default "tracin")   sim on the gradient side:
+                                                      "tracin" (cosine) or "dot"
+                                                      ("das" planned)
+  attrib.grad_reg_loss    (str,   default "l2")       loss format: "l2" =
+                                                      (sim_e - sim_g)^2 over
+                                                      off-diagonal pairs
+
 Checkpoints saved to posthoc_ckpt_dir:
   attrib_model_posthoc.pt       — last epoch (used for resume)
   attrib_model_posthoc_best.pt  — best l_attr epoch
@@ -23,9 +36,11 @@ import os
 import torch
 
 from attribution.rtattrib.attrib_utils import (
-    build_embed_model, build_attn_pool, build_probe, extract_features, attribute,
+    build_embed_model, build_attn_pool, build_probe, extract_features,
+    extract_features_and_grads, attribute,
 )
-from attribution.rtattrib.losses import multi_view_info_nce
+from attribution.rtattrib.hooks import GradientProbe
+from attribution.rtattrib.losses import multi_view_info_nce, gradient_regularization_loss
 
 
 class Attributor:
@@ -64,11 +79,24 @@ class Attributor:
         self.posthoc_epochs = int(getattr(attrib_conf, "posthoc_epochs", 100))
         self.posthoc_lr     = float(getattr(attrib_conf, "posthoc_lr", 1e-4))
 
+        # Gradient-based counterfactual regularization (off when weight == 0)
+        self.grad_reg_weight = float(getattr(attrib_conf, "grad_reg_weight", 0.0))
+        self.grad_reg_style  = getattr(attrib_conf, "grad_reg_style", "tracin")
+        self.grad_reg_loss   = getattr(attrib_conf, "grad_reg_loss", "l2")
+
         # Build MLP and attention pool (fresh weights — no pre-training checkpoint)
         self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
         attn_pool = build_attn_pool(conf, attrib_conf)
         self.attn_pool = self.fabric.setup(attn_pool) if attn_pool is not None else None
         self.probe = build_probe(self.model, attrib_conf)
+
+        if self.grad_reg_weight > 0:
+            self.grad_probe = GradientProbe(self.model)
+            self.named_mods = dict(self.model.named_modules())
+            for p in self.model.parameters():
+                p.requires_grad_(True)
+        else:
+            self.grad_probe = None
 
     # ------------------------------------------------------------------
 
@@ -152,9 +180,14 @@ class Attributor:
                 )
 
         if start_epoch == 0:
+            greg_str = (
+                f", greg={self.grad_reg_weight}({self.grad_reg_style}/{self.grad_reg_loss})"
+                if self.grad_reg_weight > 0 else ""
+            )
             self.fabric.print(
                 f"[rtattrib_posthoc] Training MLP: {self.posthoc_epochs} epochs, "
                 f"lr={self.posthoc_lr}, lw={self.loss_weight}, views={self.num_views}"
+                f"{greg_str}"
             )
 
         self.embed_model.train()
@@ -164,26 +197,48 @@ class Attributor:
         import time
         for epoch in range(start_epoch, self.posthoc_epochs):
             t0 = time.time()
-            epoch_loss, n_batches = 0.0, 0
+            epoch_loss, epoch_con, epoch_greg, n_batches = 0.0, 0.0, 0.0, 0
             for batch in dl_train:
                 _, x, y = batch[:3]
                 x, y = x.to(self.device), y.to(self.device)
                 view_embs = []
-                for _ in range(self.num_views):
+                grad_sim = None
+                if self.grad_reg_weight > 0:
+                    # View 0 doubles as the grad-reg pass: residuals and
+                    # factorized gradients from a single forward-backward.
+                    feat, grad_sim = extract_features_and_grads(
+                        self.model, x, y, self.kind, self.probe,
+                        self.attn_pool, self.residual_combine,
+                        self.grad_probe, self.named_mods,
+                        grad_reg_style=self.grad_reg_style,
+                    )
+                    view_embs.append(self.embed_model(feat))
+                while len(view_embs) < self.num_views:
                     feat = extract_features(
                         self.model, x, y, self.kind, self.probe,
                         self.attn_pool, self.residual_combine,
                     )
                     view_embs.append(self.embed_model(feat))
-                loss = multi_view_info_nce(
+                l_con = multi_view_info_nce(
                     torch.stack(view_embs, dim=1),
                     temperature=self.temperature,
                     weight=self.loss_weight,
                 )
+                loss = l_con
+                if grad_sim is not None:
+                    l_greg = gradient_regularization_loss(
+                        view_embs[0], grad_sim,
+                        similarity_metric=self.similarity_metric,
+                        loss_format=self.grad_reg_loss,
+                        weight=self.grad_reg_weight,
+                    )
+                    loss = loss + l_greg
+                    epoch_greg += l_greg.item()
                 optim.zero_grad()
                 self.fabric.backward(loss)
                 optim.step()
                 epoch_loss += loss.item()
+                epoch_con += l_con.item()
                 n_batches += 1
 
             avg = epoch_loss / max(n_batches, 1)
@@ -196,16 +251,24 @@ class Attributor:
             step = epoch + 1
             self.fabric.log("hpar/epoch", step, step=step)
             self.fabric.log("hpar/lr", self.posthoc_lr, step=step)
-            self.fabric.log_dict({
+            logdict = {
                 "train/l_attr": avg,
                 "train/l_attr_best": cost_best,
                 "train/epoch_time": elapsed,
-            }, step=step)
+            }
+            greg_str = ""
+            if self.grad_reg_weight > 0:
+                avg_con  = epoch_con  / max(n_batches, 1)
+                avg_greg = epoch_greg / max(n_batches, 1)
+                logdict["train/l_con"]  = avg_con
+                logdict["train/l_greg"] = avg_greg
+                greg_str = f"  l_con={avg_con:.4f}  l_greg={avg_greg:.4f}"
+            self.fabric.log_dict(logdict, step=step)
 
             if self.fabric.is_global_zero:
                 self.fabric.print(
                     f"  ep {step:>4}/{self.posthoc_epochs}  "
-                    f"l_attr={avg:.4f}  t={elapsed:.1f}s"
+                    f"l_attr={avg:.4f}{greg_str}  t={elapsed:.1f}s"
                     f"{'  *best*' if is_best else ''}"
                 )
 

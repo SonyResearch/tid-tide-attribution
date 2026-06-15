@@ -299,7 +299,64 @@ def run_with_gradient_probe(
     return outputs
 
 
-def run_with_probe(model, x_noisy, sigma, y=None, a=None, probe=None):
+def run_with_probes(
+    model,
+    x_noisy: torch.Tensor,
+    sigma: torch.Tensor,
+    x_clean: torch.Tensor,
+    y=None,
+    a=None,
+    residual_probe: Optional["ActivationProbe"] = None,
+    grad_probe: Optional[GradientProbe] = None,
+) -> Dict:
+    """Single forward + backward capturing residuals and factorized gradients.
+
+    Runs the model on x_noisy (same forward as run_with_residual_probe, so the
+    residual activations are identical for a given sigma/noise draw), then
+    backpropagates the EDM training loss to populate the gradient probe.
+    Per-sample gradients are recoverable from (a, g) because the loss
+    decomposes as a sum over samples (the 1/B·CHW mean scaling is uniform).
+
+    Args:
+        x_noisy: noisy input x_clean + sigma * eps (B, C, H, W)
+        sigma:   noise level (B,)
+        x_clean: clean target (B, C, H, W)
+
+    Returns:
+        dict with "denoised", "pred_noise" (both detached), "residual" if
+        residual_probe given, "factorized_grads" if grad_probe given.
+    """
+    for p in (residual_probe, grad_probe):
+        if p is not None:
+            p.clear()
+            p.enable()
+
+    model_base = model.module if hasattr(model, "module") else model
+    if not hasattr(model_base, "sigma_data"):
+        raise NotImplementedError(
+            "run_with_probes only supports EDM-style models (sigma_data weighting)"
+        )
+
+    with torch.enable_grad():
+        x_hat = model(x_noisy, sigma, y=y, a=a)
+        sigma4 = sigma.view(-1, 1, 1, 1)
+        weight = (sigma4**2 + model_base.sigma_data**2) / (sigma4 * model_base.sigma_data) ** 2
+        loss = (weight * (x_hat - x_clean).pow(2)).mean()
+        loss.backward()
+    model.zero_grad(set_to_none=True)
+
+    x_hat = x_hat.detach()
+    outputs = {"denoised": x_hat}
+    if residual_probe is not None:
+        outputs["residual"] = residual_probe.get_activations()
+    outputs["pred_noise"] = _pred_noise_from_denoised(x_noisy, x_hat, sigma)
+    if grad_probe is not None:
+        outputs["factorized_grads"] = grad_probe.get_factorized_gradients()
+        grad_probe.disable()
+    return outputs
+
+
+def run_with_residual_probe(model, x_noisy, sigma, y=None, a=None, probe=None):
     if probe is not None:
         probe.clear()
         probe.enable()
