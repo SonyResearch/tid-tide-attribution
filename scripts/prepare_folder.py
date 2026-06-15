@@ -2,7 +2,7 @@ import sys, os, time
 
 FOLDER = sys.argv[1]
 PRE = sys.argv[2].lower() == "pre"
-IS_GLOBAL_ZERO = int(os.environ["SLURM_PROCID"]) == 0
+IS_GLOBAL_ZERO = int(os.environ.get("SLURM_PROCID", "0")) == 0
 
 if IS_GLOBAL_ZERO:
     print("Preparing folder " + FOLDER + " ...")
