@@ -1,7 +1,7 @@
 import sys, os, argparse
 
 EXECUTE_CALLS = True
-NEED_TRAK_ENV = ("dtrak", "das")
+NEED_TRAK_ENV = ("dtrak", "das", "das_no_error", "das_no_kernel", "das_no_error_l2")
 
 # Methods that run attribution/rtattrib_posthoc.py directly (no pre-dir needed).
 POSTHOC_ATTRIB_METHODS = {"rtattrib_posthoc"}
