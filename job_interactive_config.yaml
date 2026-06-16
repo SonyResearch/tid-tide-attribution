@@ -17,7 +17,7 @@ dart:
         cpu: 64
         memory: 256Gi
         gpus:
-          count: 4
+          count: 6
           types:
             - l40s # available options: l40s, h100, h100-3g.40gb
         ps4s: 0
