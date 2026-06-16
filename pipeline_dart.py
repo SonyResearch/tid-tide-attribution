@@ -22,7 +22,7 @@ parser.add_argument("--subsample", type=int, default=0, required=False)
 parser.add_argument("--num_attrib", type=int, default=20, required=False)
 parser.add_argument("--control_factor", type=float, default=1.0, required=False)
 parser.add_argument("--topk_factor", type=float, default=2.0, required=False)
-parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
+parser.add_argument("--logpath", type=str, default="/mnt/dart-tda-interns-this-run/pointer_to/logs/", required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
 parser.add_argument("--gpu", type=str, default="auto",
