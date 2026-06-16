@@ -180,8 +180,9 @@ for instruct in args.what:
 
 
 ###############################################################################
-# Finish: write the script for reference and run the stages directly (Dart has
-# no SLURM, so we execute the commands sequentially in this process).
+# Finish: write the self-contained script, then launch it as a detached
+# background job (Dart has no SLURM scheduler). The script runs the stages
+# sequentially and survives terminal disconnect.
 ###############################################################################
 
 # Set the env vars that srun --export used to provide.
@@ -204,16 +205,22 @@ print()
 os.system("cat " + fn_sh)
 print()
 
-# Execute the stages directly, one after another. Abort on first failure.
+# Launch the generated script as a detached background job (Dart has no
+# scheduler). start_new_session=True runs it in its own session so it survives
+# terminal/SSH disconnect; `set -e` in the script aborts on the first failure.
+# Logs go to the same paths the SLURM pipeline uses: {fn_sh}.out / {fn_sh}.err.
 if not args.no_exec:
-    print("--> Execute (Dart, no scheduler)")
+    import subprocess
+    fn_out, fn_err = fn_sh + ".out", fn_sh + ".err"
+    proc = subprocess.Popen(
+        ["/bin/bash", fn_sh],
+        stdout=open(fn_out, "w"),
+        stderr=open(fn_err, "w"),
+        start_new_session=True,
+    )
+    print("--> Launched in background (Dart, detached — survives disconnect)")
+    print(f"    PID: {proc.pid}")
+    print(f"    out: {fn_out}")
+    print(f"    err: {fn_err}")
+    print(f"    monitor: tail -f {fn_out}")
     print()
-    for line in lines[1:]:
-        print("$ " + line)
-        rc = os.system(line)
-        # os.system returns the wait status; extract the exit code.
-        code = os.waitstatus_to_exitcode(rc) if hasattr(os, "waitstatus_to_exitcode") else (rc >> 8)
-        if code != 0:
-            print(f"\nERROR: command failed with exit code {code}; aborting pipeline.")
-            sys.exit(code)
-        print()
