@@ -25,6 +25,11 @@ parser.add_argument("--topk_factor", type=float, default=2.0, required=False)
 parser.add_argument("--logpath", type=str, default="pointer_to/logs/", required=False)
 parser.add_argument("--use_last_ckpt", action="store_true")
 parser.add_argument("--no_exec", action="store_true")
+parser.add_argument("--gpu", type=str, default="auto",
+                    help='Which GPU(s) to pin via CUDA_VISIBLE_DEVICES. '
+                         '"auto" (default) picks the --ngpus least-used GPU(s); '
+                         'an explicit list like "0" or "1,2" pins those; '
+                         '"all" leaves CUDA_VISIBLE_DEVICES unset.')
 parser.add_argument("--ngpus", type=int, default=1, required=False)
 parser.add_argument("--base_job", type=str, default=None, required=False,
                     help="Base job whose pre-dir holds reference samples.pt "
@@ -185,7 +190,71 @@ for instruct in args.what:
 # sequentially and survives terminal disconnect.
 ###############################################################################
 
-# Set the env vars that srun --export used to provide.
+# Resolve which GPU(s) to use and pin them via CUDA_VISIBLE_DEVICES. Dart has
+# no scheduler, so without this every job would default to cuda:0 and collide.
+#
+# To avoid GPU sharing across concurrently-launched jobs we use a file lock +
+# per-GPU reservation files: a GPU is taken only if (a) nvidia-smi shows it free
+# AND (b) no other launch reserved it within RESERVE_TTL (the startup window
+# before the job's own memory shows up on nvidia-smi). The whole select+reserve
+# is done under an exclusive flock so simultaneous launches can't pick the same
+# GPU. Reservations are timestamped and auto-expire, so a crashed launch frees up.
+GPU_MEM_FREE_MIB = 1024     # a GPU with <1 GiB used counts as free
+RESERVE_TTL      = 300      # seconds a reservation blocks a GPU before expiring
+
+def _select_gpus(n):
+    """Atomically reserve n free GPUs (by memory). Returns indices or None."""
+    import subprocess, time, fcntl
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,memory.used",
+             "--format=csv,noheader,nounits"], text=True)
+    except Exception as e:
+        print(f"WARNING: nvidia-smi failed ({e}); not pinning GPUs.")
+        return None
+    used = {}
+    for line in out.strip().splitlines():
+        idx, mem = (int(x.strip()) for x in line.split(","))
+        used[idx] = mem
+
+    res_dir = os.path.join(args.logpath, "tmp", ".gpu_reservations")
+    os.makedirs(res_dir, exist_ok=True)
+    now = time.time()
+    with open(os.path.join(res_dir, ".lock"), "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)          # serialize select+reserve
+        try:
+            chosen = []
+            for idx in sorted(used, key=lambda i: used[i]):   # least-used first
+                if len(chosen) >= n:
+                    break
+                if used[idx] > GPU_MEM_FREE_MIB:              # really in use
+                    continue
+                rf = os.path.join(res_dir, f"gpu{idx}")
+                if os.path.exists(rf) and (now - os.path.getmtime(rf)) < RESERVE_TTL:
+                    continue                                  # reserved by another launch
+                chosen.append(idx)
+            if len(chosen) < n:
+                print(f"ERROR: only {len(chosen)} free GPU(s) available, need {n}. "
+                      f"Refusing to launch on a shared GPU. "
+                      f"Wait, free a GPU, or pass --gpu <ids> explicitly.")
+                sys.exit(1)
+            for idx in chosen:
+                with open(os.path.join(res_dir, f"gpu{idx}"), "w") as f:
+                    f.write(f"{now}\n{jobname}\n")
+            return chosen
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+if args.gpu == "auto":
+    chosen = _select_gpus(args.ngpus)
+    if chosen:
+        RUN_ENV["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, chosen))
+        print(f"--> Auto-selected free GPU(s): {RUN_ENV['CUDA_VISIBLE_DEVICES']}")
+elif args.gpu.lower() != "all":
+    RUN_ENV["CUDA_VISIBLE_DEVICES"] = args.gpu
+    print(f"--> Pinned GPU(s): {RUN_ENV['CUDA_VISIBLE_DEVICES']}")
+
+# Set the env vars that srun --export used to provide (now incl. CUDA_VISIBLE_DEVICES).
 for k, v in RUN_ENV.items():
     os.environ[k] = v
 
