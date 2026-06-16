@@ -7,6 +7,7 @@ import random
 
 from lib import flexdataset, preseeddataset
 from utils import print_utils, pytorch_utils, image_utils
+from utils.path_utils import resolve_pointer_to
 
 NUM_MAX_VIZ_IMG = 40
 
@@ -25,6 +26,9 @@ parser.add_argument("--split", type=str, default="orig-test", required=False)
 parser.add_argument("--batch_size", type=int, default=250, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
 args, args_extra = parser.parse_known_args()
+# Input fallback to the Dart shared mount if not found locally.
+args.checkpoint = resolve_pointer_to(args.checkpoint)
+args.pre_seeds = resolve_pointer_to(args.pre_seeds)
 log_path, _ = os.path.split(args.checkpoint)
 # method_path, _ = os.path.split(args.fn_out)
 

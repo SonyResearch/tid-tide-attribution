@@ -5,6 +5,7 @@ import importlib
 
 from lib import flexdataset
 from utils import pytorch_utils, print_utils
+from utils.path_utils import resolve_pointer_to
 
 ###############################################################################
 # Arguments
@@ -22,6 +23,9 @@ parser.add_argument("--top_k_attrib", type=int, default=100, required=False)
 parser.add_argument("--batch_size", type=int, default=128, required=False)
 parser.add_argument("--num_workers", type=int, default=8, required=False)
 args, args_extra = parser.parse_known_args()
+# Input fallback to the Dart shared mount if not found locally.
+args.checkpoint = resolve_pointer_to(args.checkpoint)
+args.fn_samples = resolve_pointer_to(args.fn_samples)
 log_path, _ = os.path.split(args.checkpoint)
 method_path, _ = os.path.split(args.fn_out)
 

@@ -245,7 +245,8 @@ sched, _ = pytorch_utils.get_scheduler(
 # Is there a previous checkpoint?
 fn_ckpt = None
 if conf.checkpoint is not None:
-    fn_ckpt = conf.checkpoint
+    from utils.path_utils import resolve_pointer_to
+    fn_ckpt = resolve_pointer_to(conf.checkpoint)   # input → Dart shared-mount fallback
 else:
     fn_ckpt_last, _, _ = trainer_module.get_checkpoint_names(conf.path.logs)
     if os.path.exists(fn_ckpt_last):
