@@ -78,7 +78,7 @@ training:
   batch_size: 128         # per GPU
   num_epochs: 200
   num_epochs_no_improv: 20
-  num_updates_train: 1024
+  num_updates_train: 1000
   num_updates_valid: null
   optim:
     name: "adamw"
