@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from .models import PoolingMLP, TwoTower, AttentionPool
-from .hooks import ActivationProbe, ProbeConfig, run_with_residual_probe, run_with_probes
+from .hooks import ActivationProbe, ProbeConfig, run_with_residual_probe, run_with_probes, is_sa3_layernorm
 from .features import sample_sigma_and_noise, outputs_to_features
 
 
@@ -91,6 +91,21 @@ def grad_pool_layer(
     """
     B = a.shape[0]
 
+    if isinstance(module, torch.nn.Conv1d):
+        # 1D analogue of the Conv2d ghost product (groups=1).  Unfold via a dummy
+        # height axis so F.unfold (4-D only) applies: kernel (kW, 1), stride (sW, 1), etc.
+        (kW,) = module.kernel_size
+        x4    = a.float().unsqueeze(-1)                              # (B, C_in, L, 1)
+        x_unf = F.unfold(x4, kernel_size=(kW, 1),
+                         dilation=(module.dilation[0], 1),
+                         padding=(module.padding[0], 0),
+                         stride=(module.stride[0], 1))              # (B, C_in*kW, L_out)
+        if module.bias is not None:
+            ones  = torch.ones(B, 1, x_unf.shape[2], device=x_unf.device, dtype=x_unf.dtype)
+            x_unf = torch.cat([x_unf, ones], dim=1)                 # (B, C_in*kW+1, L_out)
+        g_flat = g.float().reshape(B, g.shape[1], -1)               # (B, C_out, L_out)
+        return x_unf.mT, g_flat.mT                                   # (B, L_out, C_in*kW[+1]), (B, L_out, C_out)
+
     if isinstance(module, torch.nn.Conv2d):
         x_unf = F.unfold(a.float(), kernel_size=module.kernel_size,
                          dilation=module.dilation, padding=module.padding,
@@ -156,6 +171,22 @@ def grad_pool_layer(
             reduce = lambda t: t.sum(dim=[2, 3])
         parts = [reduce(gf * x_norm).reshape(B, -1)]                # ∇γ
         if module.bias is not None:
+            parts.append(reduce(gf).reshape(B, -1))                 # ∇β
+        a_pool = torch.cat(parts, dim=-1)
+        return a_pool, torch.ones(B, 1, device=a_pool.device, dtype=a_pool.dtype)
+
+    if is_sa3_layernorm(module):
+        # Same exact-reduction form as nn.LayerNorm, but scale/shift live in gamma/beta
+        # and either may be a buffer (not trainable) — only emit grads for Parameters.
+        x, gf      = a.float(), g.float()
+        norm_shape = tuple(module.gamma.shape)
+        x_norm     = F.layer_norm(x, norm_shape, weight=None, bias=None, eps=module.eps)
+        token_dims = list(range(1, x.ndim - len(norm_shape)))
+        reduce     = (lambda t: t.sum(token_dims)) if token_dims else (lambda t: t)
+        parts = []
+        if isinstance(module.gamma, torch.nn.Parameter):
+            parts.append(reduce(gf * x_norm).reshape(B, -1))        # ∇γ
+        if isinstance(module.beta, torch.nn.Parameter):
             parts.append(reduce(gf).reshape(B, -1))                 # ∇β
         a_pool = torch.cat(parts, dim=-1)
         return a_pool, torch.ones(B, 1, device=a_pool.device, dtype=a_pool.dtype)
