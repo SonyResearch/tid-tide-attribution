@@ -84,6 +84,17 @@ class Attributor:
         self.grad_reg_style  = getattr(attrib_conf, "grad_reg_style", "tracin")
         self.grad_reg_loss   = getattr(attrib_conf, "grad_reg_loss", "l2")
 
+        # KFAC-preconditioned styles: grad from L2/MSE (kfac_trak) or sum-output
+        # (kfac_das) loss, KFAC-whitened exactly like kfac_*_prenorm_rel.
+        self._KFAC_GRAD_LOSS = {"kfac_trak": "l2", "kfac_das": "sum"}
+        self.grad_reg_is_kfac = self.grad_reg_style in self._KFAC_GRAD_LOSS
+        self.grad_loss = self._KFAC_GRAD_LOSS.get(self.grad_reg_style, "edm")
+        self.grad_reg_kfac_mode      = getattr(attrib_conf, "grad_reg_kfac_mode", "preprocessed")
+        self.grad_reg_kfac_alpha     = float(getattr(attrib_conf, "grad_reg_kfac_alpha", 0.1))
+        self.grad_reg_kfac_rebuild   = int(getattr(attrib_conf, "grad_reg_kfac_rebuild_every", 50))
+        self.grad_reg_kfac_normalize = bool(getattr(attrib_conf, "grad_reg_kfac_normalize", False))
+        self.grad_reg_kfac_preprocess_bs = int(getattr(attrib_conf, "grad_reg_kfac_preprocess_bs", 32))
+
         # Build MLP and attention pool (fresh weights — no pre-training checkpoint)
         self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
         attn_pool = build_attn_pool(conf, attrib_conf)
@@ -95,8 +106,19 @@ class Attributor:
             self.named_mods = dict(self.model.named_modules())
             for p in self.model.parameters():
                 p.requires_grad_(True)
+            self.kfac_estimator = None
+            if self.grad_reg_is_kfac:
+                from attribution.rtattrib.kfac_reg import KFACEstimator
+                self.kfac_estimator = KFACEstimator(
+                    mode=self.grad_reg_kfac_mode,
+                    alpha=self.grad_reg_kfac_alpha,
+                    rebuild_every=self.grad_reg_kfac_rebuild,
+                    device=self.device,
+                    normalize=self.grad_reg_kfac_normalize,
+                )
         else:
             self.grad_probe = None
+            self.kfac_estimator = None
 
     # ------------------------------------------------------------------
 
@@ -136,6 +158,43 @@ class Attributor:
         if optim is not None and "optim" in state:
             optim.load_state_dict(state["optim"])
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
+
+    def _preprocess_kfac(self, dl_train):
+        """Estimate KFAC factors in one pass (micro-batched) and build the frozen
+        inverse target. Cached to the post dir so resumes skip this pass."""
+        from attribution.rtattrib.attrib_utils import sample_sigma_and_noise
+        from attribution.rtattrib.hooks import run_with_probes
+        from attribution.rtattrib.kfac_reg import pool_and_prenorm
+
+        cache = os.path.join(self.method_path, "kfac_reg_inv.pt")
+        cache_meta = {"style": self.grad_reg_style}
+        if os.path.exists(cache) and self.kfac_estimator.load_inverse(cache, meta=cache_meta):
+            self.fabric.print(f"[rtattrib_posthoc] Loaded cached KFAC inverse ({cache}); skip preprocessing.")
+            return
+
+        self.fabric.print(f"[rtattrib_posthoc] Preprocessing KFAC factors "
+                          f"(style={self.grad_reg_style}, alpha={self.grad_reg_kfac_alpha:g}) — 1 pass...")
+        was_training = self.model.training
+        self.model.eval()
+        pbs = self.grad_reg_kfac_preprocess_bs
+        for batch in dl_train:
+            _, x, y = batch[:3]
+            x, y = x.to(self.device), y.to(self.device)
+            for i in range(0, x.shape[0], pbs):
+                xb, yb = x[i:i + pbs], y[i:i + pbs]
+                sigma, x_noisy = sample_sigma_and_noise(self.model, xb)
+                outputs = run_with_probes(self.model, x_noisy, sigma.view(-1), xb, y=yb, a=None,
+                                          residual_probe=None, grad_probe=self.grad_probe,
+                                          grad_loss=self.grad_loss)
+                self.kfac_estimator.accumulate(pool_and_prenorm(outputs["factorized_grads"], self.named_mods))
+                del outputs
+        torch.cuda.empty_cache()
+        self.kfac_estimator.build_inverse()
+        if was_training:
+            self.model.train()
+        if self.fabric.is_global_zero:
+            self.kfac_estimator.save_inverse(cache, meta=cache_meta)
+        self.fabric.print(f"[rtattrib_posthoc]   KFAC inverse built over {len(self.kfac_estimator._inv)} layers.")
 
     def _train_mlp(self, dl_train):
         fn_last = self._fn_last()
@@ -190,6 +249,10 @@ class Attributor:
                 f"{greg_str}"
             )
 
+        if (self.kfac_estimator is not None
+                and self.grad_reg_kfac_mode == "preprocessed"):
+            self._preprocess_kfac(dl_train)
+
         self.embed_model.train()
         if self.attn_pool is not None:
             self.attn_pool.train()
@@ -211,6 +274,8 @@ class Attributor:
                         self.attn_pool, self.residual_combine,
                         self.grad_probe, self.named_mods,
                         grad_reg_style=self.grad_reg_style,
+                        grad_loss=self.grad_loss,
+                        kfac_estimator=self.kfac_estimator,
                     )
                     view_embs.append(self.embed_model(feat))
                 while len(view_embs) < self.num_views:

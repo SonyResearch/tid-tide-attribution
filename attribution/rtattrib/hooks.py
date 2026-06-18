@@ -308,6 +308,7 @@ def run_with_probes(
     a=None,
     residual_probe: Optional["ActivationProbe"] = None,
     grad_probe: Optional[GradientProbe] = None,
+    grad_loss: str = "edm",
 ) -> Dict:
     """Single forward + backward capturing residuals and factorized gradients.
 
@@ -339,9 +340,17 @@ def run_with_probes(
 
     with torch.enable_grad():
         x_hat = model(x_noisy, sigma, y=y, a=a)
-        sigma4 = sigma.view(-1, 1, 1, 1)
-        weight = (sigma4**2 + model_base.sigma_data**2) / (sigma4 * model_base.sigma_data) ** 2
-        loss = (weight * (x_hat - x_clean).pow(2)).mean()
+        reduce_dims = list(range(1, x_hat.ndim))
+        if grad_loss == "edm":
+            sigma4 = sigma.view(-1, 1, 1, 1)
+            weight = (sigma4**2 + model_base.sigma_data**2) / (sigma4 * model_base.sigma_data) ** 2
+            loss = (weight * (x_hat - x_clean).pow(2)).mean()
+        elif grad_loss == "l2":
+            loss = (x_hat.float() - x_clean.float()).pow(2).mean(dim=reduce_dims).sum()
+        elif grad_loss == "sum":
+            loss = x_hat.float().mean(dim=reduce_dims).sum()
+        else:
+            raise ValueError(f"Unknown grad_loss: {grad_loss}")
         loss.backward()
     model.zero_grad(set_to_none=True)
 

@@ -294,6 +294,7 @@ def extract_features(model, x, y, kind, probe, attn_pool, residual_combine, aug=
 def extract_features_and_grads(
     model, x, y, kind, probe, attn_pool, residual_combine,
     grad_probe, named_mods, grad_reg_style="tracin", aug=None,
+    grad_loss="edm", kfac_estimator=None,
 ):
     """Like extract_features, but additionally backpropagates the EDM training
     loss in the same pass and returns within-batch pairwise gradient
@@ -315,10 +316,17 @@ def extract_features_and_grads(
         x_noisy = x + sigma * epsilon
     outputs = run_with_probes(
         model, x_noisy, sigma.view(-1), x, y=y, a=None,
-        residual_probe=probe, grad_probe=grad_probe,
+        residual_probe=probe, grad_probe=grad_probe, grad_loss=grad_loss,
     )
     feat = outputs_to_features(outputs, kind, attn_pool=attn_pool, combine=residual_combine)
-    grad_sim = get_grad_similarity(outputs["factorized_grads"], named_mods, style=grad_reg_style)
+    if kfac_estimator is not None:
+        from attribution.rtattrib.kfac_reg import pool_and_prenorm
+        pooled = pool_and_prenorm(outputs["factorized_grads"], named_mods)
+        if kfac_estimator.mode == "streaming":
+            kfac_estimator.stream_step(pooled)
+        grad_sim = kfac_estimator.grad_similarity(pooled)
+    else:
+        grad_sim = get_grad_similarity(outputs["factorized_grads"], named_mods, style=grad_reg_style)
     return feat, grad_sim
 
 
