@@ -20,9 +20,17 @@ the same forward-backward pass that collects the residual features):
   attrib.grad_reg_style   (str,   default "tracin")   sim on the gradient side:
                                                       "tracin" (cosine) or "dot"
                                                       ("das" planned)
-  attrib.grad_reg_loss    (str,   default "l2")       loss format: "l2" =
-                                                      (sim_e - sim_g)^2 over
-                                                      off-diagonal pairs
+  attrib.grad_reg_loss    (str,   default "l2")       loss format:
+                                                      "l2"       = (sim_e - sim_g)^2
+                                                                   over off-diag pairs
+                                                      "rank_bce" = pointwise Rank-BCE
+                                                                   (Wang et al. 2025,
+                                                                   arXiv:2511.10721);
+                                                                   scale-invariant,
+                                                                   supervises row-wise
+                                                                   teacher ordering only
+  attrib.grad_reg_rank_bce_alpha_init (float, default 1.0)  init scale for rank_bce
+  attrib.grad_reg_rank_bce_beta_init  (float, default 0.0)  init shift for rank_bce
 
 Checkpoints saved to posthoc_ckpt_dir:
   attrib_model_posthoc.pt       — last epoch (used for resume)
@@ -95,6 +103,17 @@ class Attributor:
         self.grad_reg_kfac_normalize = bool(getattr(attrib_conf, "grad_reg_kfac_normalize", False))
         self.grad_reg_kfac_preprocess_bs = int(getattr(attrib_conf, "grad_reg_kfac_preprocess_bs", 32))
 
+        # Rank-BCE (grad_reg_loss="rank_bce") learnable affine sigmoid params
+        # sigma_{alpha,beta}(x) = 1 / (1 + exp(-(alpha*x + beta))). Optimized
+        # jointly with the MLP; initialised to identity-ish (alpha=1, beta=0).
+        self.rank_bce_alpha = None
+        self.rank_bce_beta = None
+        if self.grad_reg_weight > 0 and self.grad_reg_loss == "rank_bce":
+            a0 = float(getattr(attrib_conf, "grad_reg_rank_bce_alpha_init", 1.0))
+            b0 = float(getattr(attrib_conf, "grad_reg_rank_bce_beta_init", 0.0))
+            self.rank_bce_alpha = torch.nn.Parameter(torch.tensor(a0, device=self.device))
+            self.rank_bce_beta = torch.nn.Parameter(torch.tensor(b0, device=self.device))
+
         # Build MLP and attention pool (fresh weights — no pre-training checkpoint)
         self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
         attn_pool = build_attn_pool(conf, attrib_conf)
@@ -142,6 +161,9 @@ class Attributor:
         }
         if self.attn_pool is not None:
             state["attn_pool"] = self.attn_pool.state_dict()
+        if self.rank_bce_alpha is not None:
+            state["rank_bce_alpha"] = self.rank_bce_alpha.detach().cpu()
+            state["rank_bce_beta"] = self.rank_bce_beta.detach().cpu()
         if optim is not None:
             state["optim"] = optim.state_dict()
         self.fabric.save(self._fn_last(), state)
@@ -155,6 +177,10 @@ class Attributor:
         if self.attn_pool is not None and "attn_pool" in state:
             p = self.attn_pool
             (p.module if hasattr(p, "module") else p).load_state_dict(state["attn_pool"])
+        if self.rank_bce_alpha is not None and "rank_bce_alpha" in state:
+            with torch.no_grad():
+                self.rank_bce_alpha.copy_(state["rank_bce_alpha"].to(self.device))
+                self.rank_bce_beta.copy_(state["rank_bce_beta"].to(self.device))
         if optim is not None and "optim" in state:
             optim.load_state_dict(state["optim"])
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
@@ -205,7 +231,14 @@ class Attributor:
         params = list(self.embed_model.parameters())
         if self.attn_pool is not None:
             params += list(self.attn_pool.parameters())
-        optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=0.01)
+        if self.rank_bce_alpha is not None:
+            # No weight decay on the affine scale/shift.
+            optim = torch.optim.AdamW([
+                {"params": params, "weight_decay": 0.01},
+                {"params": [self.rank_bce_alpha, self.rank_bce_beta], "weight_decay": 0.0},
+            ], lr=self.posthoc_lr)
+        else:
+            optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=0.01)
         optim = self.fabric.setup_optimizers(optim)
 
         if os.path.exists(fn_last):
@@ -296,6 +329,8 @@ class Attributor:
                         similarity_metric=self.similarity_metric,
                         loss_format=self.grad_reg_loss,
                         weight=self.grad_reg_weight,
+                        rank_bce_alpha=self.rank_bce_alpha,
+                        rank_bce_beta=self.rank_bce_beta,
                     )
                     loss = loss + l_greg
                     epoch_greg += l_greg.item()

@@ -97,8 +97,41 @@ def multi_view_info_nce(
     return loss
 
 
+def _rank_bce_loss(emb_sim, grad_sim, off_diag, alpha, beta):
+    """Pointwise Rank-BCE (Wang et al. 2025, arXiv:2511.10721).
+
+    Supervises only the *relative order* of the teacher gradient similarities,
+    not their magnitude, making it scale-invariant. For each query row i, the
+    B-1 off-diagonal teacher similarities are sorted into normalized ranks
+    pi in {1/(B-1), ..., 1} (rank 1 = least influential, B-1 = most), and a BCE
+    is applied between an affine-scaled sigmoid of the student similarity and pi.
+
+    Args:
+        emb_sim:  (B, B) student similarity matrix, differentiable.
+        grad_sim: (B, B) teacher similarity matrix (constant).
+        off_diag: (B, B) bool mask, True off the diagonal.
+        alpha, beta: learnable scalar affine params for the student sigmoid.
+    """
+    b = emb_sim.shape[0]
+    if b < 3:
+        return emb_sim.new_tensor(0.0)
+
+    # Per-row normalized ranks of the off-diagonal teacher similarities. Force the
+    # diagonal to +inf so it always takes the top (ignored) rank, leaving the B-1
+    # off-diagonal entries to occupy 0-based ranks 0..B-2 among themselves.
+    g = grad_sim.masked_fill(~off_diag, float("inf"))
+    ranks = g.argsort(dim=1).argsort(dim=1).to(emb_sim.dtype)  # 0-based ascending
+    pi = (ranks + 1.0) / (b - 1)  # off-diag in {1/(B-1), ..., 1}; diag ignored
+
+    logits = alpha * emb_sim + beta
+    return F.binary_cross_entropy_with_logits(
+        logits[off_diag], pi[off_diag], reduction="mean"
+    )
+
+
 def gradient_regularization_loss(
-    emb, grad_sim, similarity_metric="cosine", loss_format="l2", weight=1.0
+    emb, grad_sim, similarity_metric="cosine", loss_format="l2", weight=1.0,
+    rank_bce_alpha=None, rank_bce_beta=None,
 ):
     """Counterfactual regularization: match embedding similarity to gradient similarity.
 
@@ -106,8 +139,12 @@ def gradient_regularization_loss(
         emb:               (B, D) embeddings, differentiable.
         grad_sim:          (B, B) gradient similarity targets (treated as constants).
         similarity_metric: sim function on the embedding side ("cosine" or "dot").
-        loss_format:       "l2" — mean squared error over off-diagonal pairs.
+        loss_format:       "l2"       — mean squared error over off-diagonal pairs.
+                           "rank_bce" — pointwise Rank-BCE (scale-invariant), needs
+                                        the learnable rank_bce_alpha / rank_bce_beta.
         weight:            loss weight; 0 returns a constant 0 (regularization off).
+        rank_bce_alpha,
+        rank_bce_beta:     learnable scalar params for loss_format="rank_bce".
     """
     if weight == 0:
         return emb.new_tensor(0.0)
@@ -127,6 +164,10 @@ def gradient_regularization_loss(
 
     if loss_format == "l2":
         loss = (emb_sim - grad_sim)[off_diag].pow(2).mean()
+    elif loss_format == "rank_bce":
+        if rank_bce_alpha is None or rank_bce_beta is None:
+            raise ValueError("rank_bce requires rank_bce_alpha and rank_bce_beta")
+        loss = _rank_bce_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha, rank_bce_beta)
     else:
         raise ValueError(f"Unknown grad_reg loss_format: {loss_format}")
     return loss * weight
