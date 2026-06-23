@@ -466,6 +466,7 @@ def attribute(
     align_noise=False,
     use_schedule_aug=False,
     model=None,
+    sim_head=None,
 ):
     """Compute attribution scores and return top-k training indices.
 
@@ -552,8 +553,12 @@ def attribute(
     train_idx  = torch.cat(idx_parts)  if idx_parts else train_idx[:0]
     train_embs = torch.cat(emb_parts)  if emb_parts else train_embs[:0]
 
-    # Similarity
-    if similarity_metric == "cosine":
+    # Similarity — learned head if given, else cosine/dot. The head must be the
+    # SAME one used in training (loaded into the Attributor).
+    if sim_head is not None:
+        with torch.no_grad():
+            scores = sim_head(test_embs, train_embs)
+    elif similarity_metric == "cosine":
         scores = F.normalize(test_embs, dim=-1) @ F.normalize(train_embs, dim=-1).t()
     elif similarity_metric == "dot":
         scores = test_embs @ train_embs.t()

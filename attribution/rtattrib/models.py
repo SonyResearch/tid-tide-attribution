@@ -77,6 +77,94 @@ class TwoTower(nn.Module):
         return q_emb, k_emb, score
 
 
+# ---------------------------------------------------------------------------
+# Similarity heads.  Each computes a (n_q, n_k) score matrix from query/key
+# embeddings, used BOTH in training (within-batch, e_q = e_k = batch embeddings)
+# and at inference (e_q = test embeddings, e_k = train embeddings). Relaxing the
+# cosine function class is the lever that lifts teacher-fit far above cosine.
+# ---------------------------------------------------------------------------
+class CosineSimHead(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+
+    def forward(self, eq, ek):
+        return F.normalize(eq, dim=-1) @ F.normalize(ek, dim=-1).t()
+
+
+class DotSimHead(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+
+    def forward(self, eq, ek):
+        return eq @ ek.t()
+
+
+class BilinearSimHead(nn.Module):
+    """score(q, k) = e_q^T W e_k.  O(N) retrieval: fold W into the query side."""
+    def __init__(self, dim, symmetric=False):
+        super().__init__()
+        self.W = nn.Parameter(torch.eye(dim) + 0.01 * torch.randn(dim, dim))
+        self.symmetric = symmetric
+
+    def forward(self, eq, ek):
+        W = 0.5 * (self.W + self.W.t()) if self.symmetric else self.W
+        return (eq @ W) @ ek.t()
+
+
+class LowRankBilinearSimHead(nn.Module):
+    """score(q, k) = (U^T e_q)·(U^T e_k) + (d⊙e_q)·e_k.  Symmetric PSD metric in a
+    learned rank-r subspace + diagonal. O(N) retrieval (project once by U)."""
+    def __init__(self, dim, rank=32):
+        super().__init__()
+        self.U = nn.Parameter(0.1 * torch.randn(dim, rank))
+        self.diag = nn.Parameter(torch.ones(dim))
+
+    def forward(self, eq, ek):
+        return (eq @ self.U) @ (ek @ self.U).t() + (eq * self.diag) @ ek.t()
+
+
+class MLPInteractionSimHead(nn.Module):
+    """score(q, k) = MLP([e_q, e_k, e_q⊙e_k]).  Maximally expressive; O(N·M) at
+    inference (chunked over queries). Use as the representational-ceiling head."""
+    def __init__(self, dim, hidden=256, chunk=64):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(3 * dim, hidden), nn.GELU(),
+            nn.Linear(hidden, hidden), nn.GELU(),
+            nn.Linear(hidden, 1),
+        )
+        self.chunk = chunk
+
+    def forward(self, eq, ek):
+        nq, nk = eq.shape[0], ek.shape[0]
+        out = eq.new_empty(nq, nk)
+        for s in range(0, nq, self.chunk):
+            qi = eq[s:s + self.chunk].unsqueeze(1).expand(-1, nk, -1)
+            kj = ek.unsqueeze(0).expand(qi.shape[0], -1, -1)
+            out[s:s + self.chunk] = self.net(torch.cat([qi, kj, qi * kj], dim=-1)).squeeze(-1)
+        return out
+
+
+def build_sim_head(name, dim, **kw):
+    """Factory. name=None or 'cosine'/'dot' -> parameter-free; else learnable."""
+    name = (name or "cosine").lower()
+    if name == "cosine":
+        return CosineSimHead(dim)
+    if name == "dot":
+        return DotSimHead(dim)
+    if name == "bilinear":
+        return BilinearSimHead(dim, symmetric=bool(kw.get("symmetric", False)))
+    if name == "lowrank":
+        return LowRankBilinearSimHead(dim, rank=int(kw.get("rank", 32)))
+    if name == "mlp":
+        return MLPInteractionSimHead(dim, hidden=int(kw.get("hidden", 256)))
+    raise ValueError(f"unknown sim_head '{name}'")
+
+
+def head_is_learnable(name):
+    return (name or "cosine").lower() in ("bilinear", "lowrank", "mlp")
+
+
 def spatial_average_pool(x):
     """Average pool spatial/sequence dimensions, keeping batch and channel dims.
 

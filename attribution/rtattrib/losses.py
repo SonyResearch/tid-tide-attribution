@@ -129,9 +129,18 @@ def _rank_bce_loss(emb_sim, grad_sim, off_diag, alpha, beta):
     )
 
 
+def _listnet_loss(emb_sim, grad_sim, off_diag, temp=0.05):
+    """Listwise top-one cross-entropy: match the per-row softmax distribution over
+    teacher similarities. Scale-invariant ranking objective, no learnable params."""
+    neg = torch.finfo(emb_sim.dtype).min
+    s = emb_sim.masked_fill(~off_diag, neg)
+    g = grad_sim.masked_fill(~off_diag, neg)
+    return -(F.softmax(g / temp, dim=1) * F.log_softmax(s, dim=1)).sum(dim=1).mean()
+
+
 def gradient_regularization_loss(
     emb, grad_sim, similarity_metric="cosine", loss_format="l2", weight=1.0,
-    rank_bce_alpha=None, rank_bce_beta=None,
+    rank_bce_alpha=None, rank_bce_beta=None, sim_head=None, listnet_temp=0.05,
 ):
     """Counterfactual regularization: match embedding similarity to gradient similarity.
 
@@ -149,7 +158,10 @@ def gradient_regularization_loss(
     if weight == 0:
         return emb.new_tensor(0.0)
 
-    if similarity_metric == "cosine":
+    if sim_head is not None:
+        # Learned similarity head (bilinear / lowrank / mlp); within-batch e_q=e_k.
+        emb_sim = sim_head(emb, emb)
+    elif similarity_metric == "cosine":
         e = F.normalize(emb, dim=-1)
         emb_sim = e @ e.t()
     elif similarity_metric == "dot":
@@ -168,6 +180,8 @@ def gradient_regularization_loss(
         if rank_bce_alpha is None or rank_bce_beta is None:
             raise ValueError("rank_bce requires rank_bce_alpha and rank_bce_beta")
         loss = _rank_bce_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha, rank_bce_beta)
+    elif loss_format == "listnet":
+        loss = _listnet_loss(emb_sim, grad_sim, off_diag, temp=listnet_temp)
     else:
         raise ValueError(f"Unknown grad_reg loss_format: {loss_format}")
     return loss * weight

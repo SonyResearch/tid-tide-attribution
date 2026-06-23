@@ -49,6 +49,7 @@ from attribution.rtattrib.attrib_utils import (
 )
 from attribution.rtattrib.hooks import GradientProbe
 from attribution.rtattrib.losses import multi_view_info_nce, gradient_regularization_loss
+from attribution.rtattrib.models import build_sim_head, head_is_learnable
 
 
 class Attributor:
@@ -102,6 +103,12 @@ class Attributor:
         self.grad_reg_kfac_rebuild   = int(getattr(attrib_conf, "grad_reg_kfac_rebuild_every", 50))
         self.grad_reg_kfac_normalize = bool(getattr(attrib_conf, "grad_reg_kfac_normalize", False))
         self.grad_reg_kfac_preprocess_bs = int(getattr(attrib_conf, "grad_reg_kfac_preprocess_bs", 32))
+        # Aligned teacher: within each grad-reg batch, share ONE sigma + ONE noise
+        # pattern across all samples (resampled per step), so the within-batch
+        # grad_sim is a clean, low-variance comparison (the t1-style regime) rather
+        # than the noisy per-sample random-sigma default. Incompatible with the
+        # contrastive loss (shared noise collapses the views) — use greg-only.
+        self.grad_reg_align = bool(getattr(attrib_conf, "grad_reg_align", False))
 
         # Rank-BCE (grad_reg_loss="rank_bce") learnable affine sigmoid params
         # sigma_{alpha,beta}(x) = 1 / (1 + exp(-(alpha*x + beta))). Optimized
@@ -119,6 +126,22 @@ class Attributor:
         attn_pool = build_attn_pool(conf, attrib_conf)
         self.attn_pool = self.fabric.setup(attn_pool) if attn_pool is not None else None
         self.probe = build_probe(self.model, attrib_conf)
+
+        # Learned similarity head (relaxes the cosine function class). None/
+        # "cosine"/"dot" stay parameter-free and route through similarity_metric
+        # (existing behaviour byte-identical); only bilinear/lowrank/mlp build a
+        # learnable head used in BOTH the greg loss and inference scoring.
+        self.sim_head_name = getattr(attrib_conf, "sim_head", None)
+        self.listnet_temp = float(getattr(attrib_conf, "listnet_temp", 0.05))
+        if head_is_learnable(self.sim_head_name):
+            self.sim_head = self.fabric.setup(build_sim_head(
+                self.sim_head_name, int(attrib_conf.out_dim),
+                rank=getattr(attrib_conf, "sim_head_rank", 32),
+                hidden=getattr(attrib_conf, "sim_head_hidden", 256),
+                symmetric=getattr(attrib_conf, "sim_head_symmetric", False),
+            ))
+        else:
+            self.sim_head = None
 
         if self.grad_reg_weight > 0:
             self.grad_probe = GradientProbe(self.model)
@@ -161,6 +184,9 @@ class Attributor:
         }
         if self.attn_pool is not None:
             state["attn_pool"] = self.attn_pool.state_dict()
+        if self.sim_head is not None:
+            sh = self.sim_head
+            state["sim_head"] = (sh.module if hasattr(sh, "module") else sh).state_dict()
         if self.rank_bce_alpha is not None:
             state["rank_bce_alpha"] = self.rank_bce_alpha.detach().cpu()
             state["rank_bce_beta"] = self.rank_bce_beta.detach().cpu()
@@ -177,6 +203,9 @@ class Attributor:
         if self.attn_pool is not None and "attn_pool" in state:
             p = self.attn_pool
             (p.module if hasattr(p, "module") else p).load_state_dict(state["attn_pool"])
+        if self.sim_head is not None and "sim_head" in state:
+            sh = self.sim_head
+            (sh.module if hasattr(sh, "module") else sh).load_state_dict(state["sim_head"])
         if self.rank_bce_alpha is not None and "rank_bce_alpha" in state:
             with torch.no_grad():
                 self.rank_bce_alpha.copy_(state["rank_bce_alpha"].to(self.device))
@@ -184,6 +213,21 @@ class Attributor:
         if optim is not None and "optim" in state:
             optim.load_state_dict(state["optim"])
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
+
+    def _aligned_aug(self, x):
+        """One shared (sigma, noise) for the whole batch — the aligned-teacher
+        regime. sigma is a single lognormal draw (resampled each call, covering
+        the EDM prior across steps); noise is a single (1,C,H,W) pattern. Returned
+        as (sigma, epsilon) for extract_features_and_grads' aug path, which makes
+        x_noisy = x + sigma*epsilon identical in noise level/direction across the
+        batch. Returns None when alignment is off (default random per-sample)."""
+        if not self.grad_reg_align:
+            return None
+        mb = self.model.module if hasattr(self.model, "module") else self.model
+        s = torch.randn(1, 1, 1, 1, device=self.device)
+        sigma = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()      # (1,1,1,1), shared
+        eps = torch.randn(1, *x.shape[1:], device=self.device)    # (1,C,H,W), shared
+        return (sigma, eps)
 
     def _preprocess_kfac(self, dl_train):
         """Estimate KFAC factors in one pass (micro-batched) and build the frozen
@@ -208,7 +252,13 @@ class Attributor:
             x, y = x.to(self.device), y.to(self.device)
             for i in range(0, x.shape[0], pbs):
                 xb, yb = x[i:i + pbs], y[i:i + pbs]
-                sigma, x_noisy = sample_sigma_and_noise(self.model, xb)
+                aug = self._aligned_aug(xb)
+                if aug is None:
+                    sigma, x_noisy = sample_sigma_and_noise(self.model, xb)
+                else:
+                    sig, eps = aug
+                    sigma = sig.expand(xb.shape[0], 1, 1, 1)
+                    x_noisy = xb + sigma * eps
                 outputs = run_with_probes(self.model, x_noisy, sigma.view(-1), xb, y=yb, a=None,
                                           residual_probe=None, grad_probe=self.grad_probe,
                                           grad_loss=self.grad_loss)
@@ -231,6 +281,8 @@ class Attributor:
         params = list(self.embed_model.parameters())
         if self.attn_pool is not None:
             params += list(self.attn_pool.parameters())
+        if self.sim_head is not None:
+            params += list(self.sim_head.parameters())
         if self.rank_bce_alpha is not None:
             # No weight decay on the affine scale/shift.
             optim = torch.optim.AdamW([
@@ -309,6 +361,7 @@ class Attributor:
                         grad_reg_style=self.grad_reg_style,
                         grad_loss=self.grad_loss,
                         kfac_estimator=self.kfac_estimator,
+                        aug=self._aligned_aug(x),
                     )
                     view_embs.append(self.embed_model(feat))
                 while len(view_embs) < self.num_views:
@@ -331,6 +384,8 @@ class Attributor:
                         weight=self.grad_reg_weight,
                         rank_bce_alpha=self.rank_bce_alpha,
                         rank_bce_beta=self.rank_bce_beta,
+                        sim_head=self.sim_head,
+                        listnet_temp=self.listnet_temp,
                     )
                     loss = loss + l_greg
                     epoch_greg += l_greg.item()
@@ -395,6 +450,7 @@ class Attributor:
             align_noise=self.align_noise,
             use_schedule_aug=self.use_schedule_aug,
             model=self.model,
+            sim_head=self.sim_head,
         )
 
 
