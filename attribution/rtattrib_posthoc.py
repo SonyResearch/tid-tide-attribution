@@ -109,6 +109,17 @@ class Attributor:
         # than the noisy per-sample random-sigma default. Incompatible with the
         # contrastive loss (shared noise collapses the views) — use greg-only.
         self.grad_reg_align = bool(getattr(attrib_conf, "grad_reg_align", False))
+        # When aligning, optionally pin sigma to the FIXED Karras-schedule midpoint
+        # (the exact t1-teacher regime) instead of a fresh lognormal draw per step.
+        # This removes batch-to-batch sigma variation entirely, so every grad-reg
+        # batch is compared at the same representative mid-noise level.
+        self.grad_reg_align_fixed_sigma = bool(
+            getattr(attrib_conf, "grad_reg_align_fixed_sigma", False))
+        # Average the teacher grad_sim over K independent (sigma,noise) draws per
+        # batch to denoise the regularization target — the student analogue of the
+        # multi-draw d4/d8 teacher (4/8 sigmas beat 1). Each draw resamples sigma
+        # (unless fixed), so K>1 integrates the target over multiple noise levels.
+        self.grad_reg_num_draws = max(1, int(getattr(attrib_conf, "grad_reg_num_draws", 1)))
 
         # Rank-BCE (grad_reg_loss="rank_bce") learnable affine sigmoid params
         # sigma_{alpha,beta}(x) = 1 / (1 + exp(-(alpha*x + beta))). Optimized
@@ -214,18 +225,33 @@ class Attributor:
             optim.load_state_dict(state["optim"])
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
 
+    def _karras_sigma_mid(self):
+        """Midpoint of the Karras sigma schedule — the representative mid-noise
+        level used by the t1 teacher. Fixed (not sampled)."""
+        s = self.conf.model.sampler
+        return (
+            s.sigma_max ** (1 / s.rho)
+            + 0.5 * (s.sigma_min ** (1 / s.rho) - s.sigma_max ** (1 / s.rho))
+        ) ** s.rho
+
     def _aligned_aug(self, x):
         """One shared (sigma, noise) for the whole batch — the aligned-teacher
-        regime. sigma is a single lognormal draw (resampled each call, covering
-        the EDM prior across steps); noise is a single (1,C,H,W) pattern. Returned
-        as (sigma, epsilon) for extract_features_and_grads' aug path, which makes
-        x_noisy = x + sigma*epsilon identical in noise level/direction across the
-        batch. Returns None when alignment is off (default random per-sample)."""
+        regime. noise is a single (1,C,H,W) pattern shared across the batch. sigma
+        is either a single lognormal draw (resampled each call, covering the EDM
+        prior) or, when grad_reg_align_fixed_sigma, pinned to the FIXED Karras
+        midpoint (exact t1-teacher regime). Returned as (sigma, epsilon) for
+        extract_features_and_grads' aug path, which makes x_noisy = x +
+        sigma*epsilon identical in noise level/direction across the batch.
+        Returns None when alignment is off (default random per-sample)."""
         if not self.grad_reg_align:
             return None
         mb = self.model.module if hasattr(self.model, "module") else self.model
-        s = torch.randn(1, 1, 1, 1, device=self.device)
-        sigma = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()      # (1,1,1,1), shared
+        if self.grad_reg_align_fixed_sigma:
+            sigma = torch.full((1, 1, 1, 1), self._karras_sigma_mid(),
+                               device=self.device)               # (1,1,1,1), fixed
+        else:
+            s = torch.randn(1, 1, 1, 1, device=self.device)
+            sigma = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # (1,1,1,1), shared
         eps = torch.randn(1, *x.shape[1:], device=self.device)    # (1,C,H,W), shared
         return (sigma, eps)
 
@@ -353,17 +379,26 @@ class Attributor:
                 grad_sim = None
                 if self.grad_reg_weight > 0:
                     # View 0 doubles as the grad-reg pass: residuals and
-                    # factorized gradients from a single forward-backward.
-                    feat, grad_sim = extract_features_and_grads(
-                        self.model, x, y, self.kind, self.probe,
-                        self.attn_pool, self.residual_combine,
-                        self.grad_probe, self.named_mods,
-                        grad_reg_style=self.grad_reg_style,
-                        grad_loss=self.grad_loss,
-                        kfac_estimator=self.kfac_estimator,
-                        aug=self._aligned_aug(x),
-                    )
-                    view_embs.append(self.embed_model(feat))
+                    # factorized gradients from a forward-backward. With
+                    # grad_reg_num_draws>1, average the (detached) teacher
+                    # grad_sim over K independent (sigma,noise) draws to denoise
+                    # the target; the student embedding uses the first draw.
+                    feat0, grad_sim = None, None
+                    for _ in range(self.grad_reg_num_draws):
+                        feat_d, gs_d = extract_features_and_grads(
+                            self.model, x, y, self.kind, self.probe,
+                            self.attn_pool, self.residual_combine,
+                            self.grad_probe, self.named_mods,
+                            grad_reg_style=self.grad_reg_style,
+                            grad_loss=self.grad_loss,
+                            kfac_estimator=self.kfac_estimator,
+                            aug=self._aligned_aug(x),
+                        )
+                        if feat0 is None:
+                            feat0 = feat_d
+                        grad_sim = gs_d if grad_sim is None else grad_sim + gs_d
+                    grad_sim = grad_sim / self.grad_reg_num_draws
+                    view_embs.append(self.embed_model(feat0))
                 while len(view_embs) < self.num_views:
                     feat = extract_features(
                         self.model, x, y, self.kind, self.probe,
