@@ -135,6 +135,9 @@ augmentations = augment.Augmentations(conf.augmentation)
 # Save config
 fabric.print("Save config...")
 if fabric.is_global_zero:
+    # tpost-only / cross-mount resume: the `a` stage's prepare_folder.py (which
+    # normally creates this dir) may not have run locally — ensure it exists.
+    os.makedirs(conf.path.logs, exist_ok=True)
     fn = os.path.join(conf.path.logs, "configuration.yaml")
     print("  " + fn)
     with open(fn, "w") as fh:
@@ -243,12 +246,15 @@ sched, _ = pytorch_utils.get_scheduler(
 ###############################################################################
 
 # Is there a previous checkpoint?
+from utils.path_utils import resolve_pointer_to
 fn_ckpt = None
 if conf.checkpoint is not None:
-    from utils.path_utils import resolve_pointer_to
     fn_ckpt = resolve_pointer_to(conf.checkpoint)   # input → Dart shared-mount fallback
 else:
     fn_ckpt_last, _, _ = trainer_module.get_checkpoint_names(conf.path.logs)
+    # Auto-resume: prefer the run-local checkpoint; if absent (e.g. resuming a run
+    # whose partial outputs live on the read-only shared mount), fall back there.
+    fn_ckpt_last = resolve_pointer_to(fn_ckpt_last)
     if os.path.exists(fn_ckpt_last):
         fabric.print("Found last checkpoint")
         fn_ckpt = fn_ckpt_last

@@ -116,6 +116,10 @@ class Dataset(torch.utils.data.Dataset):
         return len(self.filenames)
 
     def remove_selected_datapoints(self, fn_ids):
+        # attrib-ids.pt is an INPUT to tpost (produced by the `a` stage); on the
+        # Dart setup it may live on the read-only shared mount while tpost writes
+        # run-local. Fall back to the shared mount when not found locally.
+        fn_ids = resolve_pointer_to(fn_ids)
         tmp = torch.load(fn_ids, weights_only=True, mmap="cpu")
         id_set = set(tmp.long().flatten().tolist())
         new_filenames = []
