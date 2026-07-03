@@ -115,11 +115,34 @@ class Attributor:
         # batch is compared at the same representative mid-noise level.
         self.grad_reg_align_fixed_sigma = bool(
             getattr(attrib_conf, "grad_reg_align_fixed_sigma", False))
+        # Also pin the noise pattern to a single DETERMINISTIC (seeded) epsilon,
+        # reused every step — exactly the t1 teacher regime (which seeds eps by the
+        # timestep index). With fixed_sigma+fixed_noise the teacher target is fully
+        # deterministic per sample (no batch-to-batch noise variation at all).
+        self.grad_reg_align_fixed_noise = bool(
+            getattr(attrib_conf, "grad_reg_align_fixed_noise", False))
         # Average the teacher grad_sim over K independent (sigma,noise) draws per
         # batch to denoise the regularization target — the student analogue of the
         # multi-draw d4/d8 teacher (4/8 sigmas beat 1). Each draw resamples sigma
         # (unless fixed), so K>1 integrates the target over multiple noise levels.
         self.grad_reg_num_draws = max(1, int(getattr(attrib_conf, "grad_reg_num_draws", 1)))
+        # ATTRIBUTION-time sigma/noise regime (independent of the training regime
+        # above). Controls how query/train embeddings are produced at inference:
+        #   "random"             per-sample random sigma + independent noise (default,
+        #                        the legacy behaviour)
+        #   "aligned"            ONE sampled sigma + ONE noise, shared across ALL
+        #                        query/train samples (compared at the same noise)
+        #   "fixed_random_noise" fixed Karras sigma_mid + independent per-sample noise
+        #                        (matches fixsig training)
+        #   "fixed_fixed_noise"  fixed sigma_mid + ONE deterministic seeded noise
+        #                        (matches fixnoise training)
+        self.attrib_sigma_regime = getattr(attrib_conf, "attrib_sigma_regime", "random")
+        # ATTRIBUTION-time multi-draw averaging: embed each sample as the mean over
+        # K independent (sigma,noise) draws before ranking. Each draw shares its
+        # (sigma,eps) between query and train (aligned regime), so within-draw
+        # common-mode cancels and averaging over K denoises the residual — the
+        # inference analogue of the multi-sigma teacher. Default 1 = single draw.
+        self.attrib_num_draws = max(1, int(getattr(attrib_conf, "attrib_num_draws", 1)))
 
         # Rank-BCE (grad_reg_loss="rank_bce") learnable affine sigmoid params
         # sigma_{alpha,beta}(x) = 1 / (1 + exp(-(alpha*x + beta))). Optimized
@@ -192,6 +215,16 @@ class Attributor:
             "model": self.embed_model.state_dict(),
             "epoch": epoch,
             "cost_best": cost_best,
+            # Record the sigma/noise regime so it is recoverable from the ckpt.
+            "regime_meta": {
+                "grad_reg_align": self.grad_reg_align,
+                "grad_reg_align_fixed_sigma": self.grad_reg_align_fixed_sigma,
+                "grad_reg_align_fixed_noise": self.grad_reg_align_fixed_noise,
+                "grad_reg_num_draws": self.grad_reg_num_draws,
+                "attrib_sigma_regime": self.attrib_sigma_regime,
+                "sigma_mid": float(self._karras_sigma_mid()),
+                "fixed_noise_seed": 0,   # seed used by fixnoise / fixed_fixed_noise
+            },
         }
         if self.attn_pool is not None:
             state["attn_pool"] = self.attn_pool.state_dict()
@@ -252,7 +285,12 @@ class Attributor:
         else:
             s = torch.randn(1, 1, 1, 1, device=self.device)
             sigma = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # (1,1,1,1), shared
-        eps = torch.randn(1, *x.shape[1:], device=self.device)    # (1,C,H,W), shared
+        if self.grad_reg_align_fixed_noise:
+            gen = torch.Generator(device=self.device)
+            gen.manual_seed(0)                                    # deterministic, like t1
+            eps = torch.randn(1, *x.shape[1:], device=self.device, generator=gen)
+        else:
+            eps = torch.randn(1, *x.shape[1:], device=self.device)  # (1,C,H,W), shared
         return (sigma, eps)
 
     def _preprocess_kfac(self, dl_train):
@@ -469,24 +507,427 @@ class Attributor:
 
     # ------------------------------------------------------------------
 
-    def _attribute(self, dl_train, xgen, ygen, top_k_attrib):
-        def extract_fn(x, y, aug=None):
-            return extract_features(
-                self.model, x, y, self.kind, self.probe,
-                self.attn_pool, self.residual_combine, aug=aug,
-            )
+    def _make_attrib_aug(self):
+        """Return aug_fn(x) -> (sigma, epsilon) or None, per self.attrib_sigma_regime.
+        For 'aligned'/'fixed_fixed_noise' the shared (sigma,eps) is sampled ONCE and
+        cached so every query/train batch is compared at the SAME noise. 'random' and
+        'fixed_random_noise' resample noise each call (per-sample independent)."""
+        r = self.attrib_sigma_regime
+        dev = self.device
+        mb = self.model.module if hasattr(self.model, "module") else self.model
+        state = {}
+        def aug(x):
+            if r == "random":
+                return None                                    # extract_features: per-sample random
+            if r == "aligned":
+                if "sig" not in state:
+                    s = torch.randn(1, 1, 1, 1, device=dev)
+                    state["sig"] = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # one shared sigma
+                    state["eps"] = torch.randn(1, *x.shape[1:], device=dev)       # one shared noise
+                return (state["sig"], state["eps"])
+            sigma_mid = torch.full((1, 1, 1, 1), self._karras_sigma_mid(), device=dev)
+            if r == "fixed_random_noise":
+                return (sigma_mid, torch.randn(x.shape[0], *x.shape[1:], device=dev))  # per-sample noise
+            if r == "fixed_fixed_noise":
+                if "eps" not in state:
+                    gen = torch.Generator(device=dev); gen.manual_seed(0)
+                    state["eps"] = torch.randn(1, *x.shape[1:], device=dev, generator=gen)
+                return (sigma_mid, state["eps"])
+            raise ValueError(f"unknown attrib_sigma_regime: {r}")
+        return aug
 
+    def _attribute(self, dl_train, xgen, ygen, top_k_attrib):
+        K = self.attrib_num_draws
+        self.fabric.print(f"[rtattrib_posthoc] Attribution sigma regime: "
+                          f"{self.attrib_sigma_regime}, num_draws={K}")
+        # K independent draw generators, SHARED between query and train (built once
+        # here and reused across the whole pass), so for the aligned regime each
+        # draw compares query/train at the same (sigma,eps) and averaging over the
+        # K draws denoises. K=1 reproduces the single-draw behaviour exactly.
+        augs = [self._make_attrib_aug() for _ in range(K)]
+
+        def embed_extract(x, y, aug=None):
+            # returns the K-draw AVERAGED embedding (post-MLP)
+            embs = [self.embed_model(extract_features(
+                        self.model, x, y, self.kind, self.probe,
+                        self.attn_pool, self.residual_combine, aug=af(x)))
+                    for af in augs]
+            return torch.stack(embs, dim=0).mean(dim=0) if K > 1 else embs[0]
+
+        identity = lambda feat: feat   # embed already applied inside embed_extract
         return attribute(
-            self.embed_model, dl_train, xgen, ygen,
-            self.device, self.fabric, extract_fn,
+            identity, dl_train, xgen, ygen,
+            self.device, self.fabric, embed_extract,
             self.similarity_metric, top_k_attrib,
             symmetric=True,
-            num_aug=self.num_aug,
-            align_noise=self.align_noise,
-            use_schedule_aug=self.use_schedule_aug,
+            num_aug=1, align_noise=False, use_schedule_aug=False,
             model=self.model,
             sim_head=self.sim_head,
         )
+
+    # ------------------------------------------------------------------
+    # Full-train fit eval 
+    # ------------------------------------------------------------------
+    def _repr_batch(self, x, y, sigma_mid, regime="fixed", fixed_noise=False):
+        """Return (emb, feat, pools) for one batch. feat = pre-MLP residual features;
+        pools = list over layers of (a_raw, g_raw, a_w, g_w) ghost-product tensors.
+        regime: "fixed" → all samples at sigma_mid (t1-style); "random" → per-sample
+        random sigma from the EDM prior + independent noise (randsig-style).
+        fixed_noise (fixed regime only): use ONE deterministic seeded eps broadcast
+        across the batch (the t1 fixnoise regime) → fully deterministic teacher."""
+        from attribution.rtattrib.features import outputs_to_features, sample_sigma_and_noise
+        from attribution.rtattrib.hooks import run_with_probes
+        from attribution.rtattrib.kfac_reg import pool_and_prenorm, _whiten_pools_full
+        B = x.shape[0]
+        if regime == "random":
+            sigma, x_noisy = sample_sigma_and_noise(self.model, x)
+        else:
+            sigma = torch.full((B, 1, 1, 1), sigma_mid, device=self.device)
+            if fixed_noise:
+                gen = torch.Generator(device=self.device); gen.manual_seed(0)
+                eps = torch.randn(1, *x.shape[1:], device=self.device, generator=gen)
+                x_noisy = x + sigma * eps
+            else:
+                x_noisy = x + sigma * torch.randn_like(x)
+        outputs = run_with_probes(
+            self.model, x_noisy, sigma.view(-1), x, y=y, a=None,
+            residual_probe=self.probe, grad_probe=self.grad_probe,
+            grad_loss=self.grad_loss,
+        )
+        feat = outputs_to_features(outputs, self.kind, attn_pool=self.attn_pool,
+                                   combine=self.residual_combine)
+        emb = self.embed_model(feat).detach()
+        pooled = pool_and_prenorm(outputs["factorized_grads"], self.named_mods)
+        if getattr(self, "_fit_layers", None) is None:
+            self._fit_layers = [ln for ln in pooled
+                                if ln in self.kfac_estimator._inv]
+        pools = []
+        for ln in self._fit_layers:
+            _, a_pool, g_pool = pooled[ln]
+            a_w, g_w = _whiten_pools_full(a_pool, g_pool, self.kfac_estimator._inv[ln])
+            pools.append((a_pool.detach(), g_pool.detach(), a_w.detach(), g_w.detach()))
+        self.model.zero_grad(set_to_none=True)
+        return emb, feat.detach(), pools
+
+    @staticmethod
+    def _cross_sim(pools_q, pools_z):
+        """Σ_layer grad_dot_prod(whiten(q), raw(z)) -> (n_q, n_z) (all on GPU).
+        materialized is fast; with a small query set (Q≈20) it fits comfortably."""
+        from attribution.rtattrib.attrib_utils import grad_dot_prod
+        S = None
+        for (_, _, aw_q, gw_q), (a_z, g_z, _, _) in zip(pools_q, pools_z):
+            layer = grad_dot_prod(aw_q, gw_q, a_z, g_z, materialized=True)
+            S = layer if S is None else S + layer
+        return S
+
+    def fit_fulltrain(self, dl_train, query_x, query_y, out_path,
+                      topks=(10, 100), tr_chunk=1024, max_train=0):
+        import json, time
+        import torch.nn.functional as F
+        self._preprocess_kfac(dl_train)                 # load cached KFAC inverse
+        ep, _ = self._load(self._fn_last())              # LAST MLP checkpoint
+        self.fabric.print(f"[fit_fulltrain] loaded LAST MLP (epoch {ep})")
+        self.embed_model.eval()
+        if self.attn_pool is not None: self.attn_pool.eval()
+        if self.sim_head is not None: self.sim_head.eval()
+        self._fit_layers = None
+        sigma_mid = self._karras_sigma_mid()
+        dev = self.device
+        t0 = time.time()
+
+        # --- QUERY pass: small query set (Q≈20) — keep emb + pools on GPU ---
+        q_emb, q_pools_batches = [], []
+        with torch.no_grad():
+            for i in range(0, len(query_x), 64):
+                emb, _, pools = self._repr_batch(query_x[i:i+64].to(dev),
+                                                 query_y[i:i+64].to(dev), sigma_mid)
+                q_emb.append(emb); q_pools_batches.append(pools)
+        L = len(self._fit_layers)
+        # concat query pools per layer, keep on GPU (small Q)
+        q_pools = [tuple(torch.cat([b[li][k] for b in q_pools_batches])
+                         for k in range(4)) for li in range(L)]
+        q_self = self._cross_sim(q_pools, q_pools).diagonal().clamp(min=1e-12)
+        q_emb = torch.cat(q_emb)
+        Q = q_emb.shape[0]
+        self.fabric.print(f"[fit_fulltrain] {L} teacher layers, {Q} queries cached "
+                          f"({time.time()-t0:.0f}s)")
+
+        # --- TRAIN pass (streaming): accumulate teacher S (Q,N), student emb, self_n ---
+        S_cols, tr_emb, tr_self, tr_idx = [], [], [], []
+        with torch.no_grad():
+            for bi, batch in enumerate(dl_train):
+                idx, x, y = batch[:3]
+                emb, _, pools = self._repr_batch(x.to(dev), y.to(dev), sigma_mid)
+                selfb = self._cross_sim(pools, pools)
+                if bi == 0:
+                    d = selfb.diagonal().clamp(min=1e-12).sqrt()
+                    diag = (selfb / (d[:, None] * d[None, :])).diagonal().mean().item()
+                    self.fabric.print(f"[fit_fulltrain] norm-diag={diag:.3f} (expect 1.0)")
+                S_cols.append(self._cross_sim(q_pools, pools).cpu())   # (Q, B)
+                tr_self.append(selfb.diagonal().cpu())
+                tr_emb.append(emb.cpu()); tr_idx.append(idx.cpu())
+                if self.fabric.is_global_zero and (bi % 25 == 0):
+                    n = sum(t.shape[0] for t in tr_idx)
+                    print(f"[fit_fulltrain] train batch {bi} ({n} samples, "
+                          f"{time.time()-t0:.0f}s)", flush=True)
+                if max_train and sum(t.shape[0] for t in tr_idx) >= max_train:
+                    break
+        S_tea = torch.cat(S_cols, dim=1)                       # (Q, N)
+        tr_emb = torch.cat(tr_emb); tr_self = torch.cat(tr_self).clamp(min=1e-12)
+        tr_idx = torch.cat(tr_idx); N = tr_emb.shape[0]
+        S_tea = S_tea / (q_self.cpu().sqrt()[:, None] * tr_self.sqrt()[None, :])
+        self.fabric.print(f"[fit_fulltrain] streamed {N} train samples "
+                          f"({time.time()-t0:.0f}s)")
+
+        # --- student cross-sim (Q, N) ---
+        q_emb = q_emb.cpu()
+        if self.sim_head is not None:
+            S_stu = self.sim_head(q_emb.to(dev), tr_emb.to(dev)).cpu()
+        else:
+            S_stu = (F.normalize(q_emb, dim=1) @ F.normalize(tr_emb, dim=1).t())
+
+        # --- per-query ranking metrics over the full train set ---
+        def pearson(a, b):
+            a = a - a.mean(); b = b - b.mean()
+            return (a @ b / (a.norm() * b.norm() + 1e-12)).item()
+        rows = []
+        for q in range(Q):
+            st, st_t = S_stu[q], S_tea[q]
+            rs = st.argsort().argsort().float()
+            rt = st_t.argsort().argsort().float()
+            row = {"spearman": pearson(rs, rt)}
+            tea_top = {k: set(st_t.topk(k).indices.tolist()) for k in topks}
+            stu_top = {k: set(st.topk(k).indices.tolist()) for k in topks}
+            for k in topks:
+                row[f"overlap@{k}"] = len(tea_top[k] & stu_top[k]) / k
+            rows.append(row)
+        import statistics
+        keys = list(rows[0].keys())
+        summary = {k: {"mean": statistics.mean([r[k] for r in rows]),
+                       "std": statistics.pstdev([r[k] for r in rows])} for k in keys}
+        result = {"n_queries": Q, "n_train": N, "epoch": ep,
+                  "n_teacher_layers": len(self._fit_layers),
+                  "summary": summary, "per_query": rows}
+        with open(out_path, "w") as fh:
+            json.dump(result, fh, indent=2)
+        self.fabric.print(f"[fit_fulltrain] DONE Q={Q} N={N}  "
+                          + "  ".join(f"{k}={summary[k]['mean']:.3f}±{summary[k]['std']:.3f}"
+                                      for k in keys)
+                          + f"  -> {out_path}  ({time.time()-t0:.0f}s)")
+        return result
+
+    def cache_for_sweep(self, dl_train, query_x, query_y, out_path, max_train=0,
+                        regime="fixed", fixed_noise=False):
+        """One production pass → cache everything a fresh-MLP full-train sweep needs:
+        per-batch pre-MLP features + within-batch whitened teacher targets (for TRAINING
+        fresh headxobj MLPs), and the gold full-train teacher ranking S_tea (Q x N) for
+        EVAL. regime/fixed_noise pick the teacher noise regime (fixed-sigma / fixnoise)."""
+        import time
+        self._preprocess_kfac(dl_train)
+        self.embed_model.eval()
+        if self.attn_pool is not None: self.attn_pool.eval()
+        self._fit_layers = None
+        sigma_mid = self._karras_sigma_mid()
+        dev = self.device; t0 = time.time()
+        rb = lambda x, y: self._repr_batch(x, y, sigma_mid, regime, fixed_noise)
+
+        # query pools (GPU, small Q) + features
+        q_feat, q_pools_batches = [], []
+        with torch.no_grad():
+            for i in range(0, len(query_x), 64):
+                _, feat, pools = rb(query_x[i:i+64].to(dev), query_y[i:i+64].to(dev))
+                q_feat.append(feat.cpu()); q_pools_batches.append(pools)
+        L = len(self._fit_layers)
+        q_pools = [tuple(torch.cat([b[li][k] for b in q_pools_batches])
+                         for k in range(4)) for li in range(L)]
+        q_self = self._cross_sim(q_pools, q_pools).diagonal().clamp(min=1e-12)
+        q_feat = torch.cat(q_feat); Q = q_feat.shape[0]
+        self.fabric.print(f"[cache_for_sweep] {L} layers, {Q} queries ({time.time()-t0:.0f}s)")
+
+        # train pass: per-batch (feat, within-batch whitened gsim), + gold S_tea cols
+        tr_feat, tr_gsim, tr_idx, S_cols, tr_self = [], [], [], [], []
+        with torch.no_grad():
+            for bi, batch in enumerate(dl_train):
+                idx, x, y = batch[:3]
+                _, feat, pools = rb(x.to(dev), y.to(dev))
+                selfb = self._cross_sim(pools, pools)
+                d = selfb.diagonal().clamp(min=1e-12).sqrt()
+                tr_feat.append(feat.cpu())
+                tr_gsim.append((selfb / (d[:, None] * d[None, :])).cpu())   # within-batch target
+                tr_idx.append(idx.cpu())
+                S_cols.append(self._cross_sim(q_pools, pools).cpu())        # (Q, B) gold
+                tr_self.append(selfb.diagonal().cpu())
+                if self.fabric.is_global_zero and (bi % 50 == 0):
+                    n = sum(t.shape[0] for t in tr_idx)
+                    print(f"[cache_for_sweep] batch {bi} ({n} samples, "
+                          f"{time.time()-t0:.0f}s)", flush=True)
+                if max_train and sum(t.shape[0] for t in tr_idx) >= max_train:
+                    break
+        S_tea = torch.cat(S_cols, dim=1)
+        tr_self = torch.cat(tr_self).clamp(min=1e-12)
+        S_tea = S_tea / (q_self.cpu().sqrt()[:, None] * tr_self.sqrt()[None, :])
+        torch.save({"train_feat": tr_feat, "train_gsim": tr_gsim,
+                    "train_idx": torch.cat(tr_idx), "q_feat": q_feat,
+                    "S_tea": S_tea, "n_layers": L, "in_dim": int(q_feat.shape[1])},
+                   out_path)
+        self.fabric.print(f"[cache_for_sweep] saved {S_tea.shape[1]} train, Q={Q} "
+                          f"-> {out_path}  ({time.time()-t0:.0f}s)")
+
+    def teacher_selfconsistency(self, dl_train, query_x, query_y, out_path,
+                                topks=(10, 100), max_train=0, regime="fixed"):
+        """Problem-0 diagnostic: how reproducible is the TEACHER's own full-train
+        ranking across two independent draws? Computes two gold rankings S_A, S_B
+        (independent sigma/noise per `regime`), then per-query top-k overlap and
+        Spearman between them — the CEILING for any student under this teacher.
+        regime: "fixed" (sigma_mid, noise varies) or "random" (per-sample random sigma)."""
+        import json, time, statistics
+        self._preprocess_kfac(dl_train)
+        self.embed_model.eval()
+        if self.attn_pool is not None: self.attn_pool.eval()
+        self._fit_layers = None
+        sigma_mid = self._karras_sigma_mid()
+        dev = self.device; t0 = time.time()
+
+        def query_draw():
+            qpb = []
+            with torch.no_grad():
+                for i in range(0, len(query_x), 64):
+                    _, _, pools = self._repr_batch(query_x[i:i+64].to(dev),
+                                                   query_y[i:i+64].to(dev), sigma_mid, regime)
+                    qpb.append(pools)
+            Ln = len(self._fit_layers)
+            qp = [tuple(torch.cat([b[li][k] for b in qpb]) for k in range(4))
+                  for li in range(Ln)]
+            qself = self._cross_sim(qp, qp).diagonal().clamp(min=1e-12)
+            return qp, qself
+        qpA, qselfA = query_draw()
+        qpB, qselfB = query_draw()
+        L = len(self._fit_layers)
+        self.fabric.print(f"[selfconsistency] {L} layers, Q={qselfA.shape[0]} ({time.time()-t0:.0f}s)")
+
+        SA, SB, selfA, selfB = [], [], [], []
+        with torch.no_grad():
+            for bi, batch in enumerate(dl_train):
+                idx, x, y = batch[:3]; x = x.to(dev); y = y.to(dev)
+                _, _, pA = self._repr_batch(x, y, sigma_mid, regime)        # draw A
+                SA.append(self._cross_sim(qpA, pA).cpu())
+                selfA.append(self._cross_sim(pA, pA).diagonal().cpu())
+                _, _, pB = self._repr_batch(x, y, sigma_mid, regime)        # draw B (fresh)
+                SB.append(self._cross_sim(qpB, pB).cpu())
+                selfB.append(self._cross_sim(pB, pB).diagonal().cpu())
+                if self.fabric.is_global_zero and (bi % 50 == 0):
+                    n = sum(t.shape[1] for t in SA)
+                    print(f"[selfconsistency] batch {bi} ({n} samples, {time.time()-t0:.0f}s)", flush=True)
+                if max_train and sum(t.shape[1] for t in SA) >= max_train:
+                    break
+        SA = torch.cat(SA, 1); SB = torch.cat(SB, 1)
+        selfA = torch.cat(selfA).clamp(min=1e-12); selfB = torch.cat(selfB).clamp(min=1e-12)
+        SA = SA / (qselfA.cpu().sqrt()[:, None] * selfA.sqrt()[None, :])
+        SB = SB / (qselfB.cpu().sqrt()[:, None] * selfB.sqrt()[None, :])
+        Q, N = SA.shape
+
+        def pearson(a, b):
+            a = a - a.mean(); b = b - b.mean()
+            return (a @ b / (a.norm() * b.norm() + 1e-12)).item()
+        rows = []
+        for q in range(Q):
+            a, b = SA[q], SB[q]
+            row = {"spearman": pearson(a.argsort().argsort().float(),
+                                       b.argsort().argsort().float())}
+            for k in topks:
+                ta = set(a.topk(k).indices.tolist()); tb = set(b.topk(k).indices.tolist())
+                row[f"overlap@{k}"] = len(ta & tb) / k
+            rows.append(row)
+        keys = list(rows[0].keys())
+        summary = {k: {"mean": statistics.mean([r[k] for r in rows]),
+                       "std": statistics.pstdev([r[k] for r in rows])} for k in keys}
+        result = {"n_queries": Q, "n_train": N, "topks": list(topks),
+                  "regime": "fixed_sigma_mid, two independent noise draws",
+                  "summary": summary, "per_query": rows}
+        with open(out_path, "w") as fh:
+            json.dump(result, fh, indent=2)
+        self.fabric.print("[selfconsistency] TEACHER vs TEACHER (ceiling): "
+                          + "  ".join(f"{k}={summary[k]['mean']:.3f}±{summary[k]['std']:.3f}"
+                                      for k in keys)
+                          + f"  -> {out_path}  ({time.time()-t0:.0f}s)")
+        return result
+
+    def attribution_selfconsistency(self, dl_train, query_x, query_y, out_path,
+                                    n_runs=8, num_draws=1, topks=(10, 20, 100), max_train=0):
+        """Exp 3 — ATTRIBUTION noise. Fix the trained MLP; run K independent
+        attribution passes (self.attrib_sigma_regime, default random per-sample
+        sigma/noise); measure the avg PAIRWISE top-k overlap of the returned
+        top-k training indices across the K runs, over the fixed query set.
+        High overlap = attribution is reproducible; low = sampling induces noise.
+
+        num_draws>1 does MULTI-TIMESTEP AVERAGING at attribution time: each
+        embedding is the mean over `num_draws` fresh sigma/noise draws (the draw
+        generators are shared between query and train within a run, so aligned
+        draws stay query-train consistent). Averaging denoises the per-draw
+        sampling, so self-overlap should rise with num_draws."""
+        import json, time, statistics, itertools
+        import torch.nn.functional as F
+        ep, _ = self._load(self._fn_last())
+        self.embed_model.eval()
+        if self.attn_pool is not None: self.attn_pool.eval()
+        if self.sim_head is not None: self.sim_head.eval()
+        dev = self.device; t0 = time.time()
+        Q = len(query_x); maxk = max(topks)
+        self.fabric.print(f"[attrib_sc] MLP ep{ep}, regime={self.attrib_sigma_regime}, "
+                          f"Q={Q}, {n_runs} runs, {num_draws} draw(s)/embed")
+
+        def embed(x, y, aug):
+            feat = extract_features(self.model, x, y, self.kind, self.probe,
+                                    self.attn_pool, self.residual_combine, aug=aug)
+            return self.embed_model(feat)
+
+        def embed_avg(x, y, aug_fns):
+            # mean embedding over the num_draws draw generators (shared q/train)
+            return torch.stack([embed(x, y, af(x)) for af in aug_fns]).mean(0)
+
+        runs_top = []                                    # list of (Q, maxk) train-index tensors
+        with torch.no_grad():
+            for run in range(n_runs):
+                # fresh set of num_draws draw generators per run (each caches its
+                # own shared sigma/noise for aligned/fixed_noise regimes)
+                aug_fns = [self._make_attrib_aug() for _ in range(num_draws)]
+                q_emb = torch.cat([embed_avg(query_x[i:i+64].to(dev), query_y[i:i+64].to(dev),
+                                             aug_fns) for i in range(0, Q, 64)])
+                tr_emb, tr_idx = [], []
+                for batch in dl_train:
+                    idx, x, y = batch[:3]; x = x.to(dev); y = y.to(dev)
+                    tr_emb.append(embed_avg(x, y, aug_fns).cpu()); tr_idx.append(idx.cpu())
+                    if max_train and sum(t.shape[0] for t in tr_idx) >= max_train: break
+                tr_emb = torch.cat(tr_emb); tr_idx = torch.cat(tr_idx)
+                if self.sim_head is not None:
+                    S = self.sim_head(q_emb, tr_emb.to(dev)).cpu()
+                else:
+                    S = (F.normalize(q_emb, dim=1) @ F.normalize(tr_emb.to(dev), dim=1).t()).cpu()
+                runs_top.append(tr_idx[S.topk(maxk, dim=1).indices])   # (Q, maxk) actual indices
+                if self.fabric.is_global_zero:
+                    print(f"[attrib_sc] run {run+1}/{n_runs} ({time.time()-t0:.0f}s)", flush=True)
+
+        # avg pairwise top-k overlap across runs, per query then averaged
+        summary = {}
+        for k in topks:
+            per_q = []
+            for q in range(Q):
+                sets = [set(runs_top[r][q, :k].tolist()) for r in range(n_runs)]
+                ov = [len(a & b) / k for a, b in itertools.combinations(sets, 2)]
+                per_q.append(statistics.mean(ov) if ov else 1.0)
+            summary[f"overlap@{k}"] = {"mean": statistics.mean(per_q),
+                                       "std": statistics.pstdev(per_q)}
+        result = {"experiment": "attribution_selfconsistency", "regime": self.attrib_sigma_regime,
+                  "n_runs": n_runs, "num_draws": num_draws, "n_queries": Q, "epoch": ep,
+                  "summary": summary}
+        with open(out_path, "w") as fh:
+            json.dump(result, fh, indent=2)
+        self.fabric.print("[attrib_sc] ATTRIBUTION self-overlap ("
+                          f"{self.attrib_sigma_regime}, {n_runs} runs): "
+                          + "  ".join(f"{k}={summary[k]['mean']:.3f}±{summary[k]['std']:.3f}"
+                                      for k in summary)
+                          + f"  -> {out_path}  ({time.time()-t0:.0f}s)")
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +935,7 @@ class Attributor:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    import argparse, time, importlib
+    import argparse, time, importlib, sys
     import lightning
     from omegaconf import OmegaConf
     from lib import flexdataset
@@ -509,6 +950,31 @@ if __name__ == "__main__":
     parser.add_argument("--top_k_attrib", type=int, default=100)
     parser.add_argument("--batch_size",    type=int, default=128)
     parser.add_argument("--num_workers",   type=int, default=8)
+    parser.add_argument("--fit_fulltrain", action="store_true",
+                        help="Skip attribution; run the full-train fit eval on the LAST MLP "
+                             "checkpoint (rank ALL train samples for sampled test queries).")
+    parser.add_argument("--fit_n_queries", type=int, default=20)
+    parser.add_argument("--fit_n_train",   type=int, default=0,
+                        help="Cap candidate train samples (0 = full train set).")
+    parser.add_argument("--fit_cache", action="store_true",
+                        help="With --fit_fulltrain: dump features + within-batch teacher "
+                             "targets + gold full-train ranking for the fresh-MLP sweep.")
+    parser.add_argument("--fit_selfconsistency", action="store_true",
+                        help="With --fit_fulltrain: measure TEACHER top-k self-consistency "
+                             "across two independent noise draws (the attribution ceiling).")
+    parser.add_argument("--fit_attrib_sc", action="store_true",
+                        help="Exp 3: measure ATTRIBUTION top-k self-overlap of one trained MLP "
+                             "across N independent attribution runs (attrib_sigma_regime).")
+    parser.add_argument("--fit_n_runs", type=int, default=8)
+    parser.add_argument("--fit_n_draws", type=int, default=1,
+                        help="Exp 3 multi-timestep averaging: mean each attribution embedding "
+                             "over this many sigma/noise draws before ranking.")
+    parser.add_argument("--fit_regime", type=str, default="fixed", choices=["fixed", "random"],
+                        help="Teacher sigma regime for selfconsistency/cache: fixed sigma_mid "
+                             "or per-sample random sigma (randsig).")
+    parser.add_argument("--fit_fixed_noise", action="store_true",
+                        help="Fixed regime only: use ONE deterministic seeded eps (t1 fixnoise "
+                             "regime) → fully deterministic teacher.")
     args, args_extra = parser.parse_known_args()
 
     method_path, _ = os.path.split(args.fn_out)
@@ -584,6 +1050,48 @@ if __name__ == "__main__":
     # Attribution
     fabric.print("Init Attributor...")
     attrib = Attributor(conf, fabric, model, method_path, device=fabric.device)
+
+    # ------------------------------------------------------------------
+    # Full-train fit eval mode: rank ALL train samples for sampled test
+    # queries (held-out partition), compare student vs KFAC-teacher ranking.
+    # ------------------------------------------------------------------
+    if args.fit_fulltrain:
+        fabric.print("Load query (test) data...")
+        ds_q = flexdataset.Dataset(
+            conf.data, conf.data.partition_valid,
+            seed=conf.seed, augment=False, return_extra=False,
+            verbose=fabric.is_global_zero,
+        )
+        dl_q = torch.utils.data.DataLoader(
+            ds_q, batch_size=args.batch_size, shuffle=False,
+            num_workers=args.num_workers, drop_last=False,
+        )
+        qx, qy = [], []
+        for batch in dl_q:
+            _, xb, yb = batch[:3]
+            qx.append(xb); qy.append(yb)
+            if sum(t.shape[0] for t in qx) >= args.fit_n_queries:
+                break
+        qx = torch.cat(qx)[: args.fit_n_queries]
+        qy = torch.cat(qy)[: args.fit_n_queries]
+        fabric.print(f"  {qx.shape[0]} test queries vs full train set")
+        if args.fit_attrib_sc:
+            attrib.attribution_selfconsistency(dl_train, qx, qy, args.fn_out,
+                                               n_runs=args.fit_n_runs, num_draws=args.fit_n_draws,
+                                               max_train=args.fit_n_train)
+            fabric.print("attribution_selfconsistency done; exiting.")
+        elif args.fit_selfconsistency:
+            attrib.teacher_selfconsistency(dl_train, qx, qy, args.fn_out,
+                                           max_train=args.fit_n_train, regime=args.fit_regime)
+            fabric.print("teacher_selfconsistency done; exiting.")
+        elif args.fit_cache:
+            attrib.cache_for_sweep(dl_train, qx, qy, args.fn_out, max_train=args.fit_n_train,
+                                   regime=args.fit_regime, fixed_noise=args.fit_fixed_noise)
+            fabric.print("cache_for_sweep done; exiting.")
+        else:
+            attrib.fit_fulltrain(dl_train, qx, qy, args.fn_out, max_train=args.fit_n_train)
+            fabric.print("fit_fulltrain done; exiting.")
+        sys.exit(0)
 
     tstart = time.time()
     fabric.print("Run attribution...")
