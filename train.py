@@ -132,9 +132,11 @@ augmentations = augment.Augmentations(conf.augmentation)
 # Model + Optim + Sched
 ###############################################################################
 
-# Save config
+# Save config (skipped in runtime-test mode so existing configuration.yaml is
+# never overwritten — test mode writes only runtime_test.json)
+from utils.runtime_utils import runtime_test_epochs
 fabric.print("Save config...")
-if fabric.is_global_zero:
+if fabric.is_global_zero and not runtime_test_epochs():
     # tpost-only / cross-mount resume: the `a` stage's prepare_folder.py (which
     # normally creates this dir) may not have run locally — ensure it exists.
     os.makedirs(conf.path.logs, exist_ok=True)

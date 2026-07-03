@@ -199,8 +199,18 @@ class Attributor:
     # ------------------------------------------------------------------
 
     def run(self, dl_train, xgen, ygen, extra, top_k_attrib):
-        self._train_mlp(dl_train)
-        return self._attribute(dl_train, xgen, ygen, top_k_attrib)
+        import time
+        from utils.runtime_utils import update_runtime, runtime_test_epochs, save_test
+        self._train_mlp(dl_train)          # MLP training + KFAC preprocess timed inside
+        _t0 = time.time()
+        result = self._attribute(dl_train, xgen, ygen, top_k_attrib)  # full rerun (fast)
+        _rec = save_test if runtime_test_epochs() else update_runtime
+        _rec(self.method_path, "attribution",
+             total_s=time.time() - _t0,
+             extra={"regime": self.attrib_sigma_regime,
+                    "num_draws": self.attrib_num_draws},
+             is_global_zero=self.fabric.is_global_zero)
+        return result
 
     # ------------------------------------------------------------------
 
@@ -332,11 +342,15 @@ class Attributor:
         self.kfac_estimator.build_inverse()
         if was_training:
             self.model.train()
-        if self.fabric.is_global_zero:
-            self.kfac_estimator.save_inverse(cache, meta=cache_meta)
+        from utils.runtime_utils import runtime_test_epochs
+        if self.fabric.is_global_zero and not runtime_test_epochs():
+            self.kfac_estimator.save_inverse(cache, meta=cache_meta)   # skip cache write in runtime-test
         self.fabric.print(f"[rtattrib_posthoc]   KFAC inverse built over {len(self.kfac_estimator._inv)} layers.")
 
     def _train_mlp(self, dl_train):
+        from utils.runtime_utils import runtime_test_epochs, save_test
+        _test_n = runtime_test_epochs()      # >0 => force-measure a few epochs, no saves
+        _test_times = []
         fn_last = self._fn_last()
         start_epoch = 0
         cost_best = float("inf")
@@ -357,7 +371,7 @@ class Attributor:
             optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=0.01)
         optim = self.fabric.setup_optimizers(optim)
 
-        if os.path.exists(fn_last):
+        if not _test_n and os.path.exists(fn_last):
             saved = torch.load(fn_last, map_location="cpu", weights_only=False)
             saved_epoch = saved.get("epoch", 0)
 
@@ -400,7 +414,14 @@ class Attributor:
 
         if (self.kfac_estimator is not None
                 and self.grad_reg_kfac_mode == "preprocessed"):
+            import time as _t
+            from utils.runtime_utils import update_runtime, runtime_test_epochs, save_test
+            _kt0 = _t.time()
             self._preprocess_kfac(dl_train)
+            _rec = save_test if runtime_test_epochs() else update_runtime
+            _rec(self.method_path, "kfac_preprocess",
+                 total_s=_t.time() - _kt0,
+                 is_global_zero=self.fabric.is_global_zero)
 
         self.embed_model.train()
         if self.attn_pool is not None:
@@ -473,9 +494,28 @@ class Attributor:
             is_best = avg < cost_best
             if is_best:
                 cost_best = avg
+            elapsed = time.time() - t0
+
+            # Runtime-test: measure a few epochs, save NOTHING (no MLP ckpt, no
+            # TB), extrapolate to posthoc_epochs, and stop.
+            if _test_n:
+                _test_times.append(elapsed)
+                if self.fabric.is_global_zero:
+                    self.fabric.print(f"  [runtime-test] mlp ep {epoch+1} t={elapsed:.1f}s")
+                if len(_test_times) >= _test_n:
+                    save_test(self.method_path, "mlp_training",
+                              epoch_times_s=_test_times, num_epochs=self.posthoc_epochs,
+                              extra={"regime": self.attrib_sigma_regime},
+                              is_global_zero=self.fabric.is_global_zero)
+                    self.fabric.print("[runtime-test] mlp done; wrote runtime_test.json")
+                    self.embed_model.eval()
+                    if self.attn_pool is not None:
+                        self.attn_pool.eval()
+                    return
+                continue
+
             self._save(epoch + 1, cost_best, is_best, optim=optim)
 
-            elapsed = time.time() - t0
             step = epoch + 1
             self.fabric.log("hpar/epoch", step, step=step)
             self.fabric.log("hpar/lr", self.posthoc_lr, step=step)
@@ -492,6 +532,11 @@ class Attributor:
                 logdict["train/l_greg"] = avg_greg
                 greg_str = f"  l_con={avg_con:.4f}  l_greg={avg_greg:.4f}"
             self.fabric.log_dict(logdict, step=step)
+            from utils.runtime_utils import update_runtime
+            update_runtime(self.method_path, "mlp_training",
+                           epoch=step, epoch_time_s=elapsed,
+                           extra={"posthoc_epochs": self.posthoc_epochs},
+                           is_global_zero=self.fabric.is_global_zero)
 
             if self.fabric.is_global_zero:
                 self.fabric.print(
@@ -1107,11 +1152,16 @@ if __name__ == "__main__":
     )
     totaltime = (time.time() - tstart) / args.num_attrib
 
-    # Save
-    fabric.print("Save...")
-    torch.save(top_idx.cpu().long(), args.fn_out)
-    torch.save([top_idx.cpu().long(), all_idx.cpu().long(), all_scores.cpu().float()],
-               os.path.splitext(args.fn_out)[0] + "_all.pt")
-    fabric.print(f"Done!  Time = {totaltime:.1f} s/sample")
-    with open(os.path.splitext(args.fn_out)[0] + "_log.txt", "w") as fh:
-        fh.write("Total time (in seconds) = " + str(totaltime) + "\n")
+    # Save (skipped entirely in runtime-test mode — no attrib-ids written)
+    from utils.runtime_utils import runtime_test_epochs
+    if runtime_test_epochs():
+        fabric.print(f"[runtime-test] attribution done, NOT saving attrib-ids "
+                     f"(runtime_test.json only).  Time = {totaltime:.1f} s/sample")
+    else:
+        fabric.print("Save...")
+        torch.save(top_idx.cpu().long(), args.fn_out)
+        torch.save([top_idx.cpu().long(), all_idx.cpu().long(), all_scores.cpu().float()],
+                   os.path.splitext(args.fn_out)[0] + "_all.pt")
+        fabric.print(f"Done!  Time = {totaltime:.1f} s/sample")
+        with open(os.path.splitext(args.fn_out)[0] + "_log.txt", "w") as fh:
+            fh.write("Total time (in seconds) = " + str(totaltime) + "\n")
