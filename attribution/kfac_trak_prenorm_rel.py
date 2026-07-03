@@ -213,6 +213,8 @@ class Attributor:
     # ------------------------------------------------------------------ #
 
     def run(self, dl_train, samp_gen_attrib_x, samp_gen_attrib_y, extra, top_k_attrib):
+        import time as _time
+        _t0 = _time.time()
         self.model.to(self.device)
         self.model.eval()
         for p in self.model.parameters():
@@ -241,11 +243,14 @@ class Attributor:
         self.fabric.print(f"  {n_gen} gen samples, {len(timesteps)} timesteps")
 
         # ── Pass 1: load eig cache (own → sibling → compute) ───────────────
+        _t_p1 = _time.time()
         eig_cache = self._load_or_compute_eig(dl_train, timesteps, probe, named_mods)
 
         # ── Build full inverses with relative damping (cheap per alpha) ────
         kfac_inv = self._build_inv(eig_cache)
         del eig_cache
+        _pass1_s = _time.time() - _t_p1
+        _t_p2 = _time.time()
 
         # ── Pass 2: stream TRAK scores (one-sided whitening) ───────────────
         scores_path    = os.path.join(
@@ -269,6 +274,13 @@ class Attributor:
 
         ids     = torch.argsort(scores, dim=-1, descending=True)[:, :top_k_attrib].cpu()
         ret_idx = torch.stack([train_idx[ids[i]] for i in range(n_gen)])
+        from utils.runtime_utils import update_runtime
+        update_runtime(self.method_path, "attribution",
+                       total_s=_time.time() - _t0,
+                       extra={"teacher": CACHE_PREFIX, "n_timesteps": int(len(timesteps)),
+                              "pass1_eig_s": round(_pass1_s, 2),
+                              "pass2_scores_s": round(_time.time() - _t_p2, 2)},
+                       is_global_zero=self.fabric.is_global_zero)
         return ret_idx, train_idx, scores
 
     # ------------------------------------------------------------------ #
