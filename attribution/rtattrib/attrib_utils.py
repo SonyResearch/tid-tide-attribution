@@ -22,7 +22,9 @@ def build_embed_model(attrib_conf, similarity_metric):
     )
     if attrib_conf.arch == "two_tower":
         return TwoTower(**kwargs, interaction=similarity_metric)
-    return PoolingMLP(**kwargs)
+    return PoolingMLP(**kwargs,
+                      num_layers=int(getattr(attrib_conf, "backbone_layers", 1)),
+                      layernorm=bool(getattr(attrib_conf, "backbone_layernorm", False)))
 
 
 def build_attn_pool(conf, attrib_conf):

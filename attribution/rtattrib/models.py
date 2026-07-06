@@ -30,7 +30,8 @@ class PoolingMLP(nn.Module):
     Assumes input features are already pooled to (B, in_dim).
     Pools are handled externally via AttentionPool or spatial_average_pool.
     """
-    def __init__(self, in_dim=None, hidden_dim=512, out_dim=256, dropout=0.0):
+    def __init__(self, in_dim=None, hidden_dim=512, out_dim=256, dropout=0.0,
+                 num_layers=1, layernorm=False):
         super().__init__()
         if in_dim is None:
             raise ValueError("in_dim must be set for PoolingMLP")
@@ -38,13 +39,15 @@ class PoolingMLP(nn.Module):
         self.in_dim = in_dim
         self.out_dim = out_dim
 
-        first = nn.Linear(in_dim, hidden_dim)
-        self.mlp = nn.Sequential(
-            first,
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, out_dim),
-        )
+        # num_layers = number of HIDDEN layers (num_layers=1 -> in->hidden->out,
+        # the original 2-linear MLP). LayerNorm (optional) stabilises deep stacks.
+        layers = [nn.Linear(in_dim, hidden_dim), nn.SiLU(), nn.Dropout(dropout)]
+        for _ in range(max(0, num_layers - 1)):
+            if layernorm:
+                layers.append(nn.LayerNorm(hidden_dim))
+            layers += [nn.Linear(hidden_dim, hidden_dim), nn.SiLU(), nn.Dropout(dropout)]
+        layers.append(nn.Linear(hidden_dim, out_dim))
+        self.mlp = nn.Sequential(*layers)
 
     def forward(self, x):
         # Input x should already be pooled to (B, in_dim)
