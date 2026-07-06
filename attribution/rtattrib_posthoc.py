@@ -657,13 +657,58 @@ class Attributor:
     @staticmethod
     def _cross_sim(pools_q, pools_z):
         """Σ_layer grad_dot_prod(whiten(q), raw(z)) -> (n_q, n_z) (all on GPU).
-        materialized is fast; with a small query set (Q≈20) it fits comfortably."""
+        materialized matches training's grad_similarity arithmetic; only used on
+        the small query set (Q≈20) — the full-train stream goes through
+        _stream_batch_scores, which never retains per-layer pools."""
         from attribution.rtattrib.attrib_utils import grad_dot_prod
         S = None
         for (_, _, aw_q, gw_q), (a_z, g_z, _, _) in zip(pools_q, pools_z):
             layer = grad_dot_prod(aw_q, gw_q, a_z, g_z, materialized=True)
             S = layer if S is None else S + layer
         return S
+
+    def _stream_batch_scores(self, x, y, sigma_mid, q_w):
+        """Per-layer accumulate-and-discard scoring for the fit train stream.
+
+        ROOT CAUSE of the batch-128 OOM: _repr_batch retained raw+whitened pools
+        for ALL ~110 teacher layers per batch (plus probe outputs) before any
+        cross-sim, whereas real MLP training (KFACRegularizer.grad_similarity)
+        whitens ONE layer, folds it into the (B,B) accumulator, and frees it.
+        This method mirrors the training pattern exactly: whiten layer -> add its
+        contribution to the (B,B) self and (Q,B) query score matrices -> discard.
+        Same arithmetic and layer order as the retained version, but with the
+        training-time memory footprint, so the fit runs at the training batch."""
+        from attribution.rtattrib.features import outputs_to_features
+        from attribution.rtattrib.hooks import run_with_probes
+        from attribution.rtattrib.kfac_reg import pool_and_prenorm, _whiten_pools_full
+        from attribution.rtattrib.attrib_utils import grad_dot_prod
+        B = x.shape[0]
+        sigma = torch.full((B, 1, 1, 1), sigma_mid, device=self.device)
+        x_noisy = x + sigma * torch.randn_like(x)          # fixed-sigma regime (as _repr_batch)
+        outputs = run_with_probes(
+            self.model, x_noisy, sigma.view(-1), x, y=y, a=None,
+            residual_probe=self.probe, grad_probe=self.grad_probe,
+            grad_loss=self.grad_loss,
+        )
+        feat = outputs_to_features(outputs, self.kind, attn_pool=self.attn_pool,
+                                   combine=self.residual_combine)
+        emb = self.embed_model(feat).detach()
+        pooled = pool_and_prenorm(outputs["factorized_grads"], self.named_mods)
+        del outputs, feat
+        if getattr(self, "_fit_layers", None) is None:
+            self._fit_layers = [ln for ln in pooled if ln in self.kfac_estimator._inv]
+        S_self, S_q = None, None
+        for li, ln in enumerate(self._fit_layers):
+            _, a_pool, g_pool = pooled.pop(ln)
+            a_w, g_w = _whiten_pools_full(a_pool, g_pool, self.kfac_estimator._inv[ln])
+            layer_self = grad_dot_prod(a_w, g_w, a_pool, g_pool, materialized=True)
+            aw_q, gw_q = q_w[li]
+            layer_q = grad_dot_prod(aw_q, gw_q, a_pool, g_pool, materialized=True)
+            S_self = layer_self if S_self is None else S_self + layer_self
+            S_q    = layer_q    if S_q    is None else S_q + layer_q
+            del a_w, g_w, a_pool, g_pool
+        self.model.zero_grad(set_to_none=True)
+        return emb, S_self, S_q
 
     def fit_fulltrain(self, dl_train, query_x, query_y, out_path,
                       topks=(10, 100), tr_chunk=1024, max_train=0):
@@ -692,23 +737,28 @@ class Attributor:
         q_pools = [tuple(torch.cat([b[li][k] for b in q_pools_batches])
                          for k in range(4)) for li in range(L)]
         q_self = self._cross_sim(q_pools, q_pools).diagonal().clamp(min=1e-12)
+        # The train stream needs only the WHITENED query side (cross-sim is
+        # whiten(q)·raw(z)); drop raw query pools + per-batch lists to free GPU.
+        q_w = [(p[2], p[3]) for p in q_pools]
+        del q_pools, q_pools_batches, pools
         q_emb = torch.cat(q_emb)
         Q = q_emb.shape[0]
         self.fabric.print(f"[fit_fulltrain] {L} teacher layers, {Q} queries cached "
                           f"({time.time()-t0:.0f}s)")
 
-        # --- TRAIN pass (streaming): accumulate teacher S (Q,N), student emb, self_n ---
+        # --- TRAIN pass (streaming): per-layer accumulate-and-discard
+        # (_stream_batch_scores = training memory footprint, training batch) ---
         S_cols, tr_emb, tr_self, tr_idx = [], [], [], []
         with torch.no_grad():
             for bi, batch in enumerate(dl_train):
                 idx, x, y = batch[:3]
-                emb, _, pools = self._repr_batch(x.to(dev), y.to(dev), sigma_mid)
-                selfb = self._cross_sim(pools, pools)
+                emb, selfb, S_qb = self._stream_batch_scores(
+                    x.to(dev), y.to(dev), sigma_mid, q_w)
                 if bi == 0:
                     d = selfb.diagonal().clamp(min=1e-12).sqrt()
                     diag = (selfb / (d[:, None] * d[None, :])).diagonal().mean().item()
                     self.fabric.print(f"[fit_fulltrain] norm-diag={diag:.3f} (expect 1.0)")
-                S_cols.append(self._cross_sim(q_pools, pools).cpu())   # (Q, B)
+                S_cols.append(S_qb.cpu())                              # (Q, B)
                 tr_self.append(selfb.diagonal().cpu())
                 tr_emb.append(emb.cpu()); tr_idx.append(idx.cpu())
                 if self.fabric.is_global_zero and (bi % 25 == 0):
