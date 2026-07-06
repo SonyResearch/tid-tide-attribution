@@ -711,7 +711,7 @@ class Attributor:
         return emb, S_self, S_q
 
     def fit_fulltrain(self, dl_train, query_x, query_y, out_path,
-                      topks=(10, 100), tr_chunk=1024, max_train=0):
+                      topks=(10, 100, 1000), tr_chunk=1024, max_train=0):
         import json, time
         import torch.nn.functional as F
         self._preprocess_kfac(dl_train)                 # load cached KFAC inverse
@@ -948,7 +948,7 @@ class Attributor:
         return result
 
     def attribution_selfconsistency(self, dl_train, query_x, query_y, out_path,
-                                    n_runs=8, num_draws=1, topks=(10, 20, 100), max_train=0):
+                                    n_runs=8, num_draws=1, topks=(10, 20, 100, 1000), max_train=0):
         """Exp 3 — ATTRIBUTION noise. Fix the trained MLP; run K independent
         attribution passes (self.attrib_sigma_regime, default random per-sample
         sigma/noise); measure the avg PAIRWISE top-k overlap of the returned
