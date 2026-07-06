@@ -458,17 +458,24 @@ class Attributor:
                         grad_sim = gs_d if grad_sim is None else grad_sim + gs_d
                     grad_sim = grad_sim / self.grad_reg_num_draws
                     view_embs.append(self.embed_model(feat0))
-                while len(view_embs) < self.num_views:
-                    feat = extract_features(
-                        self.model, x, y, self.kind, self.probe,
-                        self.attn_pool, self.residual_combine,
+                # Extra contrastive views require one extra DiT forward EACH; they
+                # only feed l_con, so skip them entirely when the contrastive loss
+                # is off (loss_weight==0, greg-only). Bit-identical (l_con was 0),
+                # ~1 of ~3 DiT passes/batch saved -> ~15-25% faster MLP training.
+                if self.loss_weight > 0:
+                    while len(view_embs) < self.num_views:
+                        feat = extract_features(
+                            self.model, x, y, self.kind, self.probe,
+                            self.attn_pool, self.residual_combine,
+                        )
+                        view_embs.append(self.embed_model(feat))
+                    l_con = multi_view_info_nce(
+                        torch.stack(view_embs, dim=1),
+                        temperature=self.temperature,
+                        weight=self.loss_weight,
                     )
-                    view_embs.append(self.embed_model(feat))
-                l_con = multi_view_info_nce(
-                    torch.stack(view_embs, dim=1),
-                    temperature=self.temperature,
-                    weight=self.loss_weight,
-                )
+                else:
+                    l_con = torch.zeros((), device=self.device)
                 loss = l_con
                 if grad_sim is not None:
                     l_greg = gradient_regularization_loss(
