@@ -179,6 +179,16 @@ class KFACEstimator:
                               "F_inv": _inv_from_eig(F_vals, F_vecs, self.alpha)}
         self._inv = inv
 
+    def to(self, device):
+        """Move the FROZEN inverses onto `device` once. Without this, a
+        cache-loaded run (map_location='cpu') leaves them on CPU and
+        _whiten_pools_full re-copies the whole ~2.4GB CPU->GPU every batch."""
+        for e in self._inv.values():
+            for k in list(e):
+                if torch.is_tensor(e[k]):
+                    e[k] = e[k].to(device, non_blocking=True)
+        return self
+
     # -- persistence (so resumes skip the preprocessing pass) --------------
 
     def save_inverse(self, path, meta=None):

@@ -314,6 +314,7 @@ class Attributor:
         cache_meta = {"style": self.grad_reg_style}
         if os.path.exists(cache) and self.kfac_estimator.load_inverse(cache, meta=cache_meta):
             self.fabric.print(f"[rtattrib_posthoc] Loaded cached KFAC inverse ({cache}); skip preprocessing.")
+            self.kfac_estimator.to(self.device)   # frozen inverses -> GPU once (see KFACRegularizer.to)
             return False   # loaded from cache (did NOT compute)
 
         self.fabric.print(f"[rtattrib_posthoc] Preprocessing KFAC factors "
@@ -345,6 +346,7 @@ class Attributor:
         from utils.runtime_utils import runtime_test_epochs
         if self.fabric.is_global_zero and not runtime_test_epochs():
             self.kfac_estimator.save_inverse(cache, meta=cache_meta)   # skip cache write in runtime-test
+        self.kfac_estimator.to(self.device)   # keep frozen inverses resident on GPU
         self.fabric.print(f"[rtattrib_posthoc]   KFAC inverse built over {len(self.kfac_estimator._inv)} layers.")
         return True   # actually computed the KFAC factors + inverse
 
