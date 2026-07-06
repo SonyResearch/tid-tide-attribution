@@ -314,7 +314,7 @@ class Attributor:
         cache_meta = {"style": self.grad_reg_style}
         if os.path.exists(cache) and self.kfac_estimator.load_inverse(cache, meta=cache_meta):
             self.fabric.print(f"[rtattrib_posthoc] Loaded cached KFAC inverse ({cache}); skip preprocessing.")
-            return
+            return False   # loaded from cache (did NOT compute)
 
         self.fabric.print(f"[rtattrib_posthoc] Preprocessing KFAC factors "
                           f"(style={self.grad_reg_style}, alpha={self.grad_reg_kfac_alpha:g}) — 1 pass...")
@@ -346,6 +346,7 @@ class Attributor:
         if self.fabric.is_global_zero and not runtime_test_epochs():
             self.kfac_estimator.save_inverse(cache, meta=cache_meta)   # skip cache write in runtime-test
         self.fabric.print(f"[rtattrib_posthoc]   KFAC inverse built over {len(self.kfac_estimator._inv)} layers.")
+        return True   # actually computed the KFAC factors + inverse
 
     def _train_mlp(self, dl_train):
         from utils.runtime_utils import runtime_test_epochs, save_test
@@ -417,9 +418,13 @@ class Attributor:
             import time as _t
             from utils.runtime_utils import update_runtime, runtime_test_epochs, save_test
             _kt0 = _t.time()
-            self._preprocess_kfac(dl_train)
+            _computed = self._preprocess_kfac(dl_train)
             _rec = save_test if runtime_test_epochs() else update_runtime
-            _rec(self.method_path, "kfac_preprocess",
+            # Record the true compute time under kfac_preprocess ONLY when actually
+            # computed; a cache-load (resume / cache present) goes to a separate
+            # kfac_cache_load field so it never overwrites the real preprocess time.
+            _rec(self.method_path,
+                 "kfac_preprocess" if _computed else "kfac_cache_load",
                  total_s=_t.time() - _kt0,
                  is_global_zero=self.fabric.is_global_zero)
 
@@ -428,6 +433,13 @@ class Attributor:
             self.attn_pool.train()
 
         import time
+        # One-time per-batch cost breakdown (DiT fwd-bwd vs KFAC whitening/grad_sim
+        # vs contrastive views vs opt), CUDA-synced on the first epoch's early
+        # batches only -> runtime.json. Negligible overhead (few synced batches).
+        _prof_active = True          # profile the first epoch of THIS run (incl. resumes)
+        _PROF_WARM, _PROF_N = 3, 20
+        _prof = {"grad_extract_s": 0.0, "kfac_gradsim_s": 0.0, "views_s": 0.0,
+                 "opt_s": 0.0, "n": 0}
         for epoch in range(start_epoch, self.posthoc_epochs):
             t0 = time.time()
             epoch_loss, epoch_con, epoch_greg, n_batches = 0.0, 0.0, 0.0, 0
@@ -436,6 +448,11 @@ class Attributor:
                 x, y = x.to(self.device), y.to(self.device)
                 view_embs = []
                 grad_sim = None
+                _do_prof = _prof_active and n_batches < (_PROF_WARM + _PROF_N)
+                _kfac_b = 0.0
+                if _do_prof:
+                    self.kfac_estimator.profile = True
+                    torch.cuda.synchronize(); _b0 = time.time()
                 if self.grad_reg_weight > 0:
                     # View 0 doubles as the grad-reg pass: residuals and
                     # factorized gradients from a forward-backward. With
@@ -453,11 +470,15 @@ class Attributor:
                             kfac_estimator=self.kfac_estimator,
                             aug=self._aligned_aug(x),
                         )
+                        if _do_prof:
+                            _kfac_b += getattr(self.kfac_estimator, "last_sim_s", 0.0)
                         if feat0 is None:
                             feat0 = feat_d
                         grad_sim = gs_d if grad_sim is None else grad_sim + gs_d
                     grad_sim = grad_sim / self.grad_reg_num_draws
                     view_embs.append(self.embed_model(feat0))
+                if _do_prof:
+                    torch.cuda.synchronize(); _b1 = time.time()
                 # Extra contrastive views require one extra DiT forward EACH; they
                 # only feed l_con, so skip them entirely when the contrastive loss
                 # is off (loss_weight==0, greg-only). Bit-identical (l_con was 0),
@@ -476,6 +497,8 @@ class Attributor:
                     )
                 else:
                     l_con = torch.zeros((), device=self.device)
+                if _do_prof:
+                    torch.cuda.synchronize(); _b2 = time.time()
                 loss = l_con
                 if grad_sim is not None:
                     l_greg = gradient_regularization_loss(
@@ -493,9 +516,33 @@ class Attributor:
                 optim.zero_grad()
                 self.fabric.backward(loss)
                 optim.step()
+                if _do_prof:
+                    torch.cuda.synchronize(); _b3 = time.time()
+                    if n_batches >= _PROF_WARM:
+                        _prof["grad_extract_s"] += (_b1 - _b0) - _kfac_b   # DiT fwd-bwd + pool + embed
+                        _prof["kfac_gradsim_s"]  += _kfac_b                # KFAC whiten + grad_dot_prod
+                        _prof["views_s"]         += _b2 - _b1              # extra contrastive views (0 when off)
+                        _prof["opt_s"]           += _b3 - _b2              # loss + backward + optim
+                        _prof["n"] += 1
                 epoch_loss += loss.item()
                 epoch_con += l_con.item()
                 n_batches += 1
+                if _prof_active and n_batches >= (_PROF_WARM + _PROF_N):
+                    self.kfac_estimator.profile = False
+                    _prof_active = False
+                    nb = max(_prof["n"], 1)
+                    ms = {k: round(v / nb * 1000, 1) for k, v in _prof.items() if k != "n"}
+                    tot = max(sum(ms.values()), 1e-9)
+                    from utils.runtime_utils import update_runtime
+                    update_runtime(self.method_path, "mlp_training",
+                        extra={"per_batch_ms": ms, "per_batch_total_ms": round(tot, 1),
+                               "profile_batch_size": int(x.shape[0]),
+                               "profile_n_batches": nb,
+                               "kfac_layers": len(self.kfac_estimator._inv)},
+                        is_global_zero=self.fabric.is_global_zero)
+                    self.fabric.print("[mlp-profile] per-batch ms: " + "  ".join(
+                        f"{k.replace('_s','')}={ms[k]:.0f}({ms[k]/tot*100:.0f}%)" for k in ms)
+                        + f"  TOTAL={tot:.0f}")
 
             avg = epoch_loss / max(n_batches, 1)
             is_best = avg < cost_best

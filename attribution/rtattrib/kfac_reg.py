@@ -230,6 +230,12 @@ class KFACEstimator:
         """
         if not self.ready:
             return None
+        # Optional profiling: set estimator.profile=True to record the CUDA-synced
+        # whitening/grad_dot_prod time of this call into estimator.last_sim_s.
+        _prof = getattr(self, "profile", False)
+        if _prof:
+            import time as _t
+            torch.cuda.synchronize(); _t0 = _t.time()
         sim = None
         with torch.no_grad():
             for lname, (kind, a_pool, g_pool) in pooled.items():
@@ -242,4 +248,6 @@ class KFACEstimator:
             if sim is not None and self.normalize:
                 d = sim.diagonal().clamp(min=1e-12).sqrt()
                 sim = sim / (d.unsqueeze(0) * d.unsqueeze(1))
+        if _prof:
+            torch.cuda.synchronize(); self.last_sim_s = _t.time() - _t0
         return sim
