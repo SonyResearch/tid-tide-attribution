@@ -118,6 +118,9 @@ class Attributor(object):
         if DEBUG_MODE:
             print("\n!!!!! DEBUG MODE !!!!!\n")
 
+        import time as _time
+        _t0 = _time.time()
+
         # Dataloaders
         dl_inference = torch.utils.data.DataLoader(
             dl_train.dataset,
@@ -138,6 +141,7 @@ class Attributor(object):
         )
 
         # Auto-setup?
+        _t_setup = _time.time()
         if self.t_sched_train == "auto" or self.t_sched_infer == "auto":
             tmp = self.estimate_t_sched(dl_unlearn)
             if self.t_sched_train == "auto":
@@ -146,24 +150,32 @@ class Attributor(object):
                 self.t_sched_infer = tmp
         if self.loss_null == "auto":
             self.loss_null = self.estimate_null_loss(dl_unlearn)
+        _setup_s = _time.time() - _t_setup
 
         # Inference (original model)
         print("Original losses...")
+        _t_oinf = _time.time()
         model = deepcopy(self.model.module).to(self.device)
         all_idx, loss_t, noiseinfo = self.compute_inference_losses(model, dl_inference)
         loss_t = loss_t.unsqueeze(0)  # 1,Nt,Nn
+        _orig_infer_s = _time.time() - _t_oinf
 
         # Loop samples
         loss_u = []
+        _unlearn_s, _uinfer_s = [], []
         for i in range(len(xgen)):
             print(f"Sample {i+1}/{len(xgen)}...")
             # Unlearn
+            _t_u = _time.time()
             model = deepcopy(self.model.module).to(self.device)
             model = self.compute_unlearning(model, dl_unlearn, xgen[i], ygen[i])
+            _unlearn_s.append(_time.time() - _t_u)
             # Inference (unlearned model)
+            _t_ui = _time.time()
             _, losses, _ = self.compute_inference_losses(
                 model, dl_inference, noiseinfo=noiseinfo
             )
+            _uinfer_s.append(_time.time() - _t_ui)
             loss_u.append(losses)
             if DEBUG_MODE and i + 1 >= DEBUG_NUM_SAMPLES:
                 break
@@ -196,6 +208,26 @@ class Attributor(object):
 
         # Get top-k
         ret_idx = get_topk(top_k_attrib, all_idx, scores)
+
+        # Runtime record: per-query cost is unlearn + re-inference over the
+        # full train set; the original-model inference is shared (one-off
+        # per attribution batch). Same schema as the kfac_* teachers.
+        from utils.runtime_utils import update_runtime
+        _n = max(1, len(_unlearn_s))
+        update_runtime(self.method_path, "attribution",
+                       total_s=_time.time() - _t0,
+                       extra={"method": "mucs",
+                              "setup_s": round(_setup_s, 2),
+                              "orig_inference_s": round(_orig_infer_s, 2),
+                              "unlearn_total_s": round(sum(_unlearn_s), 2),
+                              "unlearn_mean_s": round(sum(_unlearn_s) / _n, 2),
+                              "uinfer_total_s": round(sum(_uinfer_s), 2),
+                              "uinfer_mean_s": round(sum(_uinfer_s) / _n, 2),
+                              "per_query_mean_s": round(
+                                  (sum(_unlearn_s) + sum(_uinfer_s)) / _n, 2),
+                              "n_gen": int(_n),
+                              "n_train": int(loss_t.size(1))},
+                       is_global_zero=self.fabric.is_global_zero)
 
         return ret_idx, all_idx, scores
 
