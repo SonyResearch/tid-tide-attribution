@@ -22,13 +22,14 @@ torch.backends.cudnn.benchmark = False
 class SimpleTransformer(nn.Module):
     def __init__(self, input_dim, model_dim, num_heads, num_layers, output_dim):
         super(SimpleTransformer, self).__init__()
-        self.embedding = nn.Embedding(input_dim, model_dim)
+        self.src_embedding = nn.Embedding(input_dim, model_dim)
+        self.tgt_embedding = nn.Embedding(input_dim, model_dim)
         self.transformer = nn.Transformer(d_model=model_dim, nhead=num_heads, num_encoder_layers=num_layers)
         self.fc_out = nn.Linear(model_dim, output_dim)
 
     def forward(self, src, tgt):
-        src = self.embedding(src)
-        tgt = self.embedding(tgt)
+        src = self.src_embedding(src)
+        tgt = self.tgt_embedding(tgt)
         output = self.transformer(src, tgt)
         # output = checkpoint(self.transformer, src, tgt, use_reentrant=False)
         return self.fc_out(output)
