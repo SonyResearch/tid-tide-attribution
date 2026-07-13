@@ -87,6 +87,9 @@ class Attributor:
 
         self.posthoc_epochs = int(getattr(attrib_conf, "posthoc_epochs", 100))
         self.posthoc_lr     = float(getattr(attrib_conf, "posthoc_lr", 1e-4))
+        # Optional per-epoch LR schedule ("cosine" | None). Decoupled from the
+        # diffusion LR; mainly for short training budgets (<=50 epochs).
+        self.posthoc_lr_sched = getattr(attrib_conf, "posthoc_lr_sched", None)
 
         # Gradient-based counterfactual regularization (off when weight == 0)
         self.grad_reg_weight = float(getattr(attrib_conf, "grad_reg_weight", 0.0))
@@ -404,6 +407,31 @@ class Attributor:
                     f"cost_best={cost_best:.4f}"
                 )
 
+        # Optional LR schedule over the epoch budget; fast-forward on resume.
+        # "cosine": plain cosine to 0. "warmcos": 3-epoch linear warmup, then
+        # cosine to a 5% floor (short-budget recipe: no early-noise damage, no
+        # wasted near-zero tail epochs).
+        sched = None
+        _sched_name = (self.posthoc_lr_sched or "").lower()
+        if _sched_name == "cosine":
+            sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optim, T_max=self.posthoc_epochs)
+        elif _sched_name == "warmcos":
+            _warm = min(3, max(1, self.posthoc_epochs // 10))
+            sched = torch.optim.lr_scheduler.SequentialLR(
+                optim,
+                [torch.optim.lr_scheduler.LinearLR(
+                     optim, start_factor=0.1, end_factor=1.0, total_iters=_warm),
+                 torch.optim.lr_scheduler.CosineAnnealingLR(
+                     optim, T_max=self.posthoc_epochs - _warm,
+                     eta_min=0.05 * self.posthoc_lr)],
+                milestones=[_warm])
+        if sched is not None:
+            for _ in range(start_epoch):
+                sched.step()
+            self.fabric.print(f"[rtattrib_posthoc] {_sched_name} LR schedule over "
+                              f"{self.posthoc_epochs} epochs (base {self.posthoc_lr:g})")
+
         if start_epoch == 0:
             greg_str = (
                 f", greg={self.grad_reg_weight}({self.grad_reg_style}/{self.grad_reg_loss})"
@@ -571,6 +599,8 @@ class Attributor:
                 continue
 
             self._save(epoch + 1, cost_best, is_best, optim=optim)
+            if sched is not None:
+                sched.step()
 
             step = epoch + 1
             self.fabric.log("hpar/epoch", step, step=step)
@@ -588,11 +618,18 @@ class Attributor:
                 logdict["train/l_greg"] = avg_greg
                 greg_str = f"  l_con={avg_con:.4f}  l_greg={avg_greg:.4f}"
             self.fabric.log_dict(logdict, step=step)
-            from utils.runtime_utils import update_runtime
+            from utils.runtime_utils import update_runtime, log_epoch_scalars
             update_runtime(self.method_path, "mlp_training",
                            epoch=step, epoch_time_s=elapsed,
                            extra={"posthoc_epochs": self.posthoc_epochs},
                            is_global_zero=self.fabric.is_global_zero)
+            _scalars = {"l_attr": avg}
+            if self.grad_reg_weight > 0:
+                _scalars["l_con"] = avg_con
+                _scalars["l_greg"] = avg_greg
+            log_epoch_scalars(self.method_path, step, _scalars,
+                              stage="mlp_training",
+                              is_global_zero=self.fabric.is_global_zero)
 
             if self.fabric.is_global_zero:
                 self.fabric.print(
@@ -740,7 +777,13 @@ class Attributor:
         from attribution.rtattrib.attrib_utils import grad_dot_prod
         B = x.shape[0]
         sigma = torch.full((B, 1, 1, 1), sigma_mid, device=self.device)
-        x_noisy = x + sigma * torch.randn_like(x)          # fixed-sigma regime (as _repr_batch)
+        # v2 fit protocol: ONE shared seeded eps for the ENTIRE fit pass
+        # (matches atfix / t1 conditioning; structurally = ataln with the draw
+        # pinned). The old per-sample torch.randn_like made the reference the
+        # noisy UNALIGNED teacher (self-consistency ov@10 ~0.045).
+        _gen = torch.Generator(device=self.device); _gen.manual_seed(0)
+        _eps = torch.randn(1, *x.shape[1:], device=self.device, generator=_gen)
+        x_noisy = x + sigma * _eps
         outputs = run_with_probes(
             self.model, x_noisy, sigma.view(-1), x, y=y, a=None,
             residual_probe=self.probe, grad_probe=self.grad_probe,
@@ -785,8 +828,10 @@ class Attributor:
         q_emb, q_pools_batches = [], []
         with torch.no_grad():
             for i in range(0, len(query_x), 64):
+                # v2 fit protocol: same shared seeded eps as the train stream
                 emb, _, pools = self._repr_batch(query_x[i:i+64].to(dev),
-                                                 query_y[i:i+64].to(dev), sigma_mid)
+                                                 query_y[i:i+64].to(dev), sigma_mid,
+                                                 fixed_noise=True)
                 q_emb.append(emb); q_pools_batches.append(pools)
         L = len(self._fit_layers)
         # concat query pools per layer, keep on GPU (small Q)
