@@ -129,6 +129,70 @@ def _rank_bce_loss(emb_sim, grad_sim, off_diag, alpha, beta):
     )
 
 
+
+def _pair_diffs(emb_sim, grad_sim, off_diag):
+    """Per-row candidate-pair differences for pairwise ranking losses.
+
+    For each query row i, candidates are the B-1 off-diagonal entries; we form
+    all unordered candidate pairs (j, k), j < k, j != i != k. Returns
+    (D_s, D_g, valid): (B, B, B) student/teacher difference tensors and the
+    valid-pair mask. B=128 -> ~2.1M pairs, ~8 MB per tensor: fine on GPU.
+    """
+    B = emb_sim.shape[0]
+    D_s = emb_sim.unsqueeze(2) - emb_sim.unsqueeze(1)      # [i, j, k] = s_ij - s_ik
+    D_g = grad_sim.unsqueeze(2) - grad_sim.unsqueeze(1)
+    eye = torch.eye(B, dtype=torch.bool, device=emb_sim.device)
+    cand = ~eye                                            # j != i (as [i, j])
+    valid = cand.unsqueeze(2) & cand.unsqueeze(1)          # j != i and k != i
+    triu = torch.triu(torch.ones(B, B, dtype=torch.bool, device=emb_sim.device), 1)
+    valid &= triu.unsqueeze(0)                             # j < k (each pair once)
+    return D_s, D_g, valid
+
+
+def _ranknet_soft_loss(emb_sim, grad_sim, off_diag, alpha):
+    """Pairwise RankNet with SOFT teacher targets (Burges et al., ICML 2005).
+
+    Target for pair (j, k) in row i is sigma(D_g / tau_i) with tau_i the row's
+    off-diagonal teacher std (detached) — scale-invariant, and near-tie pairs
+    get targets ~0.5, contributing vanishing gradient (label-noise robust).
+    """
+    D_s, D_g, valid = _pair_diffs(emb_sim, grad_sim, off_diag)
+    tau = grad_sim.masked_fill(~off_diag, float("nan")).nanmean(dim=1, keepdim=True)
+    # row std over off-diagonal teacher sims (no nanstd in torch: mask manually)
+    g = grad_sim.clone()
+    mu = tau
+    var = (((g - mu) ** 2) * off_diag).sum(dim=1, keepdim=True) / off_diag.sum(dim=1, keepdim=True).clamp(min=1)
+    tau = var.sqrt().clamp(min=1e-8).unsqueeze(2)          # (B,1,1)
+    target = torch.sigmoid((D_g / tau).detach())
+    logits = alpha * D_s
+    return F.binary_cross_entropy_with_logits(logits[valid], target[valid],
+                                              reduction="mean")
+
+
+def _lambda_rank_loss(emb_sim, grad_sim, off_diag, alpha):
+    """LambdaLoss-style metric-weighted pairwise BCE (Wang et al., CIKM 2018;
+    Burges et al., NIPS 2006).
+
+    Hard pair direction from the teacher; each pair weighted by the DCG-
+    discount delta |1/log2(1+r_j) - 1/log2(1+r_k)| of the teacher DESCENDING
+    ranks within the row — pairs near the top of the ranking dominate the
+    loss, aligning training with top-k overlap.
+    """
+    B = emb_sim.shape[0]
+    D_s, D_g, valid = _pair_diffs(emb_sim, grad_sim, off_diag)
+    # teacher descending ranks r in {1..B-1} over off-diagonal entries
+    g = grad_sim.masked_fill(~off_diag, float("-inf"))
+    order = g.argsort(dim=1, descending=True).argsort(dim=1).to(emb_sim.dtype)  # 0 = top
+    disc = 1.0 / torch.log2(order + 2.0)                   # DCG discount, (B, B) as [i, j]
+    w = (disc.unsqueeze(2) - disc.unsqueeze(1)).abs().detach()
+    target = (D_g > 0).to(emb_sim.dtype).detach()
+    logits = alpha * D_s
+    per = F.binary_cross_entropy_with_logits(logits[valid], target[valid],
+                                             reduction="none")
+    wv = w[valid]
+    return (per * wv).sum() / wv.sum().clamp(min=1e-8)
+
+
 def _listnet_loss(emb_sim, grad_sim, off_diag, temp=0.05):
     """Listwise top-one cross-entropy: match the per-row softmax distribution over
     teacher similarities. Scale-invariant ranking objective, no learnable params."""
@@ -180,6 +244,14 @@ def gradient_regularization_loss(
         if rank_bce_alpha is None or rank_bce_beta is None:
             raise ValueError("rank_bce requires rank_bce_alpha and rank_bce_beta")
         loss = _rank_bce_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha, rank_bce_beta)
+    elif loss_format == "ranknet_soft":
+        if rank_bce_alpha is None:
+            raise ValueError("ranknet_soft requires rank_bce_alpha")
+        loss = _ranknet_soft_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha)
+    elif loss_format == "lambda_rank":
+        if rank_bce_alpha is None:
+            raise ValueError("lambda_rank requires rank_bce_alpha")
+        loss = _lambda_rank_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha)
     elif loss_format == "listnet":
         loss = _listnet_loss(emb_sim, grad_sim, off_diag, temp=listnet_temp)
     else:

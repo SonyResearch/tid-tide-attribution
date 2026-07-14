@@ -152,7 +152,7 @@ class Attributor:
         # jointly with the MLP; initialised to identity-ish (alpha=1, beta=0).
         self.rank_bce_alpha = None
         self.rank_bce_beta = None
-        if self.grad_reg_weight > 0 and self.grad_reg_loss == "rank_bce":
+        if self.grad_reg_weight > 0 and self.grad_reg_loss in ("rank_bce", "ranknet_soft", "lambda_rank"):
             a0 = float(getattr(attrib_conf, "grad_reg_rank_bce_alpha_init", 1.0))
             b0 = float(getattr(attrib_conf, "grad_reg_rank_bce_beta_init", 0.0))
             self.rank_bce_alpha = torch.nn.Parameter(torch.tensor(a0, device=self.device))
