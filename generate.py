@@ -169,6 +169,8 @@ with torch.inference_mode():
 
     # Loop data
     fabric.barrier()
+    import time as _time
+    _t_gen0 = _time.time()
     for batch in progbar(loader, desc="Batches"):
         idx, x, y = batch
         # Generate
@@ -189,10 +191,24 @@ with torch.inference_mode():
             else:
                 all_extra[key].append(extra[key].cpu())
 
+    _gen_s = _time.time() - _t_gen0
+
     all_idx = torch.cat(all_idx, dim=0)
     all_x = torch.cat(all_x, dim=0)
     all_xgen = torch.cat(all_xgen, dim=0)
     all_y = torch.cat(all_y, dim=0)
+    # Durable generation-speed record (money-plot reference line). Written to
+    # the checkpoint's log dir; merge-safe next to training/attribution stages.
+    from utils.runtime_utils import update_runtime
+    _n_loc = int(all_idx.shape[0])
+    update_runtime(log_path, "generation",
+                   total_s=_gen_s,
+                   extra={"n_images_per_rank": _n_loc,
+                          "world_size": int(fabric.world_size),
+                          "s_per_image": round(_gen_s / max(1, _n_loc), 4),
+                          "images_per_s": round(max(1, _n_loc) / _gen_s, 4),
+                          "batch_size": int(args.batch_size)},
+                   is_global_zero=fabric.is_global_zero)
     for key in all_extra.keys():
         all_extra[key] = torch.cat(all_extra[key], dim=0)
     # Gather
