@@ -171,12 +171,19 @@ class Attributor:
         self.sim_head_name = getattr(attrib_conf, "sim_head", None)
         self.listnet_temp = float(getattr(attrib_conf, "listnet_temp", 0.05))
         if head_is_learnable(self.sim_head_name):
-            self.sim_head = self.fabric.setup(build_sim_head(
+            _head = build_sim_head(
                 self.sim_head_name, int(attrib_conf.out_dim),
                 rank=getattr(attrib_conf, "sim_head_rank", 32),
                 hidden=getattr(attrib_conf, "sim_head_hidden", 256),
                 symmetric=getattr(attrib_conf, "sim_head_symmetric", False),
-            ))
+                groups=getattr(attrib_conf, "sim_head_groups", 4),
+            )
+            # DDP (fabric.setup) rejects parameter-free modules (e.g. opcos);
+            # those need no gradient sync — just move them to the device.
+            if any(p.requires_grad for p in _head.parameters()):
+                self.sim_head = self.fabric.setup(_head)
+            else:
+                self.sim_head = _head.to(self.device)
         else:
             self.sim_head = None
 
@@ -279,6 +286,65 @@ class Attributor:
             s.sigma_max ** (1 / s.rho)
             + 0.5 * (s.sigma_min ** (1 / s.rho) - s.sigma_max ** (1 / s.rho))
         ) ** s.rho
+
+    def _sched_sigmas(self, n):
+        """The n-step Karras generation schedule (same formula whose midpoint is
+        _karras_sigma_mid). These are the sigmas at which the sampler ACTUALLY
+        evaluates the model during generation — the free-activation levels."""
+        s = self.conf.model.sampler
+        hi, lo = s.sigma_max ** (1 / s.rho), s.sigma_min ** (1 / s.rho)
+        return [(hi + i / max(1, n - 1) * (lo - hi)) ** s.rho for i in range(n)]
+
+    def _embagg_emb(self, x, y, sigmas, return_list=False):
+        """Draw-UNALIGNED aggregated student embedding: mean of post-MLP
+        embeddings over the generation-schedule sigmas, FRESH per-sample noise
+        at every sigma. Deployment regime: the query side reuses the sampler's
+        free activations (whose noise we don't control) and the train side is
+        swept independently — no query/train noise alignment, so train
+        embeddings stay cacheable. avg(emb) first, score once — vs the d32
+        score aggregation avg(score(train_t, test_t)) on aligned draws."""
+        embs = []
+        for s in sigmas:
+            sig = torch.full((1, 1, 1, 1), float(s), device=self.device)
+            eps = torch.randn(x.shape[0], *x.shape[1:], device=self.device)
+            feat = extract_features(self.model, x, y, self.kind, self.probe,
+                                    self.attn_pool, self.residual_combine,
+                                    aug=(sig, eps))
+            embs.append(self.embed_model(feat).detach())
+        if return_list:
+            return embs                                   # per-sigma embeddings
+        return torch.stack(embs, 0).mean(0)
+
+    def _traj_emb(self, traj, tsteps, y, return_list=False):
+        """MOST-REALISTIC query embedding: replay the sampler's RECORDED
+        denoising trajectory. traj[:, k] is extra['noised1'][:, k] — the exact
+        tensor the sampler fed the network at sigma t_steps[k] (S_churn=0, so
+        t_hat == t_cur) — and we average the post-MLP embeddings over the K
+        recorded steps. Nothing is simulated: these are the free activations
+        of the actual generation pass, correlated across steps exactly as in
+        deployment. No noise is drawn on the query side at all."""
+        from attribution.rtattrib.hooks import run_with_residual_probe
+        from attribution.rtattrib.features import outputs_to_features
+        embs = []
+        for k in range(traj.shape[1]):
+            x_noisy = traj[:, k].to(self.device)
+            sigma = tsteps[:, k].to(self.device).view(-1)
+            with torch.no_grad():
+                outputs = run_with_residual_probe(self.model, x_noisy, sigma,
+                                                  y=y, a=None, probe=self.probe)
+            feat = outputs_to_features(outputs, self.kind, attn_pool=self.attn_pool,
+                                       combine=self.residual_combine)
+            embs.append(self.embed_model(feat).detach())
+        if return_list:
+            return embs                                   # per-step embeddings
+        return torch.stack(embs, 0).mean(0)
+
+    def _head_score(self, q, t):
+        """(Q, D) x (B, D) -> (Q, B) with the trained head (or cosine)."""
+        import torch.nn.functional as F
+        if self.sim_head is not None:
+            return self.sim_head(q, t)
+        return F.normalize(q, dim=1) @ F.normalize(t, dim=1).t()
 
     def _aligned_aug(self, x):
         """One shared (sigma, noise) for the whole batch — the aligned-teacher
@@ -682,7 +748,17 @@ class Attributor:
         # here and reused across the whole pass), so for the aligned regime each
         # draw compares query/train at the same (sigma,eps) and averaging over the
         # K draws denoises. K=1 reproduces the single-draw behaviour exactly.
-        augs = [self._make_attrib_aug() for _ in range(K)]
+        if self.attrib_sigma_regime == "sched_embagg":
+            # generation-schedule embedding aggregation: one aug per scheduled
+            # sigma, FRESH per-sample noise every call — query and train sides
+            # are therefore unaligned and train embeddings are cacheable.
+            def _sched_aug(s):
+                sig = torch.full((1, 1, 1, 1), float(s), device=self.device)
+                return lambda x: (sig, torch.randn(x.shape[0], *x.shape[1:],
+                                                   device=self.device))
+            augs = [_sched_aug(s) for s in self._sched_sigmas(K)]
+        else:
+            augs = [self._make_attrib_aug() for _ in range(K)]
 
         def embed_extract(x, y, aug=None):
             # returns the K-draw AVERAGED embedding (post-MLP)
@@ -810,7 +886,27 @@ class Attributor:
         return emb, S_self, S_q
 
     def fit_fulltrain(self, dl_train, query_x, query_y, out_path,
-                      topks=(10, 100, 1000), tr_chunk=1024, max_train=0):
+                      topks=(10, 100, 1000), tr_chunk=1024, max_train=0,
+                      emb_agg_draws=0, query_traj=None, agg_score=False,
+                      force_cosine=False):
+        """emb_agg_draws>0: STUDENT scores come from generation-schedule
+        embedding aggregation (_embagg_emb, draw-unaligned, avg-emb-then-score)
+        instead of the single aligned v2 draw. The TEACHER reference stays the
+        golden aligned v2 protocol either way — the test measures whether the
+        alignment-free aggregated embeddings still agree with it.
+
+        query_traj=(traj, tsteps): MOST-REALISTIC variant — the QUERY-side
+        student embedding replays the recorded sampler trajectory (_traj_emb;
+        query_x must then be the GENERATED images the trajectory produced,
+        so the teacher reference is computed on the same queries). The train
+        side still uses _embagg_emb (requires emb_agg_draws>0): fresh-noise
+        schedule sweep = the cacheable train bank of deployment.
+
+        agg_score=True (needs emb_agg_draws>0): SCORE aggregation instead of
+        embedding aggregation — sigma-ALIGNED (both sides use the same
+        schedule grid), noise-independent: per sigma_k score head(q_k, t_k)
+        and average the K scores. This is the deployable per-sigma-bank
+        algorithm, and isolates aggregation ORDER from noise alignment."""
         import json, time
         import torch.nn.functional as F
         self._preprocess_kfac(dl_train)                 # load cached KFAC inverse
@@ -823,6 +919,22 @@ class Attributor:
         sigma_mid = self._karras_sigma_mid()
         dev = self.device
         t0 = time.time()
+        if force_cosine:
+            self.sim_head = None      # fit-local: score everything with plain cosine
+            self.fabric.print("[fit_fulltrain] FORCE-COSINE: sim_head dropped for scoring")
+        agg_sigmas = self._sched_sigmas(emb_agg_draws) if emb_agg_draws > 0 else None
+        if agg_sigmas:
+            self.fabric.print(f"[fit_fulltrain] EMB-AGG mode: {emb_agg_draws} scheduled "
+                              f"sigmas [{agg_sigmas[0]:.3f} .. {agg_sigmas[-1]:.4f}], "
+                              f"fresh per-sample noise, unaligned")
+        if query_traj is not None:
+            assert agg_sigmas, "query_traj needs emb_agg_draws>0 for the train side"
+            self.fabric.print(f"[fit_fulltrain] TRAJ mode: query side replays the "
+                              f"recorded {query_traj[0].shape[1]}-step sampler trajectory")
+        if agg_score:
+            assert agg_sigmas, "agg_score needs emb_agg_draws>0"
+            self.fabric.print("[fit_fulltrain] SCORE-AGG mode: sigma-aligned per-step "
+                              "scores head(q_k, t_k), averaged over the schedule")
 
         # --- QUERY pass: small query set (Q≈20) — keep emb + pools on GPU ---
         q_emb, q_pools_batches = [], []
@@ -832,6 +944,18 @@ class Attributor:
                 emb, _, pools = self._repr_batch(query_x[i:i+64].to(dev),
                                                  query_y[i:i+64].to(dev), sigma_mid,
                                                  fixed_noise=True)
+                if query_traj is not None:
+                    qe = self._traj_emb(query_traj[0][i:i+64],
+                                        query_traj[1][i:i+64],
+                                        query_y[i:i+64].to(dev),
+                                        return_list=agg_score)
+                elif agg_sigmas:
+                    qe = self._embagg_emb(query_x[i:i+64].to(dev),
+                                          query_y[i:i+64].to(dev), agg_sigmas,
+                                          return_list=agg_score)
+                else:
+                    qe = emb
+                emb = qe                                  # list (score mode) or tensor
                 q_emb.append(emb); q_pools_batches.append(pools)
         L = len(self._fit_layers)
         # concat query pools per layer, keep on GPU (small Q)
@@ -842,19 +966,38 @@ class Attributor:
         # whiten(q)·raw(z)); drop raw query pools + per-batch lists to free GPU.
         q_w = [(p[2], p[3]) for p in q_pools]
         del q_pools, q_pools_batches, pools
-        q_emb = torch.cat(q_emb)
-        Q = q_emb.shape[0]
+        if agg_score:
+            K = len(q_emb[0])
+            # q_emb: per query-chunk list of per-sigma lists -> K tensors (Q, D), GPU
+            q_embs_k = [torch.cat([chunk[k] for chunk in q_emb]) for k in range(K)]
+            Q = q_embs_k[0].shape[0]
+            q_emb = q_embs_k[0]                          # placeholder for shape prints
+        else:
+            q_emb = torch.cat(q_emb)
+            Q = q_emb.shape[0]
         self.fabric.print(f"[fit_fulltrain] {L} teacher layers, {Q} queries cached "
                           f"({time.time()-t0:.0f}s)")
 
         # --- TRAIN pass (streaming): per-layer accumulate-and-discard
         # (_stream_batch_scores = training memory footprint, training batch) ---
         S_cols, tr_emb, tr_self, tr_idx = [], [], [], []
+        S_stu_cols = []                                   # score-agg mode only
         with torch.no_grad():
             for bi, batch in enumerate(dl_train):
                 idx, x, y = batch[:3]
                 emb, selfb, S_qb = self._stream_batch_scores(
                     x.to(dev), y.to(dev), sigma_mid, q_w)
+                if agg_score:
+                    t_embs = self._embagg_emb(x.to(dev), y.to(dev), agg_sigmas,
+                                              return_list=True)
+                    S_b = None
+                    for k in range(len(t_embs)):
+                        sk = self._head_score(q_embs_k[k], t_embs[k])
+                        S_b = sk if S_b is None else S_b + sk
+                    S_stu_cols.append((S_b / len(t_embs)).cpu())
+                    emb = t_embs[0]                       # placeholder (unused for S_stu)
+                elif agg_sigmas:
+                    emb = self._embagg_emb(x.to(dev), y.to(dev), agg_sigmas)
                 if bi == 0:
                     d = selfb.diagonal().clamp(min=1e-12).sqrt()
                     diag = (selfb / (d[:, None] * d[None, :])).diagonal().mean().item()
@@ -876,11 +1019,16 @@ class Attributor:
                           f"({time.time()-t0:.0f}s)")
 
         # --- student cross-sim (Q, N) ---
-        q_emb = q_emb.cpu()
-        if self.sim_head is not None:
-            S_stu = self.sim_head(q_emb.to(dev), tr_emb.to(dev)).cpu()
+        if agg_score:
+            S_stu = torch.cat(S_stu_cols, dim=1)          # accumulated in-stream
         else:
-            S_stu = (F.normalize(q_emb, dim=1) @ F.normalize(tr_emb, dim=1).t())
+            q_emb = q_emb.cpu()
+            if self.sim_head is not None and not force_cosine:
+                S_stu = self.sim_head(q_emb.to(dev), tr_emb.to(dev)).cpu()
+            else:
+                # force_cosine: score the (head-trained) embeddings with PLAIN
+                # cosine — tests mlp-head-as-training-scaffold, cosine-at-deploy.
+                S_stu = (F.normalize(q_emb, dim=1) @ F.normalize(tr_emb, dim=1).t())
 
         # --- per-query ranking metrics over the full train set ---
         def pearson(a, b):
@@ -903,6 +1051,9 @@ class Attributor:
                        "std": statistics.pstdev([r[k] for r in rows])} for k in keys}
         result = {"n_queries": Q, "n_train": N, "epoch": ep,
                   "n_teacher_layers": len(self._fit_layers),
+                  "emb_agg_draws": emb_agg_draws,
+                  "query_traj": query_traj is not None,
+                  "agg_score": bool(agg_score),
                   "summary": summary, "per_query": rows}
         with open(out_path, "w") as fh:
             json.dump(result, fh, indent=2)
@@ -1171,6 +1322,33 @@ if __name__ == "__main__":
     parser.add_argument("--fit_fixed_noise", action="store_true",
                         help="Fixed regime only: use ONE deterministic seeded eps (t1 fixnoise "
                              "regime) → fully deterministic teacher.")
+    parser.add_argument("--fit_emb_agg", type=int, default=0,
+                        help="With --fit_fulltrain: >0 scores the STUDENT via generation-"
+                             "schedule embedding aggregation (N scheduled sigmas, fresh "
+                             "per-sample noise, unaligned, avg-emb-then-score) while the "
+                             "teacher reference stays the golden aligned v2 draw.")
+    parser.add_argument("--fit_force_cosine", action="store_true",
+                        help="With --fit_fulltrain: ignore the trained sim_head and score "
+                             "the embeddings with PLAIN cosine — measures the deployable "
+                             "cosine fit of head-trained embeddings (head = training "
+                             "scaffold only).")
+    parser.add_argument("--fit_score_agg", action="store_true",
+                        help="With --fit_emb_agg: sigma-aligned SCORE aggregation — "
+                             "per scheduled sigma, score head(q_k, t_k) with independent "
+                             "noise and average the K scores (the per-sigma-bank "
+                             "deployment algorithm). Combines with --fit_traj / "
+                             "--fit_gen_queries.")
+    parser.add_argument("--fit_gen_queries", action="store_true",
+                        help="With --fit_fulltrain: use the GENERATED samples as queries "
+                             "(like --fit_traj) but WITHOUT trajectory replay — query-side "
+                             "student embedding uses the i.i.d. schedule sweep (emb-agg). "
+                             "Control that isolates query identity from state construction.")
+    parser.add_argument("--fit_traj", action="store_true",
+                        help="With --fit_fulltrain + --fit_emb_agg: queries become the "
+                             "GENERATED samples and the query-side student embedding "
+                             "replays the sampler trajectory recorded in samples.pt "
+                             "(extra['noised1']/t_steps) — the most realistic deployment "
+                             "regime. Train side stays the fresh-noise schedule sweep.")
     args, args_extra = parser.parse_known_args()
 
     method_path, _ = os.path.split(args.fn_out)
@@ -1252,25 +1430,49 @@ if __name__ == "__main__":
     # queries (held-out partition), compare student vs KFAC-teacher ranking.
     # ------------------------------------------------------------------
     if args.fit_fulltrain:
-        fabric.print("Load query (test) data...")
-        ds_q = flexdataset.Dataset(
-            conf.data, conf.data.partition_valid,
-            seed=conf.seed, augment=False, return_extra=False,
-            verbose=fabric.is_global_zero,
-        )
-        dl_q = torch.utils.data.DataLoader(
-            ds_q, batch_size=args.batch_size, shuffle=False,
-            num_workers=args.num_workers, drop_last=False,
-        )
-        qx, qy = [], []
-        for batch in dl_q:
-            _, xb, yb = batch[:3]
-            qx.append(xb); qy.append(yb)
-            if sum(t.shape[0] for t in qx) >= args.fit_n_queries:
-                break
-        qx = torch.cat(qx)[: args.fit_n_queries]
-        qy = torch.cat(qy)[: args.fit_n_queries]
-        fabric.print(f"  {qx.shape[0]} test queries vs full train set")
+        query_traj = None
+        if args.fit_traj:
+            # Most-realistic mode: queries = the GENERATED samples; the
+            # query-side embedding replays their recorded sampler trajectory.
+            nq = args.fit_n_queries
+            qx = xgen[:nq].cpu()
+            qy = y[:nq].cpu()
+            traj = extra["noised1"][:nq].cpu()
+            tst = extra["t_steps"][:nq, :-1].cpu()     # last entry is t_N=0
+            assert traj.ndim == 5 and traj.shape[1] == tst.shape[1], \
+                "samples.pt extra lacks the recorded trajectory (noised1/t_steps)"
+            query_traj = (traj, tst)
+            fabric.print(f"  {qx.shape[0]} GENERATED queries with recorded "
+                         f"{traj.shape[1]}-step trajectories vs full train set")
+        elif args.fit_gen_queries:
+            # Control: same GENERATED queries as --fit_traj, but query-side
+            # embeddings from the i.i.d. schedule sweep (emb-agg) instead of
+            # trajectory replay — isolates state construction from query identity.
+            nq = args.fit_n_queries
+            qx = xgen[:nq].cpu()
+            qy = y[:nq].cpu()
+            fabric.print(f"  {qx.shape[0]} GENERATED queries (i.i.d. emb-agg states) "
+                         f"vs full train set")
+        else:
+            fabric.print("Load query (test) data...")
+            ds_q = flexdataset.Dataset(
+                conf.data, conf.data.partition_valid,
+                seed=conf.seed, augment=False, return_extra=False,
+                verbose=fabric.is_global_zero,
+            )
+            dl_q = torch.utils.data.DataLoader(
+                ds_q, batch_size=args.batch_size, shuffle=False,
+                num_workers=args.num_workers, drop_last=False,
+            )
+            qx, qy = [], []
+            for batch in dl_q:
+                _, xb, yb = batch[:3]
+                qx.append(xb); qy.append(yb)
+                if sum(t.shape[0] for t in qx) >= args.fit_n_queries:
+                    break
+            qx = torch.cat(qx)[: args.fit_n_queries]
+            qy = torch.cat(qy)[: args.fit_n_queries]
+            fabric.print(f"  {qx.shape[0]} test queries vs full train set")
         if args.fit_attrib_sc:
             attrib.attribution_selfconsistency(dl_train, qx, qy, args.fn_out,
                                                n_runs=args.fit_n_runs, num_draws=args.fit_n_draws,
@@ -1285,7 +1487,10 @@ if __name__ == "__main__":
                                    regime=args.fit_regime, fixed_noise=args.fit_fixed_noise)
             fabric.print("cache_for_sweep done; exiting.")
         else:
-            attrib.fit_fulltrain(dl_train, qx, qy, args.fn_out, max_train=args.fit_n_train)
+            attrib.fit_fulltrain(dl_train, qx, qy, args.fn_out, max_train=args.fit_n_train,
+                                 emb_agg_draws=args.fit_emb_agg, query_traj=query_traj,
+                                 agg_score=args.fit_score_agg,
+                                 force_cosine=args.fit_force_cosine)
             fabric.print("fit_fulltrain done; exiting.")
         sys.exit(0)
 
