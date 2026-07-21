@@ -98,7 +98,7 @@ class Attributor:
 
         # KFAC-preconditioned styles: grad from L2/MSE (kfac_trak) or sum-output
         # (kfac_das) loss, KFAC-whitened exactly like kfac_*_prenorm_rel.
-        self._KFAC_GRAD_LOSS = {"kfac_trak": "l2", "kfac_das": "sum"}
+        self._KFAC_GRAD_LOSS = {"kfac_trak": "l2", "kfac_l2": "l2", "kfac_das": "sum"}
         self.grad_reg_is_kfac = self.grad_reg_style in self._KFAC_GRAD_LOSS
         self.grad_loss = self._KFAC_GRAD_LOSS.get(self.grad_reg_style, "edm")
         self.grad_reg_kfac_mode      = getattr(attrib_conf, "grad_reg_kfac_mode", "preprocessed")
@@ -155,8 +155,21 @@ class Attributor:
         if self.grad_reg_weight > 0 and self.grad_reg_loss in ("rank_bce", "ranknet_soft", "lambda_rank"):
             a0 = float(getattr(attrib_conf, "grad_reg_rank_bce_alpha_init", 1.0))
             b0 = float(getattr(attrib_conf, "grad_reg_rank_bce_beta_init", 0.0))
+            self.alpha_log = bool(getattr(attrib_conf, "grad_reg_alpha_log", False))
+            self.alpha_lr = float(getattr(attrib_conf, "grad_reg_alpha_lr", 0.0))  # 0 = use base lr
+            if self.alpha_log:
+                # CLIP-style log-temperature: multiplicative (scale-free) dynamics;
+                # with a dedicated lr the scale equilibrates within ~1 epoch from
+                # ANY init — no per-dataset alpha tuning needed.
+                import math
+                a0 = math.log(max(a0, 1e-4))
             self.rank_bce_alpha = torch.nn.Parameter(torch.tensor(a0, device=self.device))
             self.rank_bce_beta = torch.nn.Parameter(torch.tensor(b0, device=self.device))
+            if bool(getattr(attrib_conf, "grad_reg_rank_bce_alpha_fixed", False)):
+                # NormFace-style FIXED scale: learned temperatures equilibrate
+                # too low on normalized scores; fix s (e.g. 32) instead.
+                self.rank_bce_alpha.requires_grad_(False)
+                self.rank_bce_beta.requires_grad_(False)
 
         # Build MLP and attention pool (fresh weights — no pre-training checkpoint)
         self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
@@ -275,7 +288,14 @@ class Attributor:
                 self.rank_bce_alpha.copy_(state["rank_bce_alpha"].to(self.device))
                 self.rank_bce_beta.copy_(state["rank_bce_beta"].to(self.device))
         if optim is not None and "optim" in state:
-            optim.load_state_dict(state["optim"])
+            try:
+                optim.load_state_dict(state["optim"])
+            except (ValueError, KeyError) as e:
+                # Cross-head fine-tune: checkpoint's optimizer groups don't match
+                # (e.g. mlp-trained ckpt resumed into a cosine-head model).
+                # Continue with a FRESH optimizer; model weights are already loaded.
+                self.fabric.print(f"[rtattrib_posthoc] optimizer state incompatible "
+                                  f"({e}); continuing with fresh optimizer")
         return state.get("epoch", 0), state.get("cost_best", float("inf"))
 
     def _karras_sigma_mid(self):
@@ -295,7 +315,7 @@ class Attributor:
         hi, lo = s.sigma_max ** (1 / s.rho), s.sigma_min ** (1 / s.rho)
         return [(hi + i / max(1, n - 1) * (lo - hi)) ** s.rho for i in range(n)]
 
-    def _embagg_emb(self, x, y, sigmas, return_list=False):
+    def _embagg_emb(self, x, y, sigmas, return_list=False, draws=1):
         """Draw-UNALIGNED aggregated student embedding: mean of post-MLP
         embeddings over the generation-schedule sigmas, FRESH per-sample noise
         at every sigma. Deployment regime: the query side reuses the sampler's
@@ -306,16 +326,20 @@ class Attributor:
         embs = []
         for s in sigmas:
             sig = torch.full((1, 1, 1, 1), float(s), device=self.device)
-            eps = torch.randn(x.shape[0], *x.shape[1:], device=self.device)
-            feat = extract_features(self.model, x, y, self.kind, self.probe,
-                                    self.attn_pool, self.residual_combine,
-                                    aug=(sig, eps))
-            embs.append(self.embed_model(feat).detach())
+            e_acc = None
+            for _ in range(max(1, draws)):
+                eps = torch.randn(x.shape[0], *x.shape[1:], device=self.device)
+                feat = extract_features(self.model, x, y, self.kind, self.probe,
+                                        self.attn_pool, self.residual_combine,
+                                        aug=(sig, eps))
+                e = self.embed_model(feat).detach()
+                e_acc = e if e_acc is None else e_acc + e
+            embs.append(e_acc / max(1, draws))            # noise-marginalized at this sigma
         if return_list:
             return embs                                   # per-sigma embeddings
         return torch.stack(embs, 0).mean(0)
 
-    def _traj_emb(self, traj, tsteps, y, return_list=False):
+    def _traj_emb(self, traj, tsteps, y, return_list=False, renoise=False):
         """MOST-REALISTIC query embedding: replay the sampler's RECORDED
         denoising trajectory. traj[:, k] is extra['noised1'][:, k] — the exact
         tensor the sampler fed the network at sigma t_steps[k] (S_churn=0, so
@@ -329,6 +353,11 @@ class Attributor:
         for k in range(traj.shape[1]):
             x_noisy = traj[:, k].to(self.device)
             sigma = tsteps[:, k].to(self.device).view(-1)
+            if renoise:
+                # traj holds the sampler's DENOISED predictions x0_hat(k); rebuild
+                # the query as x0_hat + sigma_k * fresh eps — the training-form
+                # construction, using the trajectory's own clean-image estimate.
+                x_noisy = x_noisy + sigma.view(-1, 1, 1, 1) * torch.randn_like(x_noisy)
             with torch.no_grad():
                 outputs = run_with_residual_probe(self.model, x_noisy, sigma,
                                                   y=y, a=None, probe=self.probe)
@@ -433,14 +462,18 @@ class Attributor:
             params += list(self.attn_pool.parameters())
         if self.sim_head is not None:
             params += list(self.sim_head.parameters())
+        _wd = float(getattr(self.conf.attrib, "posthoc_wd", 0.01))
         if self.rank_bce_alpha is not None:
-            # No weight decay on the affine scale/shift.
+            # No weight decay on the affine scale/shift; optional dedicated lr so
+            # the scale equilibrates fast (fixes the Adam-speed-limit alpha ramp).
+            _alr = getattr(self, "alpha_lr", 0.0) or self.posthoc_lr
             optim = torch.optim.AdamW([
-                {"params": params, "weight_decay": 0.01},
-                {"params": [self.rank_bce_alpha, self.rank_bce_beta], "weight_decay": 0.0},
+                {"params": params, "weight_decay": _wd},
+                {"params": [self.rank_bce_alpha, self.rank_bce_beta],
+                 "weight_decay": 0.0, "lr": _alr},
             ], lr=self.posthoc_lr)
         else:
-            optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=0.01)
+            optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=_wd)
         optim = self.fabric.setup_optimizers(optim)
 
         if not _test_n and os.path.exists(fn_last):
@@ -602,7 +635,9 @@ class Attributor:
                         similarity_metric=self.similarity_metric,
                         loss_format=self.grad_reg_loss,
                         weight=self.grad_reg_weight,
-                        rank_bce_alpha=self.rank_bce_alpha,
+                        rank_bce_alpha=(torch.exp(self.rank_bce_alpha)
+                                        if getattr(self, "alpha_log", False)
+                                        else self.rank_bce_alpha),
                         rank_bce_beta=self.rank_bce_beta,
                         sim_head=self.sim_head,
                         listnet_temp=self.listnet_temp,
@@ -888,7 +923,7 @@ class Attributor:
     def fit_fulltrain(self, dl_train, query_x, query_y, out_path,
                       topks=(10, 100, 1000), tr_chunk=1024, max_train=0,
                       emb_agg_draws=0, query_traj=None, agg_score=False,
-                      force_cosine=False):
+                      force_cosine=False, train_draws=1, traj_renoise=False):
         """emb_agg_draws>0: STUDENT scores come from generation-schedule
         embedding aggregation (_embagg_emb, draw-unaligned, avg-emb-then-score)
         instead of the single aligned v2 draw. The TEACHER reference stays the
@@ -948,7 +983,8 @@ class Attributor:
                     qe = self._traj_emb(query_traj[0][i:i+64],
                                         query_traj[1][i:i+64],
                                         query_y[i:i+64].to(dev),
-                                        return_list=agg_score)
+                                        return_list=agg_score,
+                                        renoise=traj_renoise)
                 elif agg_sigmas:
                     qe = self._embagg_emb(query_x[i:i+64].to(dev),
                                           query_y[i:i+64].to(dev), agg_sigmas,
@@ -989,7 +1025,7 @@ class Attributor:
                     x.to(dev), y.to(dev), sigma_mid, q_w)
                 if agg_score:
                     t_embs = self._embagg_emb(x.to(dev), y.to(dev), agg_sigmas,
-                                              return_list=True)
+                                              return_list=True, draws=train_draws)
                     S_b = None
                     for k in range(len(t_embs)):
                         sk = self._head_score(q_embs_k[k], t_embs[k])
@@ -997,7 +1033,8 @@ class Attributor:
                     S_stu_cols.append((S_b / len(t_embs)).cpu())
                     emb = t_embs[0]                       # placeholder (unused for S_stu)
                 elif agg_sigmas:
-                    emb = self._embagg_emb(x.to(dev), y.to(dev), agg_sigmas)
+                    emb = self._embagg_emb(x.to(dev), y.to(dev), agg_sigmas,
+                                           draws=train_draws)
                 if bi == 0:
                     d = selfb.diagonal().clamp(min=1e-12).sqrt()
                     diag = (selfb / (d[:, None] * d[None, :])).diagonal().mean().item()
@@ -1054,6 +1091,7 @@ class Attributor:
                   "emb_agg_draws": emb_agg_draws,
                   "query_traj": query_traj is not None,
                   "agg_score": bool(agg_score),
+                  "train_draws": int(train_draws),
                   "summary": summary, "per_query": rows}
         with open(out_path, "w") as fh:
             json.dump(result, fh, indent=2)
@@ -1327,6 +1365,16 @@ if __name__ == "__main__":
                              "schedule embedding aggregation (N scheduled sigmas, fresh "
                              "per-sample noise, unaligned, avg-emb-then-score) while the "
                              "teacher reference stays the golden aligned v2 draw.")
+    parser.add_argument("--fit_traj_renoise", action="store_true",
+                        help="With --fit_traj: use the sampler's DENOISED predictions "
+                             "(extra['expect1']) re-noised with fresh eps at each sigma "
+                             "as the query states — re-standardizes the trajectory to "
+                             "the training-form x+sigma*eps construction.")
+    parser.add_argument("--fit_train_draws", type=int, default=1,
+                        help="With --fit_emb_agg: average the TRAIN-side embedding over "
+                             "this many fresh noise draws PER SIGMA (noise-marginalized "
+                             "per-sigma banks; still one cached vector per sample+sigma "
+                             "at deployment). Query side unchanged.")
     parser.add_argument("--fit_force_cosine", action="store_true",
                         help="With --fit_fulltrain: ignore the trained sim_head and score "
                              "the embeddings with PLAIN cosine — measures the deployable "
@@ -1437,7 +1485,8 @@ if __name__ == "__main__":
             nq = args.fit_n_queries
             qx = xgen[:nq].cpu()
             qy = y[:nq].cpu()
-            traj = extra["noised1"][:nq].cpu()
+            traj = (extra["expect1"] if args.fit_traj_renoise
+                    else extra["noised1"])[:nq].cpu()
             tst = extra["t_steps"][:nq, :-1].cpu()     # last entry is t_N=0
             assert traj.ndim == 5 and traj.shape[1] == tst.shape[1], \
                 "samples.pt extra lacks the recorded trajectory (noised1/t_steps)"
@@ -1490,7 +1539,9 @@ if __name__ == "__main__":
             attrib.fit_fulltrain(dl_train, qx, qy, args.fn_out, max_train=args.fit_n_train,
                                  emb_agg_draws=args.fit_emb_agg, query_traj=query_traj,
                                  agg_score=args.fit_score_agg,
-                                 force_cosine=args.fit_force_cosine)
+                                 force_cosine=args.fit_force_cosine,
+                                 train_draws=args.fit_train_draws,
+                                 traj_renoise=args.fit_traj_renoise)
             fabric.print("fit_fulltrain done; exiting.")
         sys.exit(0)
 
