@@ -728,6 +728,12 @@ class Attributor:
             if self.grad_reg_weight > 0:
                 _scalars["l_con"] = avg_con
                 _scalars["l_greg"] = avg_greg
+            if self.rank_bce_alpha is not None:
+                # effective logit scale (alpha vs epoch is a paper figure)
+                import math as _math
+                _a = float(self.rank_bce_alpha)
+                _scalars["alpha_eff"] = round(
+                    _math.exp(_a) if getattr(self, "alpha_log", False) else _a, 4)
             log_epoch_scalars(self.method_path, step, _scalars,
                               stage="mlp_training",
                               is_global_zero=self.fabric.is_global_zero)
@@ -783,7 +789,23 @@ class Attributor:
         # here and reused across the whole pass), so for the aligned regime each
         # draw compares query/train at the same (sigma,eps) and averaging over the
         # K draws denoises. K=1 reproduces the single-draw behaviour exactly.
-        if self.attrib_sigma_regime == "sched_embagg":
+        if self.attrib_sigma_regime == "sched_aligned":
+            # Student t-K: the TEACHER's regime mirrored — K scheduled Karras
+            # sigmas, each with ONE deterministic shared eps (seeded by the
+            # draw index, exactly like the t100 teacher's manual_seed(index_t)),
+            # applied identically to query and train sides. Only sigma
+            # selection + determinism differ from d32 (aggregation unchanged).
+            def _sched_al(k, s):
+                sig = torch.full((1, 1, 1, 1), float(s), device=self.device)
+                def aug(x):
+                    gen = torch.Generator(device=self.device)
+                    gen.manual_seed(k)
+                    eps = torch.randn(1, *x.shape[1:], device=self.device,
+                                      generator=gen)
+                    return (sig, eps)
+                return aug
+            augs = [_sched_al(k, s) for k, s in enumerate(self._sched_sigmas(K))]
+        elif self.attrib_sigma_regime == "sched_embagg":
             # generation-schedule embedding aggregation: one aug per scheduled
             # sigma, FRESH per-sample noise every call — query and train sides
             # are therefore unaligned and train embeddings are cacheable.
