@@ -2,6 +2,8 @@ import sys, os
 import torch, torchvision
 import math
 
+from utils.path_utils import resolve_pointer_to
+
 PERFORM_ID_CHECK = False
 
 ###################################################################################################
@@ -26,9 +28,11 @@ class Dataset(torch.utils.data.Dataset):
         self.znorm = znorm
         self.return_extra = return_extra
         self.augment = augment
+        # Resolve the data root (fall back to the Dart shared mount if missing).
+        data_root = resolve_pointer_to(conf.path)
         # Load metadata
         self.meta = torch.load(
-            os.path.join(conf.path, "metadata.pt"), weights_only=True, mmap="cpu"
+            os.path.join(data_root, "metadata.pt"), weights_only=True, mmap="cpu"
         )
         # Select partition
         if split.startswith("full"):
@@ -61,7 +65,7 @@ class Dataset(torch.utils.data.Dataset):
                 print("[Loading labels; this may take time]")
             labels = []
             for fn in filenames:
-                fn = os.path.join(conf.path, fn)
+                fn = os.path.join(data_root, fn)
                 y = torch.load(fn, weights_only=True, mmap="cpu")[2]
                 labels.append(torch.argmax(y).item())
             max_items = {
@@ -86,7 +90,7 @@ class Dataset(torch.utils.data.Dataset):
             raise NotImplementedError
         # Expand path
         for i in range(len(self.filenames)):
-            self.filenames[i] = os.path.join(conf.path, self.filenames[i])
+            self.filenames[i] = os.path.join(data_root, self.filenames[i])
         # ID check
         if PERFORM_ID_CHECK:
             if self.verbose:
@@ -112,6 +116,10 @@ class Dataset(torch.utils.data.Dataset):
         return len(self.filenames)
 
     def remove_selected_datapoints(self, fn_ids):
+        # attrib-ids.pt is an INPUT to tpost (produced by the `a` stage); on the
+        # Dart setup it may live on the read-only shared mount while tpost writes
+        # run-local. Fall back to the shared mount when not found locally.
+        fn_ids = resolve_pointer_to(fn_ids)
         tmp = torch.load(fn_ids, weights_only=True, mmap="cpu")
         id_set = set(tmp.long().flatten().tolist())
         new_filenames = []

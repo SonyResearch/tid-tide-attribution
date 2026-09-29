@@ -1,121 +1,71 @@
-## Additional folder structure
+# Distilling Influence: Forward-Only Training Data Attribution for Diffusion Models
 
-Create a `pointer_to/` folder and then symlinks to cache/data/logs:
+Minimal code to reproduce the paper's results, up to the evaluation JSONs.
+
+## Setup
+
+- One NVIDIA GPU (all experiments were run on a single H100 80 GB).
+- Python with PyTorch and Lightning Fabric; the full package list is in
+  `install_requirements.sh`.
+- Jobs are orchestrated by `pipeline.py`, which submits to SLURM via the
+  `--sbatch` options shown below.
+
+## Usage
+
+Datasets and their base jobs: `cifar10_dit_edm`, `artbench10_dit_edm_v2`,
+`coco_dit_edm`.
+
+Method names (paper → `--attrib`):
+
+| Paper | `--attrib` |
+|---|---|
+| Random | `random` |
+| TID (M=1 / 32 / 100) | `tid_t1` / `tid_t32` / `tid_t100` |
+| TIDE | `tide` |
+
+Run the full pipeline (pre-training → generation → attribution → retraining →
+regeneration) for one dataset, seed, and method:
 
 ```
-pointer_to/cache -> /group2/ds/projects/rethinkattrib/joan_cache/
-pointer_to/data -> /group2/ds/projects/rethinkattrib/preproc_data/
-pointer_to/logs -> /group2/ds/projects/rethinkattrib/joan_logs/
-pointer_to/plots -> /group2/ds/projects/rethinkattrib/joan_plots/
-```
-```bash
-...
-ln -s /group2/ds/projects/rethinkattrib/joan_plots pointer_to/plots
+python pipeline.py --what=tpre,gpre,a,tpost,gpost \
+    --job=cifar10_dit_edm --seed=1 --attrib=random \
+    --ngpus=1 --sbatch slurm:partition=<partition> slurm:account=<account>
 ```
 
-## Preprocessing script
+Repeat per method and seed. Methods with the same `--job` share the
+pre-trained model, so after the first run the remaining methods can be
+launched with `--what=a,tpost,gpost`.
 
-CIFAR10:
+TIDE trains its student on the same pre-trained model; its job name is the
+TIDE config:
 
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/cifar10.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
+```
+python pipeline.py --what=a,tpost,gpost \
+    --job=cifar10_dit_edm_tide_d32 --seed=1 --attrib=tide \
+    --ngpus=1 --sbatch slurm:partition=<partition> slurm:account=<account>
 ```
 
-CelebA:
+The `*_tide_d1` / `*_tide_d100` configs vary the number of inference draws.
 
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/celeba.py --source_dir=/group2/ds/data/CelebA/ --dest_dir=pointer_to/data/celeba
+Each run writes its outputs to a directory named
+`<job>_s<seed>_k2.0_na20_sb0_g1--post_<method>`.
+
+## Eval
+
+Before evaluating TIDE, move (rename) its output directory under the base job
+name, e.g. `cifar10_dit_edm_tide_d32_s1_..._g1--post_tide` →
+`cifar10_dit_edm_s1_..._g1--post_tide`, so that all methods of one seed sit
+under the same job name.
+
+Evaluate one job (seed) at a time, always including `random`:
+
+```
+python eval.py \
+  --jobs "cifar10_dit_edm_s1_k2.0_na20_sb0_g1" \
+  --methods "random,tid_t32,tide" \
+  --fn_out eval_results/eval_s1.png --device cuda
 ```
 
-COCO: 
-
-```bash
-srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name preproc_coco --partition ds_l40s --nodes 1 --gres gpu:1 python scripts/preproc_data/coco.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco/
-```
-
-WikiArt:
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/wikiart.py --source_dir=/group2/ds/data/wikiart/ --dest_dir=pointer_to/data/wikiart/
-```
-
-
-CUB200
-```bash
-python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
-```
-CIFAR2:
-```bash
-python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar2
-```
-
-## Full pipeline
-
-To run the full pipeline, do:
-```bash
-python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=random
-```
-where:
-* `tpre` means training of the first model
-* `gpre` means generation for the first model
-* `a` means compute attribution
-* `tpost` means training of the second model
-* `gpost` means generation for the second model
-and then copy-paste the slurm command (and modify it if needed).
-
-To run the eval script:
-```bash
-python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10 --metrics=cossim
-```
-or, better:
-```bash
-srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name eval --partition ds --nodes 1 --gres gpu:1 python eval.py --jobs=cifar10_dit_edm_s1_k2.0_na20_sb0,cifar10_dit_edm_s2_k2.0_na20_sb0 --methods=random,stj,stj2
-```
-
----
-
-
-Old stuff?
-
-
-
-## Slurm script
-
-By default, `slurm/run.py` will create a logs folder at `pointer_to/logs/<jobname>`, where `<jobname>` is the slurm job name provided by the user.
-
-## Train
-
-### Basic trainings
-
-Single train:
-
-```bash
-python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml 
-```
-
-Train after removing datapoints specified in a .pt file
-
-```bash
-python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_selected_datapoints=fn_samples_to_remove.pt
-```
-
-### More elaborated trainings
-
-Multisize train:
-
-```bash
-python train_multisize.py --conf=configs/cifar10-a_dit_edm.yaml --sizes=1024,2048,4096
-```
-
-## Generate & Eval (FID)
-
-```bash
-python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=generation --ngpus=8 --checkpoint=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt
-python slurm/run.py --pyfile=scripts/gen_fid/fid.py --jobname=fid_calc --folder=pointer_to/logs/cifar10_dit_edm/samples-gen_fid
-python slurm/run.py --pyfile=scripts/gen_fid/clip_scores.py --jobname=clip_score_calc --folder=pointer_to/logs/coco_dit_edm/samples-gen_fid
-```
-
-## Plots
-
-```bash
-python slurm/run.py --pyfile=plot_basic.py --jobname=plotting --partition=ds_l40s --checkpoint1=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --checkpoint2=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --seed=0
-```
+This prints the counterfactual AUC (vs. the random-removal control) and the
+removal ratio per similarity metric, and writes `eval_metrics.json` into each
+method's directory. The paper reports these AUCs averaged over seeds.

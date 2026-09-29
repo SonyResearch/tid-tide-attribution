@@ -1,4 +1,5 @@
 import sys, argparse, os
+import numpy as np
 from omegaconf import OmegaConf
 import torch, lightning
 import matplotlib.pyplot as plt

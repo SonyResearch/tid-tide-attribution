@@ -4,7 +4,7 @@ import time
 import numpy as np
 
 from utils import pytorch_utils, print_utils
-from attribution.rtattrib.features import sample_sigma_and_noise, outputs_to_features
+from attribution.tide_utils.features import sample_sigma_and_noise, outputs_to_features
 
 
 ###############################################################################
@@ -98,9 +98,17 @@ class Trainer(object):
         lr = self.sched.get_last_lr()[0]
 
         # Epoch loop
+        import time as _time
+        from utils.runtime_utils import update_runtime, runtime_test_epochs, save_test
+        _test_n = runtime_test_epochs()   # >0 => runtime-test mode (no saves)
+        _test_times = []
+        if _test_n:
+            self.fabric.print(f"[runtime-test] diffusion: timing {_test_n} epochs "
+                              f"(no checkpoints), extrapolating to {end_epoch}")
         for epoch in range(start_epoch, end_epoch):
             self.current_epoch = epoch
             desc = f"{epoch+1:{len(str(end_epoch))}d}/{end_epoch}"
+            _ep_t0 = _time.time()
 
             # Basic logging
             self.fabric.log("hpar/epoch", epoch + 1, step=epoch + 1)
@@ -133,7 +141,7 @@ class Trainer(object):
             for aux in tmp.values():
                 if math.isnan(aux) or math.isinf(aux):
                     self.fabric.print(flush=True)
-                    return "NaN or inf detected!"
+                    return "NaN or inf detected!", cost_best
 
             # Optimizer schedule
             if self.conf.optim.sched.startswith("plateau"):
@@ -157,9 +165,34 @@ class Trainer(object):
                 epoch_best = epoch
                 report += "  *"
 
+            _ep_time = _time.time() - _ep_t0
+
+            # Runtime-test mode: measure a few epochs, save NOTHING but the test
+            # log, extrapolate, and stop (no checkpoint, no TB writes below).
+            if _test_n:
+                _test_times.append(_ep_time)
+                self.fabric.print(report + f"  [t={_ep_time:.1f}s]")
+                if len(_test_times) >= _test_n:
+                    save_test(getattr(self.all_conf.path, "logs", None),
+                              "diffusion_training", epoch_times_s=_test_times,
+                              num_epochs=end_epoch,
+                              is_global_zero=self.fabric.is_global_zero)
+                    self.fabric.print("[runtime-test] diffusion done; wrote runtime_test.json")
+                    return "runtime-test", cost_best
+                continue
+
             # Checkpointing
             self.fabric.print("Checkpointing... ", end="", flush=True)
             self._checkpointing(epoch, cost_current, is_best=is_best)
+
+            # Per-epoch runtime -> TensorBoard + runtime.json (diffusion tpre/tpost)
+            self.fabric.log("train/epoch_time", _ep_time, step=epoch + 1)
+            update_runtime(
+                getattr(self.all_conf.path, "logs", None), "diffusion_training",
+                epoch=epoch + 1, epoch_time_s=_ep_time,
+                extra={"num_epochs": end_epoch},
+                is_global_zero=self.fabric.is_global_zero,
+            )
 
             # Done
             self.fabric.print(report)
@@ -291,8 +324,8 @@ class Trainer(object):
         if helper["loss_weight"] == 0:
             return None
 
-        from attribution.rtattrib.hooks import run_with_probe
-        from attribution.rtattrib.losses import multi_view_info_nce, compute_embedding_stats
+        from attribution.tide_utils.hooks import run_with_probe
+        from attribution.tide_utils.losses import multi_view_info_nce, compute_embedding_stats
 
         num_views = max(1, int(helper["num_views"]))
         view_embs_q = []

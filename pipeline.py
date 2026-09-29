@@ -3,8 +3,8 @@ import sys, os, argparse
 EXECUTE_CALLS = True
 NEED_TRAK_ENV = ("dtrak", "das", "das_no_error", "das_no_kernel", "das_no_error_l2")
 
-# Methods that run attribution/rtattrib_posthoc.py directly (no pre-dir needed).
-POSTHOC_ATTRIB_METHODS = {"rtattrib_posthoc"}
+# Methods that run attribution/tide.py directly (no pre-dir needed).
+POSTHOC_ATTRIB_METHODS = {"tide"}
 
 # Load arguments
 parser = argparse.ArgumentParser()
@@ -144,7 +144,7 @@ for instruct in args.what:
         # lines.append("mkdir " + logpath_post)
         lines.append("python scripts/prepare_folder.py " + logpath_post + " post")
         if args.attrib in POSTHOC_ATTRIB_METHODS:
-            call = f"python -m attribution.rtattrib_posthoc"
+            call = f"python -m attribution.tide"
             call += f" --conf=configs/{confname}.yaml"
             call += f" --fn_out={fn_attributed}"
             call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
