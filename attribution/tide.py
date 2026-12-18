@@ -1,29 +1,30 @@
-"""TIDE: trains an attribution embedding (attention pool + MLP) on the frozen
-diffusion backbone, then attributes by embedding similarity.
+"""TIDE: trains the student embedding model (attention pool + MLP) on the frozen
+diffusion model, then attributes by embedding similarity.
 
-Features are residual-stream activations of the backbone at a noised input.
-The embedding is trained against within-batch teacher scores computed from
-the per-sample gradients of the same forward-backward pass (optionally
-K-FAC-preconditioned), optionally together with a contrastive loss.
+Features are residual-stream activations of the diffusion model at a noised
+input. The student is distilled from within-batch teacher scores computed from
+the per-sample gradients of the same forward-backward pass (TID scores when
+teacher_score is "tid"), optionally together with a contrastive loss.
 
 Main config keys under conf.attrib:
-  posthoc_epochs      (int,   default 100)     MLP training epochs
-  posthoc_lr          (float, default 1e-4)    AdamW learning rate
-  posthoc_ckpt_dir    (str,   default conf.path.logs)
-  grad_reg_weight     (float, default 0.0)     teacher-score loss weight; 0 disables
-  grad_reg_style      (str,   default "tracin") teacher score: "tracin", "dot",
-                                               "kfac_das", "kfac_trak", "kfac_l2"
-  grad_reg_loss       (str,   default "l2")    "l2", "rank_bce", "ranknet_soft",
-                                               "lambda_rank" or "listnet"
+  student_epochs      (int,   default 100)     student training epochs
+  student_lr          (float, default 1e-4)    AdamW learning rate
+  pretrained_dir      (str,   default conf.path.logs) folder of the pre-trained
+                                               diffusion model and its samples
+  distill_weight      (float, default 0.0)     distillation loss weight; 0 disables
+  teacher_score       (str,   default "tracin") teacher score: "tid", "tracin",
+                                               "dot", "kfac_trak", "kfac_l2"
+  distill_loss        (str,   default "l2")    "lambda_rank", "l2", "rank_bce",
+                                               "ranknet_soft" or "listnet"
   attrib_sigma_regime (str,   default "aligned") noise draws at attribution time:
                                                "aligned" or "sched_aligned"
   attrib_num_draws    (int,   default 1)       draws averaged per embedding
 
-Checkpoints in posthoc_ckpt_dir:
-  attrib_model_posthoc.pt       last epoch
-  attrib_model_posthoc_best.pt  best epoch
+Checkpoints in the method folder:
+  tide_student.pt       last epoch
+  tide_student_best.pt  best epoch
 
-Training is skipped if the last checkpoint has reached posthoc_epochs and
+Training is skipped if the last checkpoint has reached student_epochs and
 resumed from it otherwise.
 """
 
@@ -36,7 +37,7 @@ from attribution.tide_utils.attrib_utils import (
     extract_features_and_grads, attribute,
 )
 from attribution.tide_utils.hooks import GradientProbe
-from attribution.tide_utils.losses import multi_view_info_nce, gradient_regularization_loss
+from attribution.tide_utils.losses import multi_view_info_nce, distillation_loss
 from attribution.tide_utils.models import build_sim_head, head_is_learnable
 
 
@@ -50,15 +51,15 @@ class Attributor:
         self.fabric.seed_everything(seed, workers=True)
 
         attrib_conf = getattr(conf, "attrib", None)
-        if attrib_conf is None or not attrib_conf.enabled:
-            raise ValueError("conf.attrib.enabled must be true for tide")
+        if attrib_conf is None:
+            raise ValueError("tide needs an attrib block in the config")
 
         # optionally reload the backbone from another checkpoint dir
-        posthoc_ckpt_dir = getattr(attrib_conf, "posthoc_ckpt_dir", None)
-        if posthoc_ckpt_dir is None:
-            posthoc_ckpt_dir = conf.path.logs
-        if os.path.realpath(str(posthoc_ckpt_dir)) != os.path.realpath(str(conf.path.logs)):
-            ckpt_file = os.path.join(posthoc_ckpt_dir, "checkpoint_best.ckpt")
+        pretrained_dir = getattr(attrib_conf, "pretrained_dir", None)
+        if pretrained_dir is None:
+            pretrained_dir = conf.path.logs
+        if os.path.realpath(str(pretrained_dir)) != os.path.realpath(str(conf.path.logs)):
+            ckpt_file = os.path.join(pretrained_dir, "checkpoint_best.ckpt")
             self.fabric.print(f"[tide] Loading backbone from {ckpt_file}")
             self.fabric.load(ckpt_file, {"ema": self.model})
             self.model.eval()
@@ -73,35 +74,35 @@ class Attributor:
         self.align_noise       = bool(getattr(attrib_conf, "align_noise", False))
         self.use_schedule_aug  = bool(getattr(attrib_conf, "use_schedule_aug", False))
 
-        self.posthoc_epochs = int(getattr(attrib_conf, "posthoc_epochs", 100))
-        self.posthoc_lr     = float(getattr(attrib_conf, "posthoc_lr", 1e-4))
-        # per-epoch LR schedule for the MLP (None, "cosine", "warmcos")
-        self.posthoc_lr_sched = getattr(attrib_conf, "posthoc_lr_sched", None)
+        self.student_epochs = int(getattr(attrib_conf, "student_epochs", 100))
+        self.student_lr     = float(getattr(attrib_conf, "student_lr", 1e-4))
+        # per-epoch LR schedule for the student (None, "cosine", "warmcos")
+        self.student_lr_sched = getattr(attrib_conf, "student_lr_sched", None)
 
         # teacher-score regularization (off when weight == 0)
-        self.grad_reg_weight = float(getattr(attrib_conf, "grad_reg_weight", 0.0))
-        self.grad_reg_style  = getattr(attrib_conf, "grad_reg_style", "tracin")
-        self.grad_reg_loss   = getattr(attrib_conf, "grad_reg_loss", "l2")
+        self.distill_weight = float(getattr(attrib_conf, "distill_weight", 0.0))
+        self.teacher_score  = getattr(attrib_conf, "teacher_score", "tracin")
+        self.distill_loss   = getattr(attrib_conf, "distill_loss", "l2")
 
-        # K-FAC styles: gradient of the MSE (kfac_trak/kfac_l2) or output-sum (kfac_das) loss
-        self._KFAC_GRAD_LOSS = {"kfac_trak": "l2", "kfac_l2": "l2", "kfac_das": "sum"}
-        self.grad_reg_is_kfac = self.grad_reg_style in self._KFAC_GRAD_LOSS
-        self.grad_loss = self._KFAC_GRAD_LOSS.get(self.grad_reg_style, "edm")
-        self.grad_reg_kfac_mode      = getattr(attrib_conf, "grad_reg_kfac_mode", "preprocessed")
-        self.grad_reg_kfac_alpha     = float(getattr(attrib_conf, "grad_reg_kfac_alpha", 0.1))
-        self.grad_reg_kfac_rebuild   = int(getattr(attrib_conf, "grad_reg_kfac_rebuild_every", 50))
-        self.grad_reg_kfac_normalize = bool(getattr(attrib_conf, "grad_reg_kfac_normalize", False))
-        self.grad_reg_kfac_preprocess_bs = int(getattr(attrib_conf, "grad_reg_kfac_preprocess_bs", 32))
+        # K-FAC styles: gradient of the MSE (kfac_trak/kfac_l2) or output-sum (tid) loss
+        self._KFAC_GRAD_LOSS = {"kfac_trak": "l2", "kfac_l2": "l2", "tid": "sum"}
+        self.teacher_is_kfac = self.teacher_score in self._KFAC_GRAD_LOSS
+        self.grad_loss = self._KFAC_GRAD_LOSS.get(self.teacher_score, "edm")
+        self.kfac_mode      = getattr(attrib_conf, "kfac_mode", "preprocessed")
+        self.kfac_damping     = float(getattr(attrib_conf, "kfac_damping", 0.1))
+        self.kfac_rebuild_every   = int(getattr(attrib_conf, "kfac_rebuild_every", 50))
+        self.teacher_normalize = bool(getattr(attrib_conf, "teacher_normalize", False))
+        self.kfac_batch_size = int(getattr(attrib_conf, "kfac_batch_size", 32))
         # share one sigma and one noise across each teacher batch
-        self.grad_reg_align = bool(getattr(attrib_conf, "grad_reg_align", False))
+        self.teacher_aligned = bool(getattr(attrib_conf, "teacher_aligned", False))
         # pin sigma to the Karras midpoint
-        self.grad_reg_align_fixed_sigma = bool(
-            getattr(attrib_conf, "grad_reg_align_fixed_sigma", False))
+        self.teacher_fixed_sigma = bool(
+            getattr(attrib_conf, "teacher_fixed_sigma", False))
         # pin the shared noise to one seeded epsilon
-        self.grad_reg_align_fixed_noise = bool(
-            getattr(attrib_conf, "grad_reg_align_fixed_noise", False))
+        self.teacher_fixed_noise = bool(
+            getattr(attrib_conf, "teacher_fixed_noise", False))
         # average the teacher scores over K (sigma, noise) draws
-        self.grad_reg_num_draws = max(1, int(getattr(attrib_conf, "grad_reg_num_draws", 1)))
+        self.teacher_num_draws = max(1, int(getattr(attrib_conf, "teacher_num_draws", 1)))
         # attribution-time noise draws, shared by the query and all training samples:
         #   aligned        each draw samples one sigma from the training prior and one noise
         #   sched_aligned  K Karras-grid sigmas, one seeded noise per draw
@@ -121,23 +122,23 @@ class Attributor:
         self._emb_seen = None
 
         # learnable affine scale/shift of the ranking losses
-        self.rank_bce_alpha = None
-        self.rank_bce_beta = None
-        if self.grad_reg_weight > 0 and self.grad_reg_loss in ("rank_bce", "ranknet_soft", "lambda_rank"):
-            a0 = float(getattr(attrib_conf, "grad_reg_rank_bce_alpha_init", 1.0))
-            b0 = float(getattr(attrib_conf, "grad_reg_rank_bce_beta_init", 0.0))
-            self.alpha_log = bool(getattr(attrib_conf, "grad_reg_alpha_log", False))
-            self.alpha_lr = float(getattr(attrib_conf, "grad_reg_alpha_lr", 0.0))  # 0 = use base lr
+        self.logit_scale = None
+        self.logit_shift = None
+        if self.distill_weight > 0 and self.distill_loss in ("rank_bce", "ranknet_soft", "lambda_rank"):
+            a0 = float(getattr(attrib_conf, "logit_scale_init", 1.0))
+            b0 = float(getattr(attrib_conf, "logit_shift_init", 0.0))
+            self.alpha_log = bool(getattr(attrib_conf, "logit_scale_log", False))
+            self.alpha_lr = float(getattr(attrib_conf, "logit_scale_lr", 0.0))  # 0 = use base lr
             if self.alpha_log:
                 # learn log(alpha)
                 import math
                 a0 = math.log(max(a0, 1e-4))
-            self.rank_bce_alpha = torch.nn.Parameter(torch.tensor(a0, device=self.device))
-            self.rank_bce_beta = torch.nn.Parameter(torch.tensor(b0, device=self.device))
-            if bool(getattr(attrib_conf, "grad_reg_rank_bce_alpha_fixed", False)):
+            self.logit_scale = torch.nn.Parameter(torch.tensor(a0, device=self.device))
+            self.logit_shift = torch.nn.Parameter(torch.tensor(b0, device=self.device))
+            if bool(getattr(attrib_conf, "logit_scale_fixed", False)):
                 # fixed scale
-                self.rank_bce_alpha.requires_grad_(False)
-                self.rank_bce_beta.requires_grad_(False)
+                self.logit_scale.requires_grad_(False)
+                self.logit_shift.requires_grad_(False)
 
         # attention pool and MLP (fresh weights)
         self.embed_model = self.fabric.setup(build_embed_model(attrib_conf, self.similarity_metric))
@@ -164,20 +165,20 @@ class Attributor:
         else:
             self.sim_head = None
 
-        if self.grad_reg_weight > 0:
+        if self.distill_weight > 0:
             self.grad_probe = GradientProbe(self.model)
             self.named_mods = dict(self.model.named_modules())
             for p in self.model.parameters():
                 p.requires_grad_(True)
             self.kfac_estimator = None
-            if self.grad_reg_is_kfac:
-                from attribution.tide_utils.kfac_reg import KFACEstimator
+            if self.teacher_is_kfac:
+                from attribution.tide_utils.kfac import KFACEstimator
                 self.kfac_estimator = KFACEstimator(
-                    mode=self.grad_reg_kfac_mode,
-                    alpha=self.grad_reg_kfac_alpha,
-                    rebuild_every=self.grad_reg_kfac_rebuild,
+                    mode=self.kfac_mode,
+                    alpha=self.kfac_damping,
+                    rebuild_every=self.kfac_rebuild_every,
                     device=self.device,
-                    normalize=self.grad_reg_kfac_normalize,
+                    normalize=self.teacher_normalize,
                 )
         else:
             self.grad_probe = None
@@ -200,10 +201,10 @@ class Attributor:
 
 
     def _fn_last(self):
-        return os.path.join(self.method_path, "attrib_model_posthoc.pt")
+        return os.path.join(self.method_path, "tide_student.pt")
 
     def _fn_best(self):
-        return os.path.join(self.method_path, "attrib_model_posthoc_best.pt")
+        return os.path.join(self.method_path, "tide_student_best.pt")
 
     def _save(self, epoch, cost_best, is_best, optim=None):
         state = {
@@ -212,10 +213,10 @@ class Attributor:
             "cost_best": cost_best,
             # record the sigma/noise regime in the checkpoint
             "regime_meta": {
-                "grad_reg_align": self.grad_reg_align,
-                "grad_reg_align_fixed_sigma": self.grad_reg_align_fixed_sigma,
-                "grad_reg_align_fixed_noise": self.grad_reg_align_fixed_noise,
-                "grad_reg_num_draws": self.grad_reg_num_draws,
+                "teacher_aligned": self.teacher_aligned,
+                "teacher_fixed_sigma": self.teacher_fixed_sigma,
+                "teacher_fixed_noise": self.teacher_fixed_noise,
+                "teacher_num_draws": self.teacher_num_draws,
                 "attrib_sigma_regime": self.attrib_sigma_regime,
                 "sigma_mid": float(self._karras_sigma_mid()),
                 "fixed_noise_seed": 0,  # seed of the fixed noise
@@ -226,9 +227,9 @@ class Attributor:
         if self.sim_head is not None:
             sh = self.sim_head
             state["sim_head"] = (sh.module if hasattr(sh, "module") else sh).state_dict()
-        if self.rank_bce_alpha is not None:
-            state["rank_bce_alpha"] = self.rank_bce_alpha.detach().cpu()
-            state["rank_bce_beta"] = self.rank_bce_beta.detach().cpu()
+        if self.logit_scale is not None:
+            state["logit_scale"] = self.logit_scale.detach().cpu()
+            state["logit_shift"] = self.logit_shift.detach().cpu()
         if optim is not None:
             state["optim"] = optim.state_dict()
         self.fabric.save(self._fn_last(), state)
@@ -245,10 +246,10 @@ class Attributor:
         if self.sim_head is not None and "sim_head" in state:
             sh = self.sim_head
             (sh.module if hasattr(sh, "module") else sh).load_state_dict(state["sim_head"])
-        if self.rank_bce_alpha is not None and "rank_bce_alpha" in state:
+        if self.logit_scale is not None and "logit_scale" in state:
             with torch.no_grad():
-                self.rank_bce_alpha.copy_(state["rank_bce_alpha"].to(self.device))
-                self.rank_bce_beta.copy_(state["rank_bce_beta"].to(self.device))
+                self.logit_scale.copy_(state["logit_scale"].to(self.device))
+                self.logit_shift.copy_(state["logit_shift"].to(self.device))
         if optim is not None and "optim" in state:
             try:
                 optim.load_state_dict(state["optim"])
@@ -274,18 +275,18 @@ class Attributor:
     def _aligned_aug(self, x):
         """Shared (sigma, epsilon) for a teacher batch, or None when alignment is off.
         epsilon is one (1, C, H, W) noise shared across the batch; sigma is a
-        lognormal draw, or the Karras midpoint when grad_reg_align_fixed_sigma.
+        lognormal draw, or the Karras midpoint when teacher_fixed_sigma.
         """
-        if not self.grad_reg_align:
+        if not self.teacher_aligned:
             return None
         mb = self.model.module if hasattr(self.model, "module") else self.model
-        if self.grad_reg_align_fixed_sigma:
+        if self.teacher_fixed_sigma:
             sigma = torch.full((1, 1, 1, 1), self._karras_sigma_mid(),
                                device=self.device)  # (1,1,1,1), fixed
         else:
             s = torch.randn(1, 1, 1, 1, device=self.device)
             sigma = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # (1,1,1,1), shared
-        if self.grad_reg_align_fixed_noise:
+        if self.teacher_fixed_noise:
             gen = torch.Generator(device=self.device)
             gen.manual_seed(0)  # seeded
             eps = torch.randn(1, *x.shape[1:], device=self.device, generator=gen)
@@ -299,20 +300,20 @@ class Attributor:
         """
         from attribution.tide_utils.attrib_utils import sample_sigma_and_noise
         from attribution.tide_utils.hooks import run_with_probes
-        from attribution.tide_utils.kfac_reg import pool_and_prenorm
+        from attribution.tide_utils.kfac import pool_and_normalize
 
-        cache = os.path.join(self.method_path, "kfac_reg_inv.pt")
-        cache_meta = {"style": self.grad_reg_style}
+        cache = os.path.join(self.method_path, "kfac_inv.pt")
+        cache_meta = {"style": self.teacher_score}
         if os.path.exists(cache) and self.kfac_estimator.load_inverse(cache, meta=cache_meta):
             self.fabric.print(f"[tide] Loaded cached KFAC inverse ({cache}); skip preprocessing.")
             self.kfac_estimator.to(self.device)  # move frozen inverses to the GPU
             return False  # loaded from cache
 
         self.fabric.print(f"[tide] Preprocessing KFAC factors "
-                          f"(style={self.grad_reg_style}, alpha={self.grad_reg_kfac_alpha:g}) — 1 pass...")
+                          f"(style={self.teacher_score}, alpha={self.kfac_damping:g}) — 1 pass...")
         was_training = self.model.training
         self.model.eval()
-        pbs = self.grad_reg_kfac_preprocess_bs
+        pbs = self.kfac_batch_size
         for batch in dl_train:
             _, x, y = batch[:3]
             x, y = x.to(self.device), y.to(self.device)
@@ -328,7 +329,7 @@ class Attributor:
                 outputs = run_with_probes(self.model, x_noisy, sigma.view(-1), xb, y=yb, a=None,
                                           residual_probe=None, grad_probe=self.grad_probe,
                                           grad_loss=self.grad_loss)
-                self.kfac_estimator.accumulate(pool_and_prenorm(outputs["factorized_grads"], self.named_mods))
+                self.kfac_estimator.accumulate(pool_and_normalize(outputs["factorized_grads"], self.named_mods))
                 del outputs
         torch.cuda.empty_cache()
         self.kfac_estimator.build_inverse()
@@ -387,24 +388,24 @@ class Attributor:
             params += list(self.attn_pool.parameters())
         if self.sim_head is not None:
             params += list(self.sim_head.parameters())
-        _wd = float(getattr(self.conf.attrib, "posthoc_wd", 0.01))
-        if self.rank_bce_alpha is not None:
+        _wd = float(getattr(self.conf.attrib, "student_wd", 0.01))
+        if self.logit_scale is not None:
             # no weight decay on the affine scale/shift; optional dedicated lr
-            _alr = getattr(self, "alpha_lr", 0.0) or self.posthoc_lr
+            _alr = getattr(self, "alpha_lr", 0.0) or self.student_lr
             optim = torch.optim.AdamW([
                 {"params": params, "weight_decay": _wd},
-                {"params": [self.rank_bce_alpha, self.rank_bce_beta],
+                {"params": [self.logit_scale, self.logit_shift],
                  "weight_decay": 0.0, "lr": _alr},
-            ], lr=self.posthoc_lr)
+            ], lr=self.student_lr)
         else:
-            optim = torch.optim.AdamW(params, lr=self.posthoc_lr, weight_decay=_wd)
+            optim = torch.optim.AdamW(params, lr=self.student_lr, weight_decay=_wd)
         optim = self.fabric.setup_optimizers(optim)
 
         if not _test_n and os.path.exists(fn_last):
             saved = torch.load(fn_last, map_location="cpu", weights_only=False)
             saved_epoch = saved.get("epoch", 0)
 
-            if saved_epoch >= self.posthoc_epochs:
+            if saved_epoch >= self.student_epochs:
                 # training complete: restore weights and return
                 self._load(fn_last)
                 self.fabric.print(
@@ -425,45 +426,45 @@ class Attributor:
                 # resume from the saved epoch
                 start_epoch, cost_best = self._load(fn_last, optim=optim)
                 self.fabric.print(
-                    f"[tide] Resuming MLP from epoch {start_epoch}/{self.posthoc_epochs}, "
+                    f"[tide] Resuming student from epoch {start_epoch}/{self.student_epochs}, "
                     f"cost_best={cost_best:.4f}"
                 )
 
         # cosine: cosine to 0; warmcos: 3-epoch warmup, cosine to 5%
         sched = None
-        _sched_name = (self.posthoc_lr_sched or "").lower()
+        _sched_name = (self.student_lr_sched or "").lower()
         if _sched_name == "cosine":
             sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optim, T_max=self.posthoc_epochs)
+                optim, T_max=self.student_epochs)
         elif _sched_name == "warmcos":
-            _warm = min(3, max(1, self.posthoc_epochs // 10))
+            _warm = min(3, max(1, self.student_epochs // 10))
             sched = torch.optim.lr_scheduler.SequentialLR(
                 optim,
                 [torch.optim.lr_scheduler.LinearLR(
                      optim, start_factor=0.1, end_factor=1.0, total_iters=_warm),
                  torch.optim.lr_scheduler.CosineAnnealingLR(
-                     optim, T_max=self.posthoc_epochs - _warm,
-                     eta_min=0.05 * self.posthoc_lr)],
+                     optim, T_max=self.student_epochs - _warm,
+                     eta_min=0.05 * self.student_lr)],
                 milestones=[_warm])
         if sched is not None:
             for _ in range(start_epoch):
                 sched.step()
             self.fabric.print(f"[tide] {_sched_name} LR schedule over "
-                              f"{self.posthoc_epochs} epochs (base {self.posthoc_lr:g})")
+                              f"{self.student_epochs} epochs (base {self.student_lr:g})")
 
         if start_epoch == 0:
-            greg_str = (
-                f", greg={self.grad_reg_weight}({self.grad_reg_style}/{self.grad_reg_loss})"
-                if self.grad_reg_weight > 0 else ""
+            distill_str = (
+                f", distill={self.distill_weight}({self.teacher_score}/{self.distill_loss})"
+                if self.distill_weight > 0 else ""
             )
             self.fabric.print(
-                f"[tide] Training MLP: {self.posthoc_epochs} epochs, "
-                f"lr={self.posthoc_lr}, lw={self.loss_weight}, views={self.num_views}"
-                f"{greg_str}"
+                f"[tide] Training student: {self.student_epochs} epochs, "
+                f"lr={self.student_lr}, lw={self.loss_weight}, views={self.num_views}"
+                f"{distill_str}"
             )
 
         if (self.kfac_estimator is not None
-                and self.grad_reg_kfac_mode == "preprocessed"):
+                and self.kfac_mode == "preprocessed"):
             import time as _t
             from utils.runtime_utils import update_runtime, runtime_test_epochs, save_test
             _kt0 = _t.time()
@@ -471,7 +472,7 @@ class Attributor:
             _rec = save_test if runtime_test_epochs() else update_runtime
             # record compute time and cache-load time separately
             _rec(self.method_path,
-                 "kfac_preprocess" if _computed else "kfac_cache_load",
+                 "kfac_factors" if _computed else "kfac_cache_load",
                  total_s=_t.time() - _kt0,
                  is_global_zero=self.fabric.is_global_zero)
 
@@ -485,9 +486,9 @@ class Attributor:
         _PROF_WARM, _PROF_N = 3, 20
         _prof = {"grad_extract_s": 0.0, "kfac_gradsim_s": 0.0, "views_s": 0.0,
                  "opt_s": 0.0, "n": 0}
-        for epoch in range(start_epoch, self.posthoc_epochs):
+        for epoch in range(start_epoch, self.student_epochs):
             t0 = time.time()
-            epoch_loss, epoch_con, epoch_greg, n_batches = 0.0, 0.0, 0.0, 0
+            epoch_loss, epoch_con, epoch_distill, n_batches = 0.0, 0.0, 0.0, 0
             _ep_dl, _ep_pos = self._make_epoch_loader(dl_train, epoch)
             for _bpos, batch in zip(_ep_pos, _ep_dl):
                 _, x, y = batch[:3]
@@ -499,16 +500,16 @@ class Attributor:
                 if _do_prof:
                     self.kfac_estimator.profile = True
                     torch.cuda.synchronize(); _b0 = time.time()
-                if self.grad_reg_weight > 0:
+                if self.distill_weight > 0:
                     # view 0: residual features and per-sample gradients from one forward-backward;
-                    # teacher scores averaged over grad_reg_num_draws draws
+                    # teacher scores averaged over teacher_num_draws draws
                     feat0, grad_sim = None, None
-                    for _ in range(self.grad_reg_num_draws):
+                    for _ in range(self.teacher_num_draws):
                         feat_d, gs_d = extract_features_and_grads(
                             self.model, x, y, self.kind, self.probe,
                             self.attn_pool, self.residual_combine,
                             self.grad_probe, self.named_mods,
-                            grad_reg_style=self.grad_reg_style,
+                            teacher_score=self.teacher_score,
                             grad_loss=self.grad_loss,
                             kfac_estimator=self.kfac_estimator,
                             aug=self._aligned_aug(x),
@@ -518,7 +519,7 @@ class Attributor:
                         if feat0 is None:
                             feat0 = feat_d
                         grad_sim = gs_d if grad_sim is None else grad_sim + gs_d
-                    grad_sim = grad_sim / self.grad_reg_num_draws
+                    grad_sim = grad_sim / self.teacher_num_draws
                     view_embs.append(self.embed_model(feat0))
                 if _do_prof:
                     torch.cuda.synchronize(); _b1 = time.time()
@@ -551,20 +552,20 @@ class Attributor:
                         self._emb_seen[_pi] = True
                 loss = l_con
                 if grad_sim is not None:
-                    l_greg = gradient_regularization_loss(
+                    l_distill = distillation_loss(
                         view_embs[0], grad_sim,
                         similarity_metric=self.similarity_metric,
-                        loss_format=self.grad_reg_loss,
-                        weight=self.grad_reg_weight,
-                        rank_bce_alpha=(torch.exp(self.rank_bce_alpha)
+                        loss_format=self.distill_loss,
+                        weight=self.distill_weight,
+                        logit_scale=(torch.exp(self.logit_scale)
                                         if getattr(self, "alpha_log", False)
-                                        else self.rank_bce_alpha),
-                        rank_bce_beta=self.rank_bce_beta,
+                                        else self.logit_scale),
+                        logit_shift=self.logit_shift,
                         sim_head=self.sim_head,
                         listnet_temp=self.listnet_temp,
                     )
-                    loss = loss + l_greg
-                    epoch_greg += l_greg.item()
+                    loss = loss + l_distill
+                    epoch_distill += l_distill.item()
                 optim.zero_grad()
                 self.fabric.backward(loss)
                 optim.step()
@@ -586,7 +587,7 @@ class Attributor:
                     ms = {k: round(v / nb * 1000, 1) for k, v in _prof.items() if k != "n"}
                     tot = max(sum(ms.values()), 1e-9)
                     from utils.runtime_utils import update_runtime
-                    update_runtime(self.method_path, "mlp_training",
+                    update_runtime(self.method_path, "student_training",
                         extra={"per_batch_ms": ms, "per_batch_total_ms": round(tot, 1),
                                "profile_batch_size": int(x.shape[0]),
                                "profile_n_batches": nb,
@@ -608,8 +609,8 @@ class Attributor:
                 if self.fabric.is_global_zero:
                     self.fabric.print(f"  [runtime-test] mlp ep {epoch+1} t={elapsed:.1f}s")
                 if len(_test_times) >= _test_n:
-                    save_test(self.method_path, "mlp_training",
-                              epoch_times_s=_test_times, num_epochs=self.posthoc_epochs,
+                    save_test(self.method_path, "student_training",
+                              epoch_times_s=_test_times, num_epochs=self.student_epochs,
                               extra={"regime": self.attrib_sigma_regime},
                               is_global_zero=self.fabric.is_global_zero)
                     self.fabric.print("[runtime-test] mlp done; wrote runtime_test.json")
@@ -625,50 +626,50 @@ class Attributor:
 
             step = epoch + 1
             self.fabric.log("hpar/epoch", step, step=step)
-            self.fabric.log("hpar/lr", self.posthoc_lr, step=step)
+            self.fabric.log("hpar/lr", self.student_lr, step=step)
             logdict = {
                 "train/l_attr": avg,
                 "train/l_attr_best": cost_best,
                 "train/epoch_time": elapsed,
             }
-            greg_str = ""
-            if self.grad_reg_weight > 0:
+            distill_str = ""
+            if self.distill_weight > 0:
                 avg_con  = epoch_con  / max(n_batches, 1)
-                avg_greg = epoch_greg / max(n_batches, 1)
+                avg_distill = epoch_distill / max(n_batches, 1)
                 logdict["train/l_con"]  = avg_con
-                logdict["train/l_greg"] = avg_greg
-                greg_str = f"  l_con={avg_con:.4f}  l_greg={avg_greg:.4f}"
+                logdict["train/l_distill"] = avg_distill
+                distill_str = f"  l_con={avg_con:.4f}  l_distill={avg_distill:.4f}"
             self.fabric.log_dict(logdict, step=step)
             from utils.runtime_utils import update_runtime, log_epoch_scalars
-            update_runtime(self.method_path, "mlp_training",
+            update_runtime(self.method_path, "student_training",
                            epoch=step, epoch_time_s=elapsed,
-                           extra={"posthoc_epochs": self.posthoc_epochs},
+                           extra={"student_epochs": self.student_epochs},
                            is_global_zero=self.fabric.is_global_zero)
             _scalars = {"l_attr": avg}
-            if self.grad_reg_weight > 0:
+            if self.distill_weight > 0:
                 _scalars["l_con"] = avg_con
-                _scalars["l_greg"] = avg_greg
-            if self.rank_bce_alpha is not None:
+                _scalars["l_distill"] = avg_distill
+            if self.logit_scale is not None:
                 # effective logit scale
                 import math as _math
-                _a = float(self.rank_bce_alpha)
+                _a = float(self.logit_scale)
                 _scalars["alpha_eff"] = round(
                     _math.exp(_a) if getattr(self, "alpha_log", False) else _a, 4)
             log_epoch_scalars(self.method_path, step, _scalars,
-                              stage="mlp_training",
+                              stage="student_training",
                               is_global_zero=self.fabric.is_global_zero)
 
             if self.fabric.is_global_zero:
                 self.fabric.print(
-                    f"  ep {step:>4}/{self.posthoc_epochs}  "
-                    f"l_attr={avg:.4f}{greg_str}  t={elapsed:.1f}s"
+                    f"  ep {step:>4}/{self.student_epochs}  "
+                    f"l_attr={avg:.4f}{distill_str}  t={elapsed:.1f}s"
                     f"{'  *best*' if is_best else ''}"
                 )
 
         self.embed_model.eval()
         if self.attn_pool is not None:
             self.attn_pool.eval()
-        self.fabric.print("[tide] MLP training done.")
+        self.fabric.print("[tide] Student training done.")
 
 
     def _make_attrib_aug(self):
@@ -724,7 +725,7 @@ class Attributor:
             sim_head=self.sim_head,
         )
 
-    # Full-train fit eval
+
 # Standalone entry point (called by pipeline.py)
 
 if __name__ == "__main__":
@@ -751,13 +752,13 @@ if __name__ == "__main__":
     conf = OmegaConf.load(args.conf)
     conf = OmegaConf.merge(conf, OmegaConf.from_dotlist(args_extra))
 
-    # resolve posthoc_ckpt_dir
-    posthoc_ckpt_dir = str(conf.attrib.posthoc_ckpt_dir)
-    ckpt_file = os.path.join(posthoc_ckpt_dir, "checkpoint_best.ckpt")
-    fn_samples = args.fn_samples or os.path.join(posthoc_ckpt_dir, "samples.pt")
+    # resolve pretrained_dir
+    pretrained_dir = str(conf.attrib.pretrained_dir)
+    ckpt_file = os.path.join(pretrained_dir, "checkpoint_best.ckpt")
+    fn_samples = args.fn_samples or os.path.join(pretrained_dir, "samples.pt")
 
     # fill in placeholders normally resolved by train.py
-    conf.path.logs = posthoc_ckpt_dir
+    conf.path.logs = pretrained_dir
     conf.data.path = conf.path.data
 
     # PyTorch / Fabric
@@ -818,9 +819,6 @@ if __name__ == "__main__":
     # Attribution
     fabric.print("Init Attributor...")
     attrib = Attributor(conf, fabric, model, method_path, device=fabric.device)
-
-    # fit eval: rank all training samples for held-out queries and compare
-    # student and teacher rankings
 
     tstart = time.time()
     fabric.print("Run attribution...")

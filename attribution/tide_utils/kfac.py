@@ -34,7 +34,7 @@ def _layer_kind(mod) -> str:
     return "unknown"
 
 
-def _prenorm(a_pool: torch.Tensor, g_pool: torch.Tensor):
+def _normalize(a_pool: torch.Tensor, g_pool: torch.Tensor):
     """Normalize (a, g) per sample by their Frobenius norms."""
     a_norm = a_pool.norm(dim=list(range(1, a_pool.ndim)), keepdim=True).clamp(min=1e-8)
     g_norm = g_pool.norm(dim=list(range(1, g_pool.ndim)), keepdim=True).clamp(min=1e-8)
@@ -66,7 +66,7 @@ def _whiten_pools_full(a_pool, g_pool, layer_inv):
     return a_pool @ layer_inv["F_inv"].to(dev), g_pool
 
 
-def pool_and_prenorm(factorized_grads, named_mods):
+def pool_and_normalize(factorized_grads, named_mods):
     """{layer: (a, g)} -> {layer: (kind, a_pool, g_pool)} with per-sample
     normalization, for K-FAC/FIM layers with floating-point gradients.
     """
@@ -81,7 +81,7 @@ def pool_and_prenorm(factorized_grads, named_mods):
             if kind == "unknown":
                 continue
             a_pool, g_pool = grad_pool_layer(a, g, mod)
-            a_pool, g_pool = _prenorm(a_pool.detach(), g_pool.detach())
+            a_pool, g_pool = _normalize(a_pool.detach(), g_pool.detach())
             pooled[lname] = (kind, a_pool, g_pool)
     return pooled
 

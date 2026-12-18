@@ -1,55 +1,5 @@
 import torch
 import torch.nn.functional as F
-import numpy as np
-
-
-def compute_embedding_stats(embeddings_q, embeddings_k=None, temperature=0.1):
-    """Compute diagnostic statistics about embeddings and their relationships."""
-    if embeddings_k is None:
-        embeddings_k = embeddings_q
-
-    b, v, d = embeddings_q.shape
-    q = F.normalize(embeddings_q.reshape(b * v, d), dim=-1)
-    k = F.normalize(embeddings_k.reshape(b * v, d), dim=-1)
-
-    # Embedding norms (before normalization)
-    q_raw = embeddings_q.reshape(b * v, d)
-    k_raw = embeddings_k.reshape(b * v, d)
-    q_norms = torch.norm(q_raw, dim=-1)
-    k_norms = torch.norm(k_raw, dim=-1)
-
-    # Cosine similarities
-    sims = q @ k.t()  # before temperature scaling
-
-    # Identify positive/negative pairs
-    sample_ids = torch.arange(b, device=embeddings_q.device).repeat_interleave(v)
-    view_ids = torch.arange(v, device=embeddings_q.device).repeat(b)
-    same_sample = sample_ids.unsqueeze(1) == sample_ids.unsqueeze(0)
-    same_view = view_ids.unsqueeze(1) == view_ids.unsqueeze(0)
-
-    pos_mask = same_sample & ~same_view
-    neg_mask = ~same_sample
-    self_mask = same_sample & same_view
-
-    # Get positive and negative similarities
-    pos_sims = sims[pos_mask] if pos_mask.any() else torch.tensor([], device=embeddings_q.device)
-    neg_sims = sims[neg_mask] if neg_mask.any() else torch.tensor([], device=embeddings_q.device)
-
-    stats = {
-        "emb_norm_mean": q_norms.mean().item(),
-        "emb_norm_std": q_norms.std().item(),
-        "emb_norm_min": q_norms.min().item(),
-        "emb_norm_max": q_norms.max().item(),
-        "emb_var_mean": q_raw.std(dim=0).mean().item(),
-        "pos_sim_mean": pos_sims.mean().item() if len(pos_sims) > 0 else 0,
-        "pos_sim_std": pos_sims.std().item() if len(pos_sims) > 0 else 0,
-        "neg_sim_mean": neg_sims.mean().item() if len(neg_sims) > 0 else 0,
-        "neg_sim_std": neg_sims.std().item() if len(neg_sims) > 0 else 0,
-        "separation": (pos_sims.mean() - neg_sims.mean()).item() if len(pos_sims) > 0 and len(neg_sims) > 0 else 0,
-        "num_pos_pairs": len(pos_sims),
-        "num_neg_pairs": len(neg_sims),
-    }
-    return stats
 
 
 def multi_view_info_nce(
@@ -185,9 +135,9 @@ def _listnet_loss(emb_sim, grad_sim, off_diag, temp=0.05):
     return -(F.softmax(g / temp, dim=1) * F.log_softmax(s, dim=1)).sum(dim=1).mean()
 
 
-def gradient_regularization_loss(
+def distillation_loss(
     emb, grad_sim, similarity_metric="cosine", loss_format="l2", weight=1.0,
-    rank_bce_alpha=None, rank_bce_beta=None, sim_head=None, listnet_temp=0.05,
+    logit_scale=None, logit_shift=None, sim_head=None, listnet_temp=0.05,
 ):
     """Distillation loss between embedding similarities and teacher similarities.
 
@@ -197,8 +147,8 @@ def gradient_regularization_loss(
         similarity_metric: 'cosine' or 'dot' for the embedding side.
         loss_format:       'l2', 'rank_bce', 'ranknet_soft', 'lambda_rank' or 'listnet'.
         weight:            loss weight; 0 disables the loss.
-        rank_bce_alpha:    learnable logit scale ('rank_bce', 'ranknet_soft', 'lambda_rank').
-        rank_bce_beta:     learnable logit offset ('rank_bce').
+        logit_scale:    learnable logit scale ('rank_bce', 'ranknet_soft', 'lambda_rank').
+        logit_shift:     learnable logit offset ('rank_bce').
         sim_head:          optional similarity head replacing similarity_metric.
         listnet_temp:      softmax temperature for 'listnet'.
     """
@@ -223,19 +173,19 @@ def gradient_regularization_loss(
     if loss_format == "l2":
         loss = (emb_sim - grad_sim)[off_diag].pow(2).mean()
     elif loss_format == "rank_bce":
-        if rank_bce_alpha is None or rank_bce_beta is None:
-            raise ValueError("rank_bce requires rank_bce_alpha and rank_bce_beta")
-        loss = _rank_bce_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha, rank_bce_beta)
+        if logit_scale is None or logit_shift is None:
+            raise ValueError("rank_bce requires logit_scale and logit_shift")
+        loss = _rank_bce_loss(emb_sim, grad_sim, off_diag, logit_scale, logit_shift)
     elif loss_format == "ranknet_soft":
-        if rank_bce_alpha is None:
-            raise ValueError("ranknet_soft requires rank_bce_alpha")
-        loss = _ranknet_soft_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha)
+        if logit_scale is None:
+            raise ValueError("ranknet_soft requires logit_scale")
+        loss = _ranknet_soft_loss(emb_sim, grad_sim, off_diag, logit_scale)
     elif loss_format == "lambda_rank":
-        if rank_bce_alpha is None:
-            raise ValueError("lambda_rank requires rank_bce_alpha")
-        loss = _lambda_rank_loss(emb_sim, grad_sim, off_diag, rank_bce_alpha)
+        if logit_scale is None:
+            raise ValueError("lambda_rank requires logit_scale")
+        loss = _lambda_rank_loss(emb_sim, grad_sim, off_diag, logit_scale)
     elif loss_format == "listnet":
         loss = _listnet_loss(emb_sim, grad_sim, off_diag, temp=listnet_temp)
     else:
-        raise ValueError(f"Unknown grad_reg loss_format: {loss_format}")
+        raise ValueError(f"Unknown distillation loss_format: {loss_format}")
     return loss * weight

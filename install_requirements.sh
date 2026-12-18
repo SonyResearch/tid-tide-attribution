@@ -29,8 +29,3 @@ pip install torchinfo==1.8.0 omegaconf==2.3.0 matplotlib==3.10.3
 
 # For preprocessing COCO
 pip install pycocotools==2.0.10
-
-# For downloading TinyAutoencoder weights
-cd pointer_to/cache/
-git clone https://github.com/madebyollin/taesd.git
-cd ../..

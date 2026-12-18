@@ -8,7 +8,6 @@ eigendecompositions and scores cached under the prefix tid_t1.
 """
 
 import os
-import re
 import torch
 import torch.nn.functional as F
 import sys
@@ -22,8 +21,6 @@ from attribution.tide_utils.attrib_utils import grad_pool_layer, grad_dot_prod
 
 FORCE_ALL_CALCS = False
 CACHE_PREFIX    = "tid_t1"
-# single noise level: always computes its own eig cache
-SIBLING_PREFIX  = "tid"
 ALPHA           = 0.1
 
 _KFAC_TYPES = (
@@ -47,7 +44,7 @@ def _layer_kind(mod) -> str:
     return "unknown"
 
 
-def _prenorm(a_pool: torch.Tensor, g_pool: torch.Tensor):
+def _normalize(a_pool: torch.Tensor, g_pool: torch.Tensor):
     """Normalise (a, g) per sample by their individual Frobenius norms."""
     a_norm = a_pool.norm(dim=list(range(1, a_pool.ndim)), keepdim=True).clamp(min=1e-8)
     g_norm = g_pool.norm(dim=list(range(1, g_pool.ndim)), keepdim=True).clamp(min=1e-8)
@@ -165,17 +162,9 @@ class Attributor:
         self.num_workers = num_workers
         self.alpha       = ALPHA
 
-        # sibling dir whose Pass-1 eig cache can be reused
-        self.sibling_path = re.sub(
-            rf"(--post_{SIBLING_PREFIX})_fast$", r"\1", method_path
-        )
 
-        if conf.data.name == "cifar2":
-            self.loss_time_samples = 10
-        elif conf.data.name == "cifar10":
-            self.loss_time_samples = 100
-        else:
-            self.loss_time_samples = 50
+        self.num_draws = 1
+        if conf.data.name != "cifar10":
             # smaller batch for 64x64 inputs; results do not depend on batch size
             self.batch_size = 16
 
@@ -189,7 +178,7 @@ class Attributor:
         for p in self.model.parameters():
             p.requires_grad_(True)
         self.fabric.print(
-            f"KFAC-DAS (prenorm-rel-fast, alpha={self.alpha:g}) started on {self.device}"
+            f"TID (damping={self.alpha:g}) started on {self.device}"
         )
         named_mods = dict(self.model.named_modules())
         self._print_layer_info(samp_gen_attrib_x[:1], samp_gen_attrib_y[:1], named_mods)
@@ -231,7 +220,7 @@ class Attributor:
             scores    = torch.load(scores_path, weights_only=True, map_location=self.device)
             train_idx = torch.load(train_idx_path, weights_only=True, map_location="cpu")
         else:
-            self.fabric.print("Pass 2: computing TRAK scores (one-sided whitening)...")
+            self.fabric.print("Pass 2: computing TID scores...")
             scores, train_idx = self._stream_scores(
                 dl_train, timesteps, probe, named_mods,
                 gen_x, gen_y, n_gen, kfac_inv,
@@ -252,20 +241,16 @@ class Attributor:
                        is_global_zero=self.fabric.is_global_zero)
         return ret_idx, train_idx, scores
 
-    # Pass 1: eig cache (own -> sibling -> compute)
+    # Pass 1: eig cache (load or compute)
 
     def _load_or_compute_eig(self, dl_train, timesteps, probe, named_mods):
         own_eig = os.path.join(self.method_path, f"{CACHE_PREFIX}_eig.pt")
-        sib_eig = os.path.join(self.sibling_path, f"{SIBLING_PREFIX}_eig.pt")
 
         if not FORCE_ALL_CALCS and os.path.exists(own_eig):
-            self.fabric.print(f"Loading own cached eigendecompositions ({own_eig}) ...")
+            self.fabric.print(f"Loading cached eigendecompositions ({own_eig}) ...")
             return torch.load(own_eig, weights_only=False, map_location="cpu")
-        if not FORCE_ALL_CALCS and os.path.exists(sib_eig):
-            self.fabric.print(f"Reusing sibling eigendecompositions ({sib_eig}) ...")
-            return torch.load(sib_eig, weights_only=False, map_location="cpu")
 
-        self.fabric.print("Pass 1: accumulating KFAC/FIM factors (prenorm)...")
+        self.fabric.print("Pass 1: accumulating K-FAC factors...")
         eig_cache = self._accumulate_and_eig(dl_train, timesteps, probe, named_mods)
         torch.save(eig_cache, own_eig)
         self.fabric.print(f"  Saved eigendecompositions → {own_eig}")
@@ -383,7 +368,7 @@ class Attributor:
         scores    = torch.zeros(n_gen, n_train, device=self.device)
         train_idx = None
 
-        for index_t in tqdm(range(len(timesteps)), desc="TRAK timesteps"):
+        for index_t in tqdm(range(len(timesteps)), desc="Draws"):
             t = timesteps[index_t]
 
             # query pools whitened with the full inverse
@@ -422,7 +407,7 @@ class Attributor:
             del gen_t
             torch.cuda.empty_cache()
 
-        scores /= self.loss_time_samples
+        scores /= self.num_draws
         if train_idx is None:
             train_idx = torch.arange(n_train)
         return scores, train_idx
@@ -460,7 +445,7 @@ class Attributor:
             if not self._include_layer(mod):
                 continue
             a_pool, g_pool = grad_pool_layer(a, g, mod)
-            a_pool, g_pool = _prenorm(a_pool.detach(), g_pool.detach())
+            a_pool, g_pool = _normalize(a_pool.detach(), g_pool.detach())
             result[lname] = (a_pool, g_pool)
         return result
 
@@ -526,13 +511,13 @@ class Attributor:
             else:
                 skipped.append(f"  {name}  [unsupported type: {type(mod).__name__}]")
 
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] KFAC layers ({len(kfac_rows)}):")
+        self.fabric.print(f"\n[TID] KFAC layers ({len(kfac_rows)}):")
         for s in kfac_rows:
             self.fabric.print(s)
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] Exact-FIM layers ({len(fim_rows)}):")
+        self.fabric.print(f"\n[TID] Exact-FIM layers ({len(fim_rows)}):")
         for s in fim_rows:
             self.fabric.print(s)
-        self.fabric.print(f"\n[KFAC-DAS-PRENORM-REL-FAST] Skipped (no grad) ({len(skipped)}):")
+        self.fabric.print(f"\n[TID] Skipped (no grad) ({len(skipped)}):")
         for s in skipped:
             self.fabric.print(s)
         self.fabric.print("")

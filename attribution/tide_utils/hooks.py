@@ -77,29 +77,15 @@ class ActivationProbe:
         return _fn
 
 
-# Stable-Audio-3's LayerNorm (not a torch.nn.LayerNorm subclass); None if unavailable
-try:
-    from stable_audio_3.models.transformer import LayerNorm as SA3LayerNorm
-except Exception:
-    SA3LayerNorm = None
-
-
-def is_sa3_layernorm(module) -> bool:
-    """True iff `module` is Stable-Audio-3's LayerNorm (False when that package is
-    not importable).
-    """
-    return SA3LayerNorm is not None and isinstance(module, SA3LayerNorm)
-
-
 class GradientProbe:
     """Captures factorized per-layer gradients (a, g), with a the layer input and g
     the gradient w.r.t. the layer output, so that grad_W = g^T a.
 
-    Covers Linear, Embedding, LayerNorm, Conv1d/Conv2d/ConvTranspose2d,
-    InstanceNorm2d, and Stable-Audio-3's LayerNorm when importable.
+    Covers Linear, Embedding, LayerNorm, Conv1d/Conv2d/ConvTranspose2d and
+    InstanceNorm2d.
     """
 
-    TARGET_TYPES = tuple(t for t in (
+    TARGET_TYPES = (
         torch.nn.Linear,
         torch.nn.Embedding,
         torch.nn.LayerNorm,
@@ -107,8 +93,7 @@ class GradientProbe:
         torch.nn.Conv1d,
         torch.nn.Conv2d,
         torch.nn.ConvTranspose2d,
-        SA3LayerNorm,
-    ) if t is not None)
+    )
 
     def __init__(self, model):
         self.model = model
@@ -261,18 +246,6 @@ def materialize_grad(module: torch.nn.Module, a: torch.Tensor, g: torch.Tensor) 
             result["weight"] = (g * x_norm).sum(sum_dims)
         if module.bias is not None:
             result["bias"] = g.sum(sum_dims)
-        return result
-
-    if is_sa3_layernorm(module):
-        # scale/shift stored as gamma/beta; gradients only for actual Parameters
-        normalized_shape = tuple(module.gamma.shape)
-        x_norm   = F.layer_norm(a, normalized_shape, weight=None, bias=None, eps=module.eps)
-        sum_dims = list(range(a.ndim - len(normalized_shape)))
-        result = {}
-        if isinstance(module.gamma, torch.nn.Parameter):
-            result["gamma"] = (g * x_norm).sum(sum_dims)
-        if isinstance(module.beta, torch.nn.Parameter):
-            result["beta"] = g.sum(sum_dims)
         return result
 
     if isinstance(module, torch.nn.InstanceNorm2d) and module.affine:

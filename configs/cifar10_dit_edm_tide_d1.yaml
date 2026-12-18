@@ -92,40 +92,40 @@ training:
   checkpoint_mult_epoch: null
 
 attrib:
-  enabled: true
+  # Student embedding model
   arch: "mlp"
-  kind: "residual"
-  in_dim: 768   # ALL 12 blocks summed: (B, 768) after element-wise addition
+  kind: "residual"                          # features: residual-stream activations
+  in_dim: 768                               # all transformer blocks summed
   residual_patterns: ["^dit_backbone\\.\\d+$"]
   hidden_dim: 512
-  out_dim: 768
+  out_dim: 768                              # embedding dimension
   dropout: 0.0
-  temperature: 0.1
-  loss_weight: 0.0       # greg-ONLY: contrastive off
-  detach_features: true
   use_attn_pool: true
   residual_combine: "add"
+  similarity_metric: "cosine"
+  temperature: 0.1
+  loss_weight: 0.0                          # contrastive loss weight (off)
   num_views: 2
-  similarity_metric: "cosine"  # "cosine" or "dot"
-  attrib_sigma_regime: sched_aligned
-  attrib_num_draws: 1
-  heatmap_every: 1
-  heatmap_dir: "heatmaps"
-  posthoc_epochs: 50
-  posthoc_lr: 5e-5
-  posthoc_batch_size: 128       # train @128 (contrastive off; train fits)
-  grad_reg_kfac_preprocess_bs: 32     # preprocess micro-batch
-  posthoc_ckpt_dir: "pointer_to/logs/cifar10_dit_edm_s${seed}_k2.0_na20_sb0_g1--pre"
-  # KFAC-preconditioned counterfactual regularization (prenorm-rel influence)
-  grad_reg_weight: 1.0
-  grad_reg_style: "kfac_das"   # sum-output grads, KFAC-whitened
-  grad_reg_loss: "lambda_rank"       # LambdaLoss-weighted pairwise BCE (Wang et al. 2018)
-  grad_reg_rank_bce_alpha_init: 32.0
-  grad_reg_alpha_log: true
-  grad_reg_alpha_lr: 0   # ALIGNED: rho shares base lr
-  grad_reg_rank_bce_beta_init: 0.0    # learnable sigmoid shift init
-  grad_reg_kfac_mode: "preprocessed"   # "preprocessed" (1 pass, frozen) or "streaming"
-  grad_reg_kfac_alpha: 0.1            # relative damping
-  grad_reg_kfac_rebuild_every: 50     # streaming: rebuild inverse every N batches
-  grad_reg_kfac_normalize: true       # whitened-cosine target, comparable to cosine emb sim
-  grad_reg_align: true                # Exp2: aligned (low-variance) teacher
+  # Pre-trained diffusion model
+  pretrained_dir: "pointer_to/logs/cifar10_dit_edm_s${seed}_k2.0_na20_sb0_g1--pre"
+  # Student training
+  student_epochs: 50
+  student_lr: 5e-5
+  # Distillation objective
+  distill_weight: 1.0
+  distill_loss: "lambda_rank"               # LambdaRank
+  logit_scale_init: 32.0                    # logit scale alpha
+  logit_scale_log: true                     # alpha parameterized on a log scale
+  logit_scale_lr: 0                         # 0: alpha uses the student learning rate
+  logit_shift_init: 0.0
+  # Teacher scores
+  teacher_score: "tid"                      # teacher: TID
+  teacher_aligned: true                     # one (sigma, noise) draw shared by each distillation batch
+  teacher_normalize: true                   # teacher scores normalized to a cosine
+  kfac_mode: "preprocessed"                 # K-FAC factors estimated once before distillation
+  kfac_damping: 0.1                         # relative damping
+  kfac_batch_size: 32                       # batch size of the K-FAC factor pass
+  kfac_rebuild_every: 50
+  # Inference
+  attrib_sigma_regime: aligned              # each inference draw (sigma, noise) is shared by the query and all training samples
+  attrib_num_draws: 1                       # number of inference draws M

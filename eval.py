@@ -27,6 +27,10 @@ METHOD_NAME = {
     "clip": "CLIP",
     "dino": "DINO",
     "cond": "Condition",
+    "tid_t1": "TID (M=1)",
+    "tid_t32": "TID",
+    "tid_t100": "TID (M=100)",
+    "tide": "TIDE",
 }
 METHOD_COLOR = {
     "random": "k",

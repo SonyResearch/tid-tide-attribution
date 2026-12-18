@@ -7,4 +7,4 @@ class Attributor(_Base):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.loss_time_samples = 100
+        self.num_draws = 100

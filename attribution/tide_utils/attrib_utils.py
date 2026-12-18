@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 
 from .models import PoolingMLP, TwoTower, AttentionPool
-from .hooks import ActivationProbe, ProbeConfig, run_with_residual_probe, run_with_probes, is_sa3_layernorm
+from .hooks import ActivationProbe, ProbeConfig, run_with_residual_probe, run_with_probes
 from .features import sample_sigma_and_noise, outputs_to_features
 
 
@@ -172,21 +172,6 @@ def grad_pool_layer(
         a_pool = torch.cat(parts, dim=-1)
         return a_pool, torch.ones(B, 1, device=a_pool.device, dtype=a_pool.dtype)
 
-    if is_sa3_layernorm(module):
-        # Stable-Audio-3 LayerNorm: scale/shift in gamma/beta; grads only for Parameters
-        x, gf      = a.float(), g.float()
-        norm_shape = tuple(module.gamma.shape)
-        x_norm     = F.layer_norm(x, norm_shape, weight=None, bias=None, eps=module.eps)
-        token_dims = list(range(1, x.ndim - len(norm_shape)))
-        reduce     = (lambda t: t.sum(token_dims)) if token_dims else (lambda t: t)
-        parts = []
-        if isinstance(module.gamma, torch.nn.Parameter):
-            parts.append(reduce(gf * x_norm).reshape(B, -1))  # ∇γ
-        if isinstance(module.beta, torch.nn.Parameter):
-            parts.append(reduce(gf).reshape(B, -1))  # ∇β
-        a_pool = torch.cat(parts, dim=-1)
-        return a_pool, torch.ones(B, 1, device=a_pool.device, dtype=a_pool.dtype)
-
     if isinstance(module, torch.nn.Linear):
         a_flat = a.float().reshape(B, -1, a.shape[-1])  # (B, T, in_dim)
         g_flat = g.float().reshape(B, -1, g.shape[-1])  # (B, T, out_dim)
@@ -285,7 +270,7 @@ def get_grad_similarity(factorized_grads, named_mods, style="tracin", eps=1e-8):
     if style == "tracin":
         norm = norm_sq.clamp_min(eps).sqrt()
         return dot / (norm.unsqueeze(0) * norm.unsqueeze(1))
-    raise ValueError(f"Unknown grad_reg_style: {style}")
+    raise ValueError(f"Unknown teacher_score: {style}")
 
 
 # Feature extraction
@@ -315,7 +300,7 @@ def extract_features(model, x, y, kind, probe, attn_pool, residual_combine, aug=
 
 def extract_features_and_grads(
     model, x, y, kind, probe, attn_pool, residual_combine,
-    grad_probe, named_mods, grad_reg_style="tracin", aug=None,
+    grad_probe, named_mods, teacher_score="tracin", aug=None,
     grad_loss="edm", kfac_estimator=None,
 ):
     """Like extract_features, and additionally backpropagates the EDM training loss
@@ -338,13 +323,13 @@ def extract_features_and_grads(
     )
     feat = outputs_to_features(outputs, kind, attn_pool=attn_pool, combine=residual_combine)
     if kfac_estimator is not None:
-        from attribution.tide_utils.kfac_reg import pool_and_prenorm
-        pooled = pool_and_prenorm(outputs["factorized_grads"], named_mods)
+        from attribution.tide_utils.kfac import pool_and_normalize
+        pooled = pool_and_normalize(outputs["factorized_grads"], named_mods)
         if kfac_estimator.mode == "streaming":
             kfac_estimator.stream_step(pooled)
         grad_sim = kfac_estimator.grad_similarity(pooled)
     else:
-        grad_sim = get_grad_similarity(outputs["factorized_grads"], named_mods, style=grad_reg_style)
+        grad_sim = get_grad_similarity(outputs["factorized_grads"], named_mods, style=teacher_score)
     return feat, grad_sim
 
 
