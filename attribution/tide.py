@@ -15,7 +15,8 @@ Main config keys under conf.attrib:
                                                "kfac_das", "kfac_trak", "kfac_l2"
   grad_reg_loss       (str,   default "l2")    "l2", "rank_bce", "ranknet_soft",
                                                "lambda_rank" or "listnet"
-  attrib_sigma_regime (str,   default "random") noise regime at attribution time
+  attrib_sigma_regime (str,   default "aligned") noise draws at attribution time:
+                                               "aligned" or "sched_aligned"
   attrib_num_draws    (int,   default 1)       draws averaged per embedding
 
 Checkpoints in posthoc_ckpt_dir:
@@ -101,14 +102,13 @@ class Attributor:
             getattr(attrib_conf, "grad_reg_align_fixed_noise", False))
         # average the teacher scores over K (sigma, noise) draws
         self.grad_reg_num_draws = max(1, int(getattr(attrib_conf, "grad_reg_num_draws", 1)))
-        # attribution-time noise regime:
-        #   random             per-sample lognormal sigma and noise
-        #   aligned            one sampled sigma and noise shared by all samples
-        #   fixed_random_noise Karras midpoint sigma, per-sample noise
-        #   fixed_fixed_noise  Karras midpoint sigma, one seeded noise
-        #   sched_aligned      K Karras-grid sigmas, one seeded noise per draw
-        #   sched_embagg       K Karras-grid sigmas, per-sample noise
-        self.attrib_sigma_regime = getattr(attrib_conf, "attrib_sigma_regime", "random")
+        # attribution-time noise draws, shared by the query and all training samples:
+        #   aligned        each draw samples one sigma from the training prior and one noise
+        #   sched_aligned  K Karras-grid sigmas, one seeded noise per draw
+        self.attrib_sigma_regime = getattr(attrib_conf, "attrib_sigma_regime", "aligned")
+        if self.attrib_sigma_regime not in ("aligned", "sched_aligned"):
+            raise ValueError(
+                f"unknown attrib_sigma_regime: {self.attrib_sigma_regime}")
         # number of draws averaged per embedding
         self.attrib_num_draws = max(1, int(getattr(attrib_conf, "attrib_num_draws", 1)))
         # batch composition: seq (dataset order), shuffle, alt (even epochs shuffled,
@@ -672,32 +672,18 @@ class Attributor:
 
 
     def _make_attrib_aug(self):
-        """Return aug_fn(x) -> (sigma, epsilon) or None, per attrib_sigma_regime.
-        'aligned' and 'fixed_fixed_noise' sample one shared (sigma, epsilon) and
-        reuse it; 'random' and 'fixed_random_noise' draw per-sample noise each call.
+        """Return aug_fn(x) -> (sigma, epsilon): one sigma sampled from the training
+        prior and one noise, drawn on first use and shared by all samples.
         """
-        r = self.attrib_sigma_regime
         dev = self.device
         mb = self.model.module if hasattr(self.model, "module") else self.model
         state = {}
         def aug(x):
-            if r == "random":
-                return None  # per-sample random sigma and noise
-            if r == "aligned":
-                if "sig" not in state:
-                    s = torch.randn(1, 1, 1, 1, device=dev)
-                    state["sig"] = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # one shared sigma
-                    state["eps"] = torch.randn(1, *x.shape[1:], device=dev)  # one shared noise
-                return (state["sig"], state["eps"])
-            sigma_mid = torch.full((1, 1, 1, 1), self._karras_sigma_mid(), device=dev)
-            if r == "fixed_random_noise":
-                return (sigma_mid, torch.randn(x.shape[0], *x.shape[1:], device=dev))  # per-sample noise
-            if r == "fixed_fixed_noise":
-                if "eps" not in state:
-                    gen = torch.Generator(device=dev); gen.manual_seed(0)
-                    state["eps"] = torch.randn(1, *x.shape[1:], device=dev, generator=gen)
-                return (sigma_mid, state["eps"])
-            raise ValueError(f"unknown attrib_sigma_regime: {r}")
+            if "sig" not in state:
+                s = torch.randn(1, 1, 1, 1, device=dev)
+                state["sig"] = (mb.sigma_P_std * s + mb.sigma_P_mean).exp()  # one shared sigma
+                state["eps"] = torch.randn(1, *x.shape[1:], device=dev)  # one shared noise
+            return (state["sig"], state["eps"])
         return aug
 
     def _attribute(self, dl_train, xgen, ygen, top_k_attrib):
@@ -716,12 +702,6 @@ class Attributor:
                     return (sig, eps)
                 return aug
             augs = [_sched_al(k, sg) for k, sg in enumerate(self._sched_sigmas(K))]
-        elif self.attrib_sigma_regime == "sched_embagg":
-            def _sched_aug(sg):
-                sig = torch.full((1, 1, 1, 1), float(sg), device=self.device)
-                return lambda x: (sig, torch.randn(x.shape[0], *x.shape[1:],
-                                                   device=self.device))
-            augs = [_sched_aug(sg) for sg in self._sched_sigmas(K)]
         else:
             augs = [self._make_attrib_aug() for _ in range(K)]
 

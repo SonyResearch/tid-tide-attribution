@@ -10,8 +10,7 @@ side uses the raw normalized factors.
 
 Pass 1 accumulates the K-FAC factors and caches their eigendecompositions
 (<CACHE_PREFIX>_eig.pt, reused from a sibling run directory when present).
-Pass 2 streams the scores, cached per damping value ALPHA (default 0.1,
-overridable via KFAC_DAS_PRENORM_REL_FAST_ALPHA).
+Pass 2 streams the scores, cached per damping value ALPHA.
 """
 
 import os
@@ -30,7 +29,7 @@ from attribution.tide_utils.attrib_utils import grad_pool_layer, grad_dot_prod
 FORCE_ALL_CALCS = False
 CACHE_PREFIX    = "tid_fast"
 SIBLING_PREFIX  = "tid"  # source of the shared eig cache
-ALPHA           = float(os.environ.get("KFAC_DAS_PRENORM_REL_FAST_ALPHA", "0.1"))
+ALPHA           = 0.1
 
 _KFAC_TYPES = (
     torch.nn.Linear,
@@ -446,9 +445,8 @@ class Attributor:
 
         x        = x.float()
         sigma_4d = sigma.float().view(-1, 1, 1, 1)
-        # shared_draw=True: one noise draw for the whole batch; False: one per sample
-        _sh = (1,) if getattr(self, "shared_draw", True) else (x.shape[0],)
-        epsilon  = torch.randn(*_sh, *x.shape[1:], device=x.device,
+        # one noise draw shared by the whole batch
+        epsilon  = torch.randn(1, *x.shape[1:], device=x.device,
                                dtype=torch.float32, generator=gen)
         noisy_x  = (x + sigma_4d * epsilon).detach()
 

@@ -24,7 +24,7 @@ FORCE_ALL_CALCS = False
 CACHE_PREFIX    = "tid_t1"
 # single noise level: always computes its own eig cache
 SIBLING_PREFIX  = "tid"
-ALPHA           = float(os.environ.get("KFAC_DAS_PRENORM_REL_FAST_ALPHA", "0.1"))
+ALPHA           = 0.1
 
 _KFAC_TYPES = (
     torch.nn.Linear,
