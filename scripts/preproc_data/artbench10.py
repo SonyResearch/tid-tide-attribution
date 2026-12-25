@@ -1,4 +1,4 @@
-import sys, os, argparse, csv
+import sys, os, argparse, unicodedata
 import torch, torchvision
 from tqdm import tqdm
 import math
@@ -29,14 +29,14 @@ os.makedirs(args.dest_dir)
 
 # Get datasets
 print("Extracting data...")
+with open(os.path.join(args.source_dir, "metadata.csv")) as f:
+    lines = f.readlines()[1:]
 names, labels, splits = [], [], []
-with open(os.path.join(args.source_dir, "metadata.csv"), newline="") as f:
-    reader = csv.reader(f)
-    next(reader)  # skip header
-    for row in reader:
-        names.append(row[0])
-        labels.append(row[6])
-        splits.append(row[7])
+for line in lines:
+    fields = line.split(",")
+    names.append(fields[0])
+    labels.append(fields[6])
+    splits.append(fields[7])
 strlen_idx = len(str(len(names) - 1))
 
 # Create metadata
@@ -66,7 +66,13 @@ for name, label, split in tqdm(
     zip(names, labels, splits), desc="Proc", ascii=True, ncols=80
 ):
     fullfn = os.path.join(args.source_dir, split, label, name)
+    # The experiments use 59,901 of the 60,000 images (49,917 train, 9,984
+    # test). Two groups of surrealism images are left out: 65 whose metadata
+    # row has a quoted name and is not parsed by the comma split above, and 34
+    # whose file name changes under Unicode NFD normalization.
     if not os.path.exists(fullfn):
+        continue
+    if unicodedata.normalize("NFD", name) != name:
         continue
     # Load image
     x = torchvision.io.read_image(fullfn)  # Torch tensor between 0..256, uint

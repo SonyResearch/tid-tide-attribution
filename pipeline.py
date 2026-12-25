@@ -1,10 +1,10 @@
 import sys, os, argparse
 
 EXECUTE_CALLS = True
-NEED_TRAK_ENV = ("dtrak", "das", "das_no_error", "das_no_kernel", "das_no_error_l2")
+NEED_TRAK_ENV = ("dtrak", "das")
 
-# Methods that run attribution/rtattrib_posthoc.py directly (no pre-dir needed).
-POSTHOC_ATTRIB_METHODS = {"rtattrib_posthoc"}
+# Methods that run attribution/tide.py directly (no pre-dir needed).
+TIDE_METHODS = {"tide"}
 
 # Load arguments
 parser = argparse.ArgumentParser()
@@ -24,7 +24,7 @@ parser.add_argument("--low_priority", action="store_true")
 parser.add_argument("--ngpus", type=int, default=1, required=False)
 parser.add_argument("--base_job", type=str, default=None, required=False,
                     help="Base job whose pre-dir holds reference samples.pt "
-                         "(for posthoc methods that skip tpre/gpre)")
+                         "(for TIDE, which skips tpre/gpre)")
 args, args_extra = parser.parse_known_args()
 
 # Check what to do
@@ -63,7 +63,7 @@ jobname_base = f"{args.job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}
 jobname = f"{args.attrib}_{jobname_base}"
 logpath_pre = os.path.join(args.logpath, f"{jobname_base}--pre")
 logpath_post = os.path.join(args.logpath, f"{jobname_base}--post_{args.attrib}")
-# For posthoc methods, reference samples come from the base pre-dir (--base_job).
+# For TIDE, reference samples come from the base pre-dir (--base_job).
 if args.base_job is not None:
     base_jobname = f"{args.base_job}_s{args.seed}_k{args.topk_factor}_na{args.num_attrib}_sb{args.subsample}_g{args.ngpus}"
     fn_samples_pre = os.path.join(args.logpath, f"{base_jobname}--pre", "samples.pt")
@@ -143,8 +143,8 @@ for instruct in args.what:
         # lines.append("rm -rf " + logpath_post)
         # lines.append("mkdir " + logpath_post)
         lines.append("python scripts/prepare_folder.py " + logpath_post + " post")
-        if args.attrib in POSTHOC_ATTRIB_METHODS:
-            call = f"python -m attribution.rtattrib_posthoc"
+        if args.attrib in TIDE_METHODS:
+            call = f"python -m attribution.tide"
             call += f" --conf=configs/{confname}.yaml"
             call += f" --fn_out={fn_attributed}"
             call += f" --num_attrib={args.num_attrib} --top_k_attrib={args.num_removal}"
@@ -161,7 +161,6 @@ for instruct in args.what:
     if instruct == "tpost":
         call = f"python train.py --conf=configs/{confname}.yaml"
         call += f" data.remove_selected_datapoints={fn_attributed}"
-        call += f" attrib.enabled=false"
         if args.subsample > 0:
             call += f" data.subsample_train={args.subsample}"
         call = finalize(call, "post")
@@ -193,10 +192,6 @@ for ae in args_extra:
         name, val = ae.split(":")[-1].split("=")
         arguments += [f"--{name} {val}"]
         overrided_names.append(name)
-if "partition" not in overrided_names:
-    arguments += ["--partition mt"]
-if "account" not in overrided_names:
-    arguments += ["--account mt"]
 arguments += ["--nodes 1"]
 if "gres" not in overrided_names:
     arguments += [f"--gres gpu:{args.ngpus}"]

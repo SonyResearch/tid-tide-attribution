@@ -1,121 +1,184 @@
-## Additional folder structure
+# Distilling Diffusion Score Discrepancy for Efficient Training Data Attribution
 
-Create a `pointer_to/` folder and then symlinks to cache/data/logs:
+Code for the two training data attribution methods proposed in the paper:
+
+- **TID** (Training-data Influence via score Discrepancy), a gradient-based
+  attribution score.
+- **TIDE** (TID Embeddings), an embedding model distilled from TID that
+  attributes with forward passes only.
+
+The code reproduces the counterfactual evaluation of the paper: train a
+diffusion model, generate samples, attribute them, retrain without the
+attributed training samples, regenerate, and measure the change.
+
+## Preparation
+
+### Environment
+
+Python >= 3.10. `install_requirements.sh` creates the environment; we
+recommend reading it and running it step by step.
+
+All experiments in the paper were run on a single NVIDIA H100 80 GB GPU.
+Jobs are launched by `pipeline.py`, which submits them to SLURM.
+
+### Folder structure
+
+Create a `pointer_to/` folder with symlinks to where caches, preprocessed
+data and logs are stored:
 
 ```
-pointer_to/cache -> /group2/ds/projects/rethinkattrib/joan_cache/
-pointer_to/data -> /group2/ds/projects/rethinkattrib/preproc_data/
-pointer_to/logs -> /group2/ds/projects/rethinkattrib/joan_logs/
-pointer_to/plots -> /group2/ds/projects/rethinkattrib/joan_plots/
-```
-```bash
-...
-ln -s /group2/ds/projects/rethinkattrib/joan_plots pointer_to/plots
+pointer_to/cache -> /real/path/to/cache/
+pointer_to/data  -> /real/path/to/preproc_data/
+pointer_to/logs  -> /real/path/to/logs/
 ```
 
-## Preprocessing script
+### Data
 
-CIFAR10:
+Each dataset is preprocessed once into `pointer_to/data/<name>/`.
 
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/cifar10.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
+CIFAR-10 (downloaded automatically):
+
+```
+OMP_NUM_THREADS=1 python scripts/preproc_data/cifar10.py \
+    --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar10
 ```
 
-CelebA:
+ArtBench-10: download `artbench-10-imagefolder-split.tar` and
+`ArtBench-10.csv` from the [ArtBench repository](https://github.com/liaopeiyuan/artbench).
+Extract the archive so that `/path/to/artbench10/` contains `train/` and
+`test/`, and copy the CSV file there as `metadata.csv`:
 
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/celeba.py --source_dir=/group2/ds/data/CelebA/ --dest_dir=pointer_to/data/celeba
+```
+OMP_NUM_THREADS=1 python scripts/preproc_data/artbench10.py \
+    --source_dir=/path/to/artbench10/ --dest_dir=pointer_to/data/artbench10/
 ```
 
-COCO: 
+This keeps 59,901 of the 60,000 images (49,917 for training), the set used
+in the paper; the script documents which images are left out.
 
-```bash
-srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name preproc_coco --partition ds_l40s --nodes 1 --gres gpu:1 python scripts/preproc_data/coco.py --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/coco/
+MS-COCO: download the 2017 train and val images and the caption annotations
+from the [COCO website](https://cocodataset.org/#download), so that
+`/path/to/COCO-2017/` contains `train2017/`, `val2017/` and `annotations/`.
+This step needs a GPU to compute the CLIP text embeddings:
+
+```
+OMP_NUM_THREADS=1 python scripts/preproc_data/coco.py \
+    --source_dir=/path/to/COCO-2017/ --dest_dir=pointer_to/data/coco/
 ```
 
-WikiArt:
-```bash
-OMP_NUM_THREADS=1 python scripts/preproc_data/wikiart.py --source_dir=/group2/ds/data/wikiart/ --dest_dir=pointer_to/data/wikiart/
+### Evaluation weights
+
+The SSCD metric needs the `sscd_disc_mixup` TorchScript model from
+[sscd-copy-detection](https://github.com/facebookresearch/sscd-copy-detection),
+placed in the cache folder:
+
+```
+wget -P pointer_to/cache/ \
+    https://dl.fbaipublicfiles.com/sscd-copy-detection/sscd_disc_mixup.torchscript.pt
 ```
 
+The CLIP and LPIPS weights are downloaded automatically on first use.
 
-CUB200
-```bash
-python slurm/run.py --pyfile=scripts/preproc_data/cub.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cub
+## Usage
+
+`pipeline.py` runs up to five stages, selected with `--what`:
+
+| Stage | What it does |
+|---|---|
+| `tpre` | train the diffusion model on the full training set |
+| `gpre` | generate the query samples |
+| `a` | attribute the query samples |
+| `tpost` | retrain without the attributed training samples |
+| `gpost` | regenerate the query samples with the retrained model |
+
+Jobs and methods:
+
+| Dataset | Diffusion model `--job` | TIDE `--job` |
+|---|---|---|
+| CIFAR-10 | `cifar10_dit_edm` | `cifar10_dit_edm_tide_d32` |
+| ArtBench-10 | `artbench10_dit_edm` | `artbench10_dit_edm_tide_d32` |
+| MS-COCO | `coco_dit_edm` | `coco_dit_edm_tide_d32` |
+
+| Method | `--attrib` |
+|---|---|
+| Random removal (control, needed for evaluation) | `random` |
+| TID with M = 1 / 32 / 100 draws | `tid_t1` / `tid_t32` / `tid_t100` |
+| TIDE | `tide` |
+
+The paper's main results use M = 32 for both TID and TIDE.
+
+### Diffusion model and random control
+
+Run all stages once per dataset and seed with the random control:
+
 ```
-CIFAR2:
-```bash
-python slurm/run.py --pyfile=scripts/preproc_data/cifar2.py --jobname=datapreproc --partition=ds_l40s --tmp_dir=pointer_to/cache/ --dest_dir=pointer_to/data/cifar2
-```
-
-## Full pipeline
-
-To run the full pipeline, do:
-```bash
-python pipeline.py --what=tpre,gpre,a,tpost,gpost --job=cifar10-o_dit_edm --data_seed=1 --attrib=random
-```
-where:
-* `tpre` means training of the first model
-* `gpre` means generation for the first model
-* `a` means compute attribution
-* `tpost` means training of the second model
-* `gpost` means generation for the second model
-and then copy-paste the slurm command (and modify it if needed).
-
-To run the eval script:
-```bash
-python eval.py --jobs=cifar2-o_dit_edm_ds1,cifar2-o_dit_edm_ds2 --methods=random,unlearning,dtrak --num_attrib=10 --metrics=cossim
-```
-or, better:
-```bash
-srun --export ALL,OMP_NUM_THREADS=1 --unbuffered --job-name eval --partition ds --nodes 1 --gres gpu:1 python eval.py --jobs=cifar10_dit_edm_s1_k2.0_na20_sb0,cifar10_dit_edm_s2_k2.0_na20_sb0 --methods=random,stj,stj2
-```
-
----
-
-
-Old stuff?
-
-
-
-## Slurm script
-
-By default, `slurm/run.py` will create a logs folder at `pointer_to/logs/<jobname>`, where `<jobname>` is the slurm job name provided by the user.
-
-## Train
-
-### Basic trainings
-
-Single train:
-
-```bash
-python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml 
+python pipeline.py --what=tpre,gpre,a,tpost,gpost \
+    --job=cifar10_dit_edm --seed=1 --attrib=random \
+    --ngpus=1 --sbatch slurm:partition=<partition> slurm:account=<account>
 ```
 
-Train after removing datapoints specified in a .pt file
+### TID
 
-```bash
-python slurm/run.py --pyfile=train.py --jobname=cifar10_dit_edm --conf=configs/cifar10_dit_edm.yaml data.remove_selected_datapoints=fn_samples_to_remove.pt
+TID uses the diffusion model and samples of the run above, so only the last
+three stages are needed:
+
+```
+python pipeline.py --what=a,tpost,gpost \
+    --job=cifar10_dit_edm --seed=1 --attrib=tid_t32 \
+    --ngpus=1 --sbatch slurm:partition=<partition> slurm:account=<account>
 ```
 
-### More elaborated trainings
+### TIDE
 
-Multisize train:
+TIDE distills its embedding model on the same diffusion model and then
+attributes with it. Its job name is the TIDE config, and `--base_job` names
+the job that holds the diffusion model:
 
-```bash
-python train_multisize.py --conf=configs/cifar10-a_dit_edm.yaml --sizes=1024,2048,4096
+```
+python pipeline.py --what=a,tpost,gpost \
+    --job=cifar10_dit_edm_tide_d32 --base_job=cifar10_dit_edm \
+    --seed=1 --attrib=tide \
+    --ngpus=1 --sbatch slurm:partition=<partition> slurm:account=<account>
 ```
 
-## Generate & Eval (FID)
+The `*_tide_d1` and `*_tide_d100` configs use M = 1 and M = 100 inference
+draws.
 
-```bash
-python slurm/run.py --pyfile=scripts/gen_fid/generate.py --jobname=generation --ngpus=8 --checkpoint=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt
-python slurm/run.py --pyfile=scripts/gen_fid/fid.py --jobname=fid_calc --folder=pointer_to/logs/cifar10_dit_edm/samples-gen_fid
-python slurm/run.py --pyfile=scripts/gen_fid/clip_scores.py --jobname=clip_score_calc --folder=pointer_to/logs/coco_dit_edm/samples-gen_fid
+### Outputs
+
+Each run writes to `pointer_to/logs/`:
+
+```
+<job>_s<seed>_k2.0_na20_sb0_g1--pre              diffusion model, query samples
+<job>_s<seed>_k2.0_na20_sb0_g1--post_<attrib>    attributed samples, retrained model, regenerated samples
 ```
 
-## Plots
+The job scripts are written to `pointer_to/logs/tmp/`. Add `--no_exec` to
+write a script without submitting it.
 
-```bash
-python slurm/run.py --pyfile=plot_basic.py --jobname=plotting --partition=ds_l40s --checkpoint1=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --checkpoint2=pointer_to/logs/cifar10_dit_edm/checkpoint_best.ckpt --seed=0
+## Evaluation
+
+The evaluation expects all methods of one seed under the diffusion model's
+job name. TIDE writes under its own job name, so link its output folder
+first:
+
 ```
+cd pointer_to/logs
+ln -s cifar10_dit_edm_tide_d32_s1_k2.0_na20_sb0_g1--post_tide \
+    cifar10_dit_edm_s1_k2.0_na20_sb0_g1--post_tide
+cd ../..
+```
+
+Evaluate one seed at a time, always including `random`:
+
+```
+python eval.py \
+    --jobs=cifar10_dit_edm_s1_k2.0_na20_sb0_g1 \
+    --methods=random,tid_t32,tide \
+    --fn_out=pointer_to/eval_results/eval_s1.png
+```
+
+This needs a GPU. It prints the counterfactual AUC and the ratio against the
+random control for each similarity metric (SSIM, SSCD, LPIPS, CLIP), and
+writes `eval_metrics.json` into each method's folder. The paper reports the
+AUCs averaged over seeds.

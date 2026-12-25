@@ -2,7 +2,7 @@
 
 Records wall-clock timing for each pipeline stage in a single merged JSON so
 runtimes are persisted (not just printed / left in TensorBoard events). Safe to
-call per-epoch and across preemption/resume (per-epoch times are keyed by epoch,
+call per-epoch and across resumes (per-epoch times are keyed by epoch,
 so a resumed run overwrites/extends its own entries rather than duplicating).
 
 Schema (keys added lazily as stages run):
@@ -14,17 +14,17 @@ Schema (keys added lazily as stages run):
       "total_train_s": 12240.0,
       "mean_epoch_s": 61.2
   },
-  "mlp_training": {...},                    # posthoc MLP (same shape)
+  "student_training": {...},                # TIDE student (same shape)
   "attribution": {"total_s": 86.2, "num_draws": 32, "regime": "aligned"},
-  "kfac_preprocess": {"total_s": 512.0}
+  "kfac_factors": {"total_s": 512.0}
 }
 """
 import os, json, time
 
 
 def _hw_info():
-    """GPU / node identity so runtimes are comparable across heterogeneous nodes
-    (e.g. L40S vs H100) and debuggable. Best-effort; never raises."""
+    """GPU / node identity so runtimes are comparable across heterogeneous nodes.
+    Best-effort; never raises."""
     info = {}
     try:
         import torch
@@ -85,6 +85,31 @@ def save_test(log_dir, stage, *, epoch_times_s=None, num_epochs=None,
     with open(tmp, "w") as fh:
         json.dump(data, fh, indent=2)
     os.replace(tmp, path)
+
+
+def log_epoch_scalars(log_dir, epoch, scalars, stage="student_training",
+                      is_global_zero=True):
+    """Durably append per-epoch training scalars to {log_dir}/train_log.json.
+
+    Separate file from runtime.json (timings only). Atomic read-merge-write,
+    and not matched by prepare_folder's cleanup globs, so loss curves survive
+    a restarted job, unlike TB event files. No-op off rank 0."""
+    if not is_global_zero or not log_dir:
+        return
+    path = os.path.join(log_dir, "train_log.json")
+    data = {}
+    if os.path.exists(path):
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+        except Exception:
+            data = {}
+    s = data.setdefault(stage, {})
+    s[str(int(epoch))] = {k: round(float(v), 6) for k, v in scalars.items()}
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(tmp, path)   # atomic
 
 
 def update_runtime(log_dir, stage, *, epoch=None, epoch_time_s=None,
